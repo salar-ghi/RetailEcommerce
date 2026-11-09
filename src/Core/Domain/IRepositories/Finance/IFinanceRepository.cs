@@ -1,4 +1,4 @@
-﻿namespace Domain.IRepositories;
+namespace Domain.IRepositories;
 
 public interface IFinanceRepository
 {
@@ -12,6 +12,9 @@ public interface IFinanceRepository
     IQueryable<PayrollRun> PayrollRuns { get; }
     IQueryable<PayrollLine> PayrollLines { get; }
     IQueryable<JournalEntry> JournalEntries { get; }
+    IQueryable<JournalEntryLine> JournalEntryLines { get; }
+    IQueryable<CostCenter> CostCenters { get; }
+    IQueryable<AccountingPeriod> AccountingPeriods { get; }
 
     Task AddTenantAsync(FinanceTenant tenant, CancellationToken cancellationToken = default);
     Task AddBranchAsync(FinanceBranch branch, CancellationToken cancellationToken = default);
@@ -21,6 +24,15 @@ public interface IFinanceRepository
     Task AddTransactionAsync(FinancialTransaction transaction, CancellationToken cancellationToken = default);
     Task AddJournalEntryAsync(JournalEntry journalEntry, CancellationToken cancellationToken = default);
     Task AddApprovalLogAsync(FinancialApprovalLog approvalLog, CancellationToken cancellationToken = default);
+    Task AddCostCenterAsync(CostCenter costCenter, CancellationToken cancellationToken = default);
+    Task AddBillAsync(RecurringFinancialObligation bill, CancellationToken cancellationToken = default);
+    Task AddPayrollRunAsync(PayrollRun run, CancellationToken cancellationToken = default);
+    Task AddPayrollLineAsync(PayrollLine line, CancellationToken cancellationToken = default);
+
     Task<FinancialTransaction?> GetTransactionForUpdateAsync(string id, CancellationToken cancellationToken = default);
     Task<FinanceAccount?> GetFinanceAccountForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
+    Task<FinanceBranch?> GetBranchForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
+    Task<RecurringFinancialObligation?> GetBillForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
+    Task<PayrollLine?> GetPayrollLineForUpdateAsync(string id, CancellationToken cancellationToken = default);
+    Task<PayrollRun?> GetPayrollRunForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
 }
