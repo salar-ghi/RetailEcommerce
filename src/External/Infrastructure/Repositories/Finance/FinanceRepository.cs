@@ -1,4 +1,4 @@
-﻿namespace Infrastructure.Repositories;
+namespace Infrastructure.Repositories;
 
 public sealed class FinanceRepository : IFinanceRepository
 {
@@ -19,6 +19,9 @@ public sealed class FinanceRepository : IFinanceRepository
     public IQueryable<PayrollRun> PayrollRuns => _context.PayrollRuns.AsNoTracking();
     public IQueryable<PayrollLine> PayrollLines => _context.PayrollLines.AsNoTracking();
     public IQueryable<JournalEntry> JournalEntries => _context.JournalEntries.AsNoTracking();
+    public IQueryable<JournalEntryLine> JournalEntryLines => _context.JournalEntryLines.AsNoTracking();
+    public IQueryable<CostCenter> CostCenters => _context.CostCenters.AsNoTracking();
+    public IQueryable<AccountingPeriod> AccountingPeriods => _context.AccountingPeriods.AsNoTracking();
 
     public async Task AddTenantAsync(FinanceTenant tenant, CancellationToken cancellationToken = default) =>
         await _context.FinanceTenants.AddAsync(tenant, cancellationToken);
@@ -44,9 +47,33 @@ public sealed class FinanceRepository : IFinanceRepository
     public async Task AddApprovalLogAsync(FinancialApprovalLog approvalLog, CancellationToken cancellationToken = default) =>
         await _context.FinancialApprovalLogs.AddAsync(approvalLog, cancellationToken);
 
+    public async Task AddCostCenterAsync(CostCenter costCenter, CancellationToken cancellationToken = default) =>
+        await _context.CostCenters.AddAsync(costCenter, cancellationToken);
+
+    public async Task AddBillAsync(RecurringFinancialObligation bill, CancellationToken cancellationToken = default) =>
+        await _context.RecurringFinancialObligations.AddAsync(bill, cancellationToken);
+
+    public async Task AddPayrollRunAsync(PayrollRun run, CancellationToken cancellationToken = default) =>
+        await _context.PayrollRuns.AddAsync(run, cancellationToken);
+
+    public async Task AddPayrollLineAsync(PayrollLine line, CancellationToken cancellationToken = default) =>
+        await _context.PayrollLines.AddAsync(line, cancellationToken);
+
     public async Task<FinancialTransaction?> GetTransactionForUpdateAsync(string id, CancellationToken cancellationToken = default) =>
         await _context.FinancialTransactions.AsTracking().FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, cancellationToken);
 
     public async Task<FinanceAccount?> GetFinanceAccountForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
         await _context.FinanceAccounts.AsTracking().FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
+
+    public async Task<FinanceBranch?> GetBranchForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
+        await _context.FinanceBranches.AsTracking().FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
+
+    public async Task<RecurringFinancialObligation?> GetBillForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
+        await _context.RecurringFinancialObligations.AsTracking().FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
+
+    public async Task<PayrollLine?> GetPayrollLineForUpdateAsync(string id, CancellationToken cancellationToken = default) =>
+        await _context.PayrollLines.AsTracking().FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, cancellationToken);
+
+    public async Task<PayrollRun?> GetPayrollRunForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
+        await _context.PayrollRuns.AsTracking().FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
 }

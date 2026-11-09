@@ -1,8 +1,7 @@
-﻿namespace Presentation.Controllers;
+namespace Presentation.Controllers;
 
 [ApiController]
 [Route("api/finance")]
-//[Authorize(Roles = "Admin,Manager,Accountant,Developer")]
 public sealed class FinanceController : ControllerBase
 {
     private readonly IFinanceService _financeService;
@@ -19,25 +18,103 @@ public sealed class FinanceController : ControllerBase
         return NoContent();
     }
 
+    // Branches
     [HttpGet("branches")]
     public async Task<ActionResult<IReadOnlyList<FinanceBranchDto>>> GetBranches([FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
         => Ok(await _financeService.GetBranchesAsync(tenantId, cancellationToken));
 
+    [HttpPost("branches")]
+    public async Task<ActionResult<FinanceBranchDto>> CreateBranch([FromBody] CreateFinanceBranchDto request, CancellationToken cancellationToken)
+    {
+        var branch = await _financeService.CreateBranchAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetBranches), new { tenantId = branch.TenantId }, branch);
+    }
+
+    [HttpPut("branches/{id}")]
+    public async Task<ActionResult<FinanceBranchDto>> UpdateBranch(string id, [FromBody] UpdateFinanceBranchDto request, [FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var branch = await _financeService.UpdateBranchAsync(id, request, tenantId, cancellationToken);
+        return branch is null ? NotFound() : Ok(branch);
+    }
+
+    // Accounts
     [HttpGet("accounts")]
     public async Task<ActionResult<IReadOnlyList<FinanceAccountDto>>> GetAccounts([FromQuery] string tenantId = FinanceDefaults.TenantId, [FromQuery] string? branchId = null, CancellationToken cancellationToken = default)
         => Ok(await _financeService.GetAccountsAsync(tenantId, branchId, cancellationToken));
 
+    [HttpPost("accounts")]
+    public async Task<ActionResult<FinanceAccountDto>> CreateAccount([FromBody] CreateFinanceAccountDto request, CancellationToken cancellationToken)
+    {
+        var account = await _financeService.CreateAccountAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetAccounts), new { tenantId = account.TenantId }, account);
+    }
+
+    // Chart of Accounts
     [HttpGet("chart-of-accounts")]
     public async Task<ActionResult<IReadOnlyList<ChartOfAccountDto>>> GetChartOfAccounts([FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
         => Ok(await _financeService.GetChartOfAccountsAsync(tenantId, cancellationToken));
 
-    [HttpGet("transactions")]
-    public async Task<ActionResult<IReadOnlyList<FinancialTransactionDto>>> GetTransactions(
+    [HttpPost("chart-of-accounts")]
+    public async Task<ActionResult<ChartOfAccountDto>> CreateChartOfAccount([FromBody] CreateChartOfAccountDto request, CancellationToken cancellationToken)
+    {
+        var coa = await _financeService.CreateChartOfAccountAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetChartOfAccounts), new { tenantId = coa.TenantId }, coa);
+    }
+
+    // Cost Centers
+    [HttpGet("cost-centers")]
+    public async Task<ActionResult<IReadOnlyList<CostCenterDto>>> GetCostCenters([FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetCostCentersAsync(tenantId, cancellationToken));
+
+    [HttpPost("cost-centers")]
+    public async Task<ActionResult<CostCenterDto>> CreateCostCenter([FromBody] CreateCostCenterDto request, CancellationToken cancellationToken)
+    {
+        var cc = await _financeService.CreateCostCenterAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetCostCenters), new { tenantId = cc.TenantId }, cc);
+    }
+
+    // Journal Entries (Double Entry Bookkeeping)
+    [HttpGet("journal-entries")]
+    public async Task<ActionResult<PagedResult<JournalEntryDto>>> GetJournalEntries([FromQuery] JournalEntryQueryParams query, CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetJournalEntriesAsync(query, cancellationToken));
+
+    [HttpPost("journal-entries")]
+    public async Task<ActionResult<JournalEntryDto>> CreateJournalEntry([FromBody] CreateJournalEntryDto request, CancellationToken cancellationToken)
+    {
+        var entry = await _financeService.CreateJournalEntryAsync(request, cancellationToken);
+        return Ok(entry);
+    }
+
+    // Trial Balance
+    [HttpGet("trial-balance")]
+    public async Task<ActionResult<IReadOnlyList<TrialBalanceItemDto>>> GetTrialBalance(
         [FromQuery] string tenantId = FinanceDefaults.TenantId,
         [FromQuery] string? branchId = null,
-        [FromQuery] FinancialTransactionStatus? status = null,
+        [FromQuery] DateTime? from = null,
+        [FromQuery] DateTime? to = null,
         CancellationToken cancellationToken = default)
-        => Ok(await _financeService.GetTransactionsAsync(tenantId, branchId, status, cancellationToken));
+        => Ok(await _financeService.GetTrialBalanceAsync(tenantId, branchId, from, to, cancellationToken));
+
+    // Transactions
+    [HttpGet("transactions")]
+    public async Task<IActionResult> GetTransactions(
+        [FromQuery] TransactionQueryParams query,
+        CancellationToken cancellationToken = default)
+    {
+        if (query.PageIndex.HasValue || query.PageSize.HasValue || !string.IsNullOrWhiteSpace(query.Search) || !string.IsNullOrWhiteSpace(query.SortBy))
+        {
+            return Ok(await _financeService.GetTransactionsPagedAsync(query, cancellationToken));
+        }
+
+        FinancialTransactionStatus? status = null;
+        if (!string.IsNullOrWhiteSpace(query.Status) && Enum.TryParse<FinancialTransactionStatus>(query.Status, true, out var parsedStatus))
+        {
+            status = parsedStatus;
+        }
+
+        var list = await _financeService.GetTransactionsAsync(query.TenantId, query.BranchId, status, cancellationToken);
+        return Ok(list);
+    }
 
     [HttpPost("transactions")]
     public async Task<ActionResult<FinancialTransactionDto>> CreateTransaction([FromBody] CreateFinancialTransactionDto request, CancellationToken cancellationToken)
@@ -72,27 +149,94 @@ public sealed class FinanceController : ControllerBase
     public async Task<ActionResult<IReadOnlyList<FinancialApprovalLogDto>>> GetApprovalLogs([FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
         => Ok(await _financeService.GetApprovalLogsAsync(tenantId, cancellationToken));
 
+    // Recurring Bills
     [HttpGet("bills")]
     public async Task<ActionResult<IReadOnlyList<RecurringBillDto>>> GetBills([FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
         => Ok(await _financeService.GetBillsAsync(tenantId, cancellationToken));
 
+    [HttpPost("bills")]
+    public async Task<ActionResult<RecurringBillDto>> CreateBill([FromBody] CreateRecurringBillDto request, CancellationToken cancellationToken)
+    {
+        var bill = await _financeService.CreateBillAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetBills), new { tenantId = bill.TenantId }, bill);
+    }
+
+    [HttpPut("bills/{id}")]
+    public async Task<ActionResult<RecurringBillDto>> UpdateBill(string id, [FromBody] UpdateRecurringBillDto request, [FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var bill = await _financeService.UpdateBillAsync(id, request, tenantId, cancellationToken);
+        return bill is null ? NotFound() : Ok(bill);
+    }
+
+    [HttpPatch("bills/{id}/auto-pay")]
+    public async Task<ActionResult<RecurringBillDto>> ToggleBillAutoPay(string id, [FromBody] ToggleBillAutoPayDto request, [FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var bill = await _financeService.ToggleBillAutoPayAsync(id, request.AutoPay, tenantId, cancellationToken);
+        return bill is null ? NotFound() : Ok(bill);
+    }
+
+    [HttpPost("bills/{id}/pay")]
+    public async Task<ActionResult<PayBillResultDto>> PayBill(string id, [FromBody] PayBillDto request, [FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var result = await _financeService.PayBillAsync(id, request, tenantId, cancellationToken);
+        return Ok(result);
+    }
+
+    // Payroll
     [HttpGet("payroll")]
     public async Task<ActionResult<IReadOnlyList<PayrollLineDto>>> GetPayroll([FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
         => Ok(await _financeService.GetPayrollAsync(tenantId, cancellationToken));
 
+    [HttpPost("payroll")]
+    public async Task<ActionResult<PayrollLineDto>> CreatePayrollEntry([FromBody] CreatePayrollEntryDto request, CancellationToken cancellationToken)
+    {
+        var entry = await _financeService.CreatePayrollEntryAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetPayroll), new { tenantId = entry.EmployeeId }, entry);
+    }
+
+    [HttpPost("payroll/{id}/pay")]
+    public async Task<ActionResult<PayBillResultDto>> PayPayrollEntry(string id, [FromBody] PayPayrollEntryDto request, [FromQuery] string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var result = await _financeService.PayPayrollEntryAsync(id, request, tenantId, cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpPost("payroll/run-cycle")]
+    public async Task<ActionResult<RunPayrollCycleResultDto>> RunPayrollCycle([FromBody] RunPayrollCycleDto request, CancellationToken cancellationToken)
+    {
+        var result = await _financeService.RunPayrollCycleAsync(request, cancellationToken);
+        return Ok(result);
+    }
+
+    // Summary & Reports
     [HttpGet("overview")]
     [HttpGet("summary")]
-    public async Task<ActionResult<FinanceOverviewDto>> GetOverview([FromQuery] string tenantId = FinanceDefaults.TenantId, [FromQuery] DateTime? from = null, [FromQuery] DateTime? to = null, CancellationToken cancellationToken = default)
-        => Ok(await _financeService.GetOverviewAsync(tenantId, from, to, cancellationToken));
+    public async Task<ActionResult<FinanceOverviewDto>> GetOverview(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        [FromQuery] DateTime? from = null,
+        [FromQuery] DateTime? to = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetOverviewAsync(tenantId, branchId, from, to, cancellationToken));
 
     [HttpGet("reports/cash-flow")]
     [HttpGet("cashflow")]
-    public async Task<ActionResult<IReadOnlyList<CashFlowPointDto>>> GetCashFlow([FromQuery] string tenantId = FinanceDefaults.TenantId, [FromQuery] int days = 14, CancellationToken cancellationToken = default)
-        => Ok(await _financeService.GetCashFlowAsync(tenantId, days, cancellationToken));
+    public async Task<ActionResult<IReadOnlyList<CashFlowPointDto>>> GetCashFlow(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        [FromQuery] DateTime? from = null,
+        [FromQuery] DateTime? to = null,
+        [FromQuery] int days = 14,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetCashFlowAsync(tenantId, branchId, from, to, days, cancellationToken));
 
     [HttpGet("reports/branch-performance")]
     [HttpGet("branch-performance")]
-    public async Task<ActionResult<IReadOnlyList<BranchPerformanceDto>>> GetBranchPerformance([FromQuery] string tenantId = FinanceDefaults.TenantId, [FromQuery] DateTime? from = null, [FromQuery] DateTime? to = null, CancellationToken cancellationToken = default)
+    public async Task<ActionResult<IReadOnlyList<BranchPerformanceDto>>> GetBranchPerformance(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] DateTime? from = null,
+        [FromQuery] DateTime? to = null,
+        CancellationToken cancellationToken = default)
         => Ok(await _financeService.GetBranchPerformanceAsync(tenantId, from, to, cancellationToken));
 
     [HttpPost("source-documents/orders/post-payment")]

@@ -1,14 +1,20 @@
-﻿namespace Application.DTOs;
+using System.Text.Json.Serialization;
+using Application.Common.Json;
+
+namespace Application.DTOs;
 
 public sealed record FinanceMoneyDto(decimal Amount, FinanceCurrency Currency = FinanceCurrency.IRR);
 
 public sealed class FinanceBranchDto
 {
     public string Id { get; set; } = string.Empty;
-    public string TenantId { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
     public string Name { get; set; } = string.Empty;
     public string Code { get; set; } = string.Empty;
-    public FinanceBranchType Type { get; set; }
+
+    [JsonConverter(typeof(FinanceBranchTypeJsonConverter))]
+    public FinanceBranchType Type { get; set; } = FinanceBranchType.Supermarket;
+
     public string? City { get; set; }
     public string? ManagerUserId { get; set; }
     public string? Manager
@@ -16,18 +22,43 @@ public sealed class FinanceBranchDto
         get => ManagerUserId;
         set => ManagerUserId = value;
     }
-    public bool IsActive { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class CreateFinanceBranchDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string Name { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string? Type { get; set; } = "supermarket";
+    public string? City { get; set; }
+    public string? Manager { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class UpdateFinanceBranchDto
+{
+    public string? Name { get; set; }
+    public string? Code { get; set; }
+    public string? Type { get; set; }
+    public string? City { get; set; }
+    public string? Manager { get; set; }
+    public bool? IsActive { get; set; }
 }
 
 public sealed class FinanceAccountDto
 {
     public string Id { get; set; } = string.Empty;
-    public string TenantId { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
     public string? BranchId { get; set; }
     public string LedgerAccountId { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
-    public FinanceAccountType Type { get; set; }
-    public FinanceCurrency Currency { get; set; }
+    public string? AccountNumber { get; set; }
+
+    [JsonConverter(typeof(FinanceAccountTypeJsonConverter))]
+    public FinanceAccountType Type { get; set; } = FinanceAccountType.Bank;
+
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
     public decimal CurrentBalance { get; set; }
     public decimal Balance
     {
@@ -35,51 +66,221 @@ public sealed class FinanceAccountDto
         set => CurrentBalance = value;
     }
     public string? BankName { get; set; }
-    public bool IsActive { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class CreateFinanceAccountDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string Name { get; set; } = string.Empty;
+    public string? AccountNumber { get; set; }
+    public string Type { get; set; } = "bank";
+    public string? BranchId { get; set; }
+    public string? Currency { get; set; } = "IRR";
+    public decimal Balance { get; set; }
+    public bool IsActive { get; set; } = true;
+    public string? LedgerAccountId { get; set; }
 }
 
 public sealed class ChartOfAccountDto
 {
     public string Id { get; set; } = string.Empty;
-    public string TenantId { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
     public string Code { get; set; } = string.Empty;
     public string Name { get; set; } = string.Empty;
-    public LedgerAccountType Type { get; set; }
-    public LedgerAccountNormalBalance NormalBalance { get; set; }
+
+    public LedgerAccountType Type { get; set; } = LedgerAccountType.Asset;
+    public LedgerAccountNormalBalance NormalBalance { get; set; } = LedgerAccountNormalBalance.Debit;
+
     public string? ParentAccountId { get; set; }
-    public bool IsPostingAllowed { get; set; }
+    public string? ParentId
+    {
+        get => ParentAccountId;
+        set => ParentAccountId = value;
+    }
+
+    public bool IsPostingAllowed { get; set; } = true;
     public bool IsSystemAccount { get; set; }
-    public bool IsActive { get; set; }
+    public bool IsActive { get; set; } = true;
+
+    public string Nature
+    {
+        get => Type switch
+        {
+            LedgerAccountType.Asset or LedgerAccountType.ContraAsset => "asset",
+            LedgerAccountType.Liability => "liability",
+            LedgerAccountType.Equity => "equity",
+            LedgerAccountType.Revenue or LedgerAccountType.ContraRevenue => "revenue",
+            LedgerAccountType.Expense => "expense",
+            _ => "asset"
+        };
+        set
+        {
+            Type = value?.ToLowerInvariant() switch
+            {
+                "asset" => LedgerAccountType.Asset,
+                "liability" => LedgerAccountType.Liability,
+                "equity" => LedgerAccountType.Equity,
+                "revenue" => LedgerAccountType.Revenue,
+                "expense" => LedgerAccountType.Expense,
+                _ => LedgerAccountType.Asset
+            };
+            NormalBalance = (Type == LedgerAccountType.Asset || Type == LedgerAccountType.Expense)
+                ? LedgerAccountNormalBalance.Debit
+                : LedgerAccountNormalBalance.Credit;
+        }
+    }
+
+    public string Level
+    {
+        get
+        {
+            var len = (Code ?? "").Trim().Length;
+            if (len <= 1) return "group";
+            if (len <= 2) return "general";
+            if (len <= 4) return "subsidiary";
+            return "detail";
+        }
+        set { }
+    }
+
+    public decimal Debit { get; set; }
+    public decimal Credit { get; set; }
+    public decimal Balance { get; set; }
+    public List<ChartOfAccountDto> Children { get; set; } = new();
+}
+
+public sealed class CreateChartOfAccountDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Nature { get; set; } = "asset";
+    public string? Level { get; set; } = "general";
+    public string? ParentId { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class CostCenterDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string? BranchId { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class CreateCostCenterDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string Code { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string? BranchId { get; set; }
+    public bool IsActive { get; set; } = true;
 }
 
 public sealed class FinancialTransactionDto
 {
     public string Id { get; set; } = string.Empty;
-    public string TenantId { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
     public string Code { get; set; } = string.Empty;
-    public FinancialTransactionStatus Status { get; set; }
-    public FinanceSourceDocumentType SourceDocumentType { get; set; }
+
+    [JsonConverter(typeof(FinancialTransactionStatusJsonConverter))]
+    public FinancialTransactionStatus Status { get; set; } = FinancialTransactionStatus.Completed;
+
+    [JsonIgnore]
+    public FinanceSourceDocumentType SourceDocumentType { get; set; } = FinanceSourceDocumentType.ManualJournal;
+
     public string? SourceDocumentId { get; set; }
     public string? Reference
     {
         get => SourceDocumentId;
         set => SourceDocumentId = value;
     }
-    public FinanceTransactionDirection Direction { get; set; }
-    public decimal Amount { get; set; }
-    public FinanceCurrency Currency { get; set; }
-    public FinancePaymentMethod PaymentMethod { get; set; }
-    public FinancePaymentMethod Method
+
+    [JsonIgnore]
+    public FinanceTransactionDirection Direction { get; set; } = FinanceTransactionDirection.Debit;
+
+    public string Type
     {
-        get => PaymentMethod;
-        set => PaymentMethod = value;
+        get
+        {
+            return SourceDocumentType switch
+            {
+                FinanceSourceDocumentType.SalesOrder => "sale",
+                FinanceSourceDocumentType.CustomerRefund => "refund",
+                FinanceSourceDocumentType.PurchaseOrder => "purchase",
+                FinanceSourceDocumentType.Payroll => "salary",
+                FinanceSourceDocumentType.RecurringBill => "bill",
+                FinanceSourceDocumentType.TaxSettlement => "tax",
+                FinanceSourceDocumentType.BankTransfer => "transfer",
+                _ => Direction == FinanceTransactionDirection.Debit ? "income_other" : "expense"
+            };
+        }
+        set
+        {
+            SourceDocumentType = value?.ToLowerInvariant() switch
+            {
+                "sale" => FinanceSourceDocumentType.SalesOrder,
+                "refund" => FinanceSourceDocumentType.CustomerRefund,
+                "purchase" => FinanceSourceDocumentType.PurchaseOrder,
+                "salary" => FinanceSourceDocumentType.Payroll,
+                "bill" => FinanceSourceDocumentType.RecurringBill,
+                "tax" => FinanceSourceDocumentType.TaxSettlement,
+                "transfer" => FinanceSourceDocumentType.BankTransfer,
+                _ => FinanceSourceDocumentType.ManualJournal
+            };
+        }
     }
+
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+
+    [JsonIgnore]
+    public FinancePaymentMethod PaymentMethodEnum { get; set; } = FinancePaymentMethod.Cash;
+
+    [JsonConverter(typeof(FinancePaymentMethodJsonConverter))]
+    public FinancePaymentMethod PaymentMethod
+    {
+        get => PaymentMethodEnum;
+        set => PaymentMethodEnum = value;
+    }
+
+    public string Method
+    {
+        get => PaymentMethodEnum switch
+        {
+            FinancePaymentMethod.Cash => "cash",
+            FinancePaymentMethod.Card => "card",
+            FinancePaymentMethod.BankTransfer => "bank_transfer",
+            FinancePaymentMethod.OnlineGateway => "online_gateway",
+            FinancePaymentMethod.Cheque => "cheque",
+            FinancePaymentMethod.Wallet => "wallet",
+            _ => "cash"
+        };
+        set
+        {
+            PaymentMethodEnum = value?.ToLowerInvariant() switch
+            {
+                "cash" => FinancePaymentMethod.Cash,
+                "card" => FinancePaymentMethod.Card,
+                "bank_transfer" or "banktransfer" => FinancePaymentMethod.BankTransfer,
+                "online_gateway" or "onlinegateway" => FinancePaymentMethod.OnlineGateway,
+                "cheque" => FinancePaymentMethod.Cheque,
+                "wallet" => FinancePaymentMethod.Wallet,
+                _ => FinancePaymentMethod.Cash
+            };
+        }
+    }
+
     public string FinanceAccountId { get; set; } = string.Empty;
     public string AccountId
     {
         get => FinanceAccountId;
         set => FinanceAccountId = value;
     }
+
     public string? BranchId { get; set; }
     public string? CostCenterId { get; set; }
     public string? JournalEntryId { get; set; }
@@ -92,12 +293,23 @@ public sealed class FinancialTransactionDto
         set => CounterpartyName = value;
     }
     public string? Description { get; set; }
-    public DateTime TransactionDate { get; set; }
-    public DateTime Date
+
+    [JsonIgnore]
+    public DateTime TransactionDate { get; set; } = DateTime.UtcNow;
+
+    public string Date
     {
-        get => TransactionDate;
-        set => TransactionDate = value;
+        get => TransactionDate.ToString("o");
+        set
+        {
+            if (DateTime.TryParse(value, out var d))
+            {
+                TransactionDate = d;
+            }
+        }
     }
+
+    public string? CreatedBy { get; set; }
     public string? ApprovedBy { get; set; }
     public DateTime? ApprovedOn { get; set; }
     public bool IsAutomated { get; set; }
@@ -113,21 +325,22 @@ public class CreateFinancialTransactionDto
         get => SourceDocumentId;
         set => SourceDocumentId = value;
     }
-    public FinanceTransactionDirection Direction { get; set; }
+
+    public string? Type { get; set; }
+
+    public FinanceTransactionDirection Direction { get; set; } = FinanceTransactionDirection.Debit;
     public decimal Amount { get; set; }
     public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
     public FinancePaymentMethod PaymentMethod { get; set; } = FinancePaymentMethod.Cash;
-    public FinancePaymentMethod Method
-    {
-        get => PaymentMethod;
-        set => PaymentMethod = value;
-    }
+    public string? Method { get; set; }
+
     public string FinanceAccountId { get; set; } = string.Empty;
     public string AccountId
     {
         get => FinanceAccountId;
         set => FinanceAccountId = value;
     }
+
     public string? BranchId { get; set; }
     public string? CostCenterId { get; set; }
     public string? Category { get; set; }
@@ -140,17 +353,34 @@ public class CreateFinancialTransactionDto
     }
     public string? Description { get; set; }
     public DateTime? TransactionDate { get; set; }
-    public DateTime? Date
-    {
-        get => TransactionDate;
-        set => TransactionDate = value;
-    }
+    public string? Date { get; set; }
     public bool AutoPost { get; set; } = true;
 }
 
 public sealed class UpdateFinancialTransactionDto : CreateFinancialTransactionDto
 {
     public FinancialTransactionStatus? Status { get; set; }
+    public string? StatusString { get; set; }
+}
+
+public sealed class TransactionQueryParams
+{
+    public int? PageIndex { get; set; }
+    public int? PageSize { get; set; }
+    public string? Search { get; set; }
+    public string? SortBy { get; set; }
+    public string? Type { get; set; }
+    public string? Status { get; set; }
+    public string? BranchId { get; set; }
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+}
+
+public sealed class PagedResult<T>
+{
+    public IReadOnlyList<T> Items { get; set; } = Array.Empty<T>();
+    public int TotalCount { get; set; }
+    public int PageIndex { get; set; }
+    public int PageSize { get; set; }
 }
 
 public sealed class ApprovalDecisionDto
@@ -167,24 +397,69 @@ public sealed class ApprovalDecisionDto
 public sealed class FinancialApprovalLogDto
 {
     public string Id { get; set; } = string.Empty;
-    public string TenantId { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
     public string EntityName { get; set; } = string.Empty;
     public string EntityId { get; set; } = string.Empty;
+    public string TransactionId
+    {
+        get => EntityId;
+        set => EntityId = value;
+    }
     public string ApproverUserId { get; set; } = string.Empty;
-    public ApprovalDecision Decision { get; set; }
+    public string Approver
+    {
+        get => ApproverUserId;
+        set => ApproverUserId = value;
+    }
+
+    [JsonIgnore]
+    public ApprovalDecision Decision { get; set; } = ApprovalDecision.Approved;
+
+    public string Action
+    {
+        get => Decision switch
+        {
+            ApprovalDecision.Approved => "approved",
+            ApprovalDecision.Rejected => "rejected",
+            _ => "approved"
+        };
+        set
+        {
+            Decision = value?.ToLowerInvariant() switch
+            {
+                "approved" => ApprovalDecision.Approved,
+                "rejected" => ApprovalDecision.Rejected,
+                _ => ApprovalDecision.Approved
+            };
+        }
+    }
+
     public string? Note { get; set; }
-    public DateTime DecisionDate { get; set; }
+
+    [JsonIgnore]
+    public DateTime DecisionDate { get; set; } = DateTime.UtcNow;
+
+    public string Date
+    {
+        get => DecisionDate.ToString("o");
+        set
+        {
+            if (DateTime.TryParse(value, out var d)) DecisionDate = d;
+        }
+    }
+
     public decimal? AmountThreshold { get; set; }
 }
 
 public sealed class RecurringBillDto
 {
     public string Id { get; set; } = string.Empty;
-    public string TenantId { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
     public string Name { get; set; } = string.Empty;
     public string Category { get; set; } = string.Empty;
     public decimal Amount { get; set; }
-    public FinanceCurrency Currency { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+
     public string? BranchId { get; set; }
     public string FinanceAccountId { get; set; } = string.Empty;
     public string AccountId
@@ -192,8 +467,11 @@ public sealed class RecurringBillDto
         get => FinanceAccountId;
         set => FinanceAccountId = value;
     }
-    public RecurrenceCycle Cycle { get; set; }
-    public DateTime NextDueDate { get; set; }
+
+    [JsonConverter(typeof(RecurrenceCycleJsonConverter))]
+    public RecurrenceCycle Cycle { get; set; } = RecurrenceCycle.Monthly;
+
+    public DateTime NextDueDate { get; set; } = DateTime.UtcNow;
     public bool AutoPay { get; set; }
     public string? VendorName { get; set; }
     public string? Vendor
@@ -201,7 +479,58 @@ public sealed class RecurringBillDto
         get => VendorName;
         set => VendorName = value;
     }
-    public bool IsActive { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class CreateRecurringBillDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string Name { get; set; } = string.Empty;
+    public string Category { get; set; } = "utility";
+    public decimal Amount { get; set; }
+    public string? Currency { get; set; } = "IRR";
+    public string? BranchId { get; set; }
+    public string? AccountId { get; set; }
+    public string? FinanceAccountId { get; set; }
+    public string? Cycle { get; set; } = "monthly";
+    public string? NextDueDate { get; set; }
+    public bool AutoPay { get; set; }
+    public string? Vendor { get; set; }
+    public string? VendorName { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class UpdateRecurringBillDto
+{
+    public string? Name { get; set; }
+    public string? Category { get; set; }
+    public decimal? Amount { get; set; }
+    public string? Currency { get; set; }
+    public string? BranchId { get; set; }
+    public string? AccountId { get; set; }
+    public string? Cycle { get; set; }
+    public string? NextDueDate { get; set; }
+    public bool? AutoPay { get; set; }
+    public string? Vendor { get; set; }
+    public bool? IsActive { get; set; }
+}
+
+public sealed class ToggleBillAutoPayDto
+{
+    public bool AutoPay { get; set; }
+}
+
+public sealed class PayBillDto
+{
+    public string AccountId { get; set; } = string.Empty;
+    public string? Note { get; set; }
+    public string? PaymentDate { get; set; }
+}
+
+public sealed class PayBillResultDto
+{
+    public bool Success { get; set; }
+    public string? TransactionId { get; set; }
 }
 
 public sealed class PayrollLineDto
@@ -218,18 +547,153 @@ public sealed class PayrollLineDto
     public decimal TaxWithheld { get; set; }
     public decimal InsuranceWithheld { get; set; }
     public decimal NetPay { get; set; }
-    public PayrollRunStatus Status { get; set; }
+
+    [JsonConverter(typeof(PayrollRunStatusJsonConverter))]
+    public PayrollRunStatus Status { get; set; } = PayrollRunStatus.Draft;
+
     public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
     public string? Period { get; set; }
+    public string? PaymentDate { get; set; }
+    public bool? AutoPay { get; set; }
 }
 
+public sealed class CreatePayrollEntryDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string EmployeeId { get; set; } = string.Empty;
+    public string EmployeeName { get; set; } = string.Empty;
+    public string? Position { get; set; }
+    public string? BranchId { get; set; }
+    public decimal BaseSalary { get; set; }
+    public decimal? Bonus { get; set; }
+    public decimal? Deductions { get; set; }
+    public decimal? NetPay { get; set; }
+    public string? Currency { get; set; } = "IRR";
+    public string Period { get; set; } = string.Empty;
+    public string? Status { get; set; } = "pending";
+    public string? PaymentDate { get; set; }
+    public bool? AutoPay { get; set; }
+}
+
+public sealed class PayPayrollEntryDto
+{
+    public string AccountId { get; set; } = string.Empty;
+    public string? Note { get; set; }
+}
+
+public sealed class RunPayrollCycleDto
+{
+    public string Period { get; set; } = string.Empty;
+    public string? BranchId { get; set; }
+    public string AccountId { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+}
+
+public sealed class RunPayrollCycleResultDto
+{
+    public bool Success { get; set; }
+    public int ProcessedCount { get; set; }
+    public decimal TotalAmount { get; set; }
+}
+
+public sealed class JournalEntryLineDto
+{
+    public string? Id { get; set; }
+    public string AccountId { get; set; } = string.Empty;
+    public string? AccountCode { get; set; }
+    public string? AccountName { get; set; }
+    public string? CostCenterId { get; set; }
+    public string? CostCenterName { get; set; }
+    public decimal Debit { get; set; }
+    public decimal Credit { get; set; }
+    public string? Description { get; set; }
+}
+
+public sealed class JournalEntryDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string EntryNumber { get; set; } = string.Empty;
+    public string Date { get; set; } = string.Empty;
+    public string Description { get; set; } = string.Empty;
+    public string? BranchId { get; set; }
+    public string Status { get; set; } = "posted";
+    public decimal TotalDebit { get; set; }
+    public decimal TotalCredit { get; set; }
+    public List<JournalEntryLineDto> Lines { get; set; } = new();
+    public string? CreatedBy { get; set; }
+    public string? ApprovedBy { get; set; }
+    public string CreatedAt { get; set; } = string.Empty;
+}
+
+public sealed class CreateJournalEntryLineDto
+{
+    public string? Id { get; set; }
+    public string AccountId { get; set; } = string.Empty;
+    public string? CostCenterId { get; set; }
+    public decimal Debit { get; set; }
+    public decimal Credit { get; set; }
+    public string? Description { get; set; }
+}
+
+public sealed class CreateJournalEntryDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string? EntryNumber { get; set; }
+    public string? Date { get; set; }
+    public string Description { get; set; } = string.Empty;
+    public string? BranchId { get; set; }
+    public string? Status { get; set; } = "posted";
+    public decimal? TotalDebit { get; set; }
+    public decimal? TotalCredit { get; set; }
+    public List<CreateJournalEntryLineDto> Lines { get; set; } = new();
+}
+
+public sealed class JournalEntryQueryParams
+{
+    public int? PageIndex { get; set; }
+    public int? PageSize { get; set; }
+    public string? Search { get; set; }
+    public string? BranchId { get; set; }
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+}
+
+public sealed class TrialBalanceItemDto
+{
+    public string AccountCode { get; set; } = string.Empty;
+    public string AccountName { get; set; } = string.Empty;
+    public string Level { get; set; } = "general";
+    public string Nature { get; set; } = "asset";
+    public decimal OpeningDebit { get; set; }
+    public decimal OpeningCredit { get; set; }
+    public decimal TurnoverDebit { get; set; }
+    public decimal TurnoverCredit { get; set; }
+    public decimal ClosingDebit { get; set; }
+    public decimal ClosingCredit { get; set; }
+}
 
 public sealed class CashFlowPointDto
 {
-    public DateOnly Date { get; set; }
+    public string Date { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public DateOnly DateOnly
+    {
+        get => DateOnly.TryParse(Date, out var d) ? d : default;
+        set => Date = value.ToString("yyyy-MM-dd");
+    }
+
     public decimal Income { get; set; }
     public decimal Expense { get; set; }
     public decimal Net => Income - Expense;
+
+    public CashFlowPointDto() { }
+
+    public CashFlowPointDto(DateOnly date, decimal income, decimal expense)
+    {
+        DateOnly = date;
+        Income = income;
+        Expense = expense;
+    }
 }
 
 public sealed class BranchPerformanceDto
