@@ -1,10 +1,4 @@
-﻿using Application.Common.Json;
-using Infrastructure.Persistence;
-using Microsoft.AspNetCore.DataProtection;
-using Microsoft.AspNetCore.HttpOverrides;
-using Microsoft.OpenApi;
-using Presentation.Services;
-
+﻿
 var builder = WebApplication.CreateBuilder(args);
 
 var keysDirectory = new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "App_Data", "Keys"));
@@ -69,23 +63,8 @@ builder.Services.AddCors(options =>
                 "https://www.bazarazad.shop",
                 "https://api.bazarazad.shop",
                 "https://admin.bazarazad.shop",
-                "http://bazarazad.shop",
-                "http://www.bazarazad.shop",
-                "http://api.bazarazad.shop",
-                "http://admin.bazarazad.shop",
-                "http://aadmin.bazarazad.shop",
-                "https://bzarazad.shop",
-                "https://www.bzarazad.shop",
-                "https://api.bzarazad.shop",
-                "https://admin.bzarazad.shop",
-                "http://bzarazad.shop",
-                "http://www.bzarazad.shop",
-                "http://api.bzarazad.shop",
-                "http://admin.bzarazad.shop",
-                "http://localhost:8000",
-                "http://localhost:3000",
-                "http://localhost:5173",
-                "http://localhost:5174"
+                "http://localhost:8080",
+                "http://localhost:8081"
             )
             .AllowAnyMethod()
             .AllowAnyHeader()

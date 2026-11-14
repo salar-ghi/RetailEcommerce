@@ -16,3 +16,9 @@ global using Microsoft.Extensions.Hosting;
 global using Microsoft.IdentityModel.Tokens;
 global using Microsoft.AspNetCore.Authorization;
 global using Microsoft.AspNetCore.Authentication.JwtBearer;
+
+global using Application.Common.Json;
+global using Infrastructure.Persistence;
+global using Microsoft.AspNetCore.DataProtection;
+global using Microsoft.AspNetCore.HttpOverrides;
+global using Microsoft.OpenApi;
