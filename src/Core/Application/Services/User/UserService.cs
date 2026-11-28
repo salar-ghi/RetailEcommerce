@@ -1,4 +1,5 @@
 using Application.Common;
+using Domain.ValueObjects;
 
 namespace Application.Services;
 
@@ -85,6 +86,33 @@ public class UserService : IUserService
                 //await _unitOfWork.SaveChangesAsync();
             }
         }
+        var addressCoordinates = dto.Latitude.HasValue || dto.Longitude.HasValue
+            ? LocationCoordinates.TryCreate(dto.Latitude, dto.Longitude)
+            : dto.Coordinates is not null && (dto.Coordinates.Latitude.HasValue || dto.Coordinates.Longitude.HasValue)
+                ? LocationCoordinates.TryCreate(dto.Coordinates.Latitude, dto.Coordinates.Longitude)
+                : null;
+
+        if (!string.IsNullOrWhiteSpace(dto.Address) || addressCoordinates is not null)
+        {
+            user.Addresses.Add(new UserAddress
+            {
+                UserId = user.Id,
+                FullName = $"{dto.FirstName} {dto.LastName}".Trim(),
+                Street = dto.Address?.Trim() ?? string.Empty,
+                City = string.Empty,
+                State = string.Empty,
+                ZipCode = string.Empty,
+                Country = "Iran",
+                Latitude = addressCoordinates?.Latitude,
+                Longitude = addressCoordinates?.Longitude,
+                IsPrimary = true,
+                CreatedBy = _currentUserService.UserId,
+                ModifiedBy = _currentUserService.UserId,
+                CreatedTime = DateTime.Now,
+                ModifiedTime = DateTime.Now,
+            });
+        }
+
         await _unitOfWork.Users.AddAsync(user);
         await _unitOfWork.SaveChangesAsync();
 

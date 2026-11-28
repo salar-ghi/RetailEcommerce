@@ -79,10 +79,14 @@ public class UserAddressConfiguration : IEntityTypeConfiguration<UserAddress>
     {
         builder.HasKey(ua => ua.Id);
         builder.Property(ua => ua.Id).ValueGeneratedOnAdd();
-        builder.Property(ua => ua.Street).HasMaxLength(200);
+        builder.Property(ua => ua.FullName).HasMaxLength(150).IsRequired(false);
+        builder.Property(ua => ua.Street).HasMaxLength(500);
         builder.Property(ua => ua.City).HasMaxLength(100);
         builder.Property(ua => ua.State).HasMaxLength(100);
         builder.Property(ua => ua.ZipCode).HasMaxLength(20);
         builder.Property(ua => ua.Country).HasMaxLength(100);
+        builder.Property(ua => ua.Latitude).IsRequired(false);
+        builder.Property(ua => ua.Longitude).IsRequired(false);
+        builder.Ignore(ua => ua.Coordinates);
     }
 }

@@ -1,4 +1,4 @@
-﻿namespace Infrastructure.Repositories;
+namespace Infrastructure.Repositories;
 
 public class OrderRepository: Repository<Order, string>, IOrderRepository
 {
@@ -8,6 +8,8 @@ public class OrderRepository: Repository<Order, string>, IOrderRepository
     {
         var result = await _context.Orders
             .AsNoTracking()
+            .Include(o => o.Customer)
+            .Include(o => o.Payments)
             .Include(o => o.Items)
             .ThenInclude(i => i.Product)
             .FirstOrDefaultAsync(o => o.CustomerId == userId && o.Id == orderId);
@@ -19,8 +21,11 @@ public class OrderRepository: Repository<Order, string>, IOrderRepository
         return await _context.Orders
             .AsNoTracking()
             .Where(o => o.CustomerId == userId)
+            .Include(o => o.Customer)
+            .Include(o => o.Payments)
             .Include(o => o.Items)
             .ThenInclude(i => i.Product)
+            .OrderByDescending(o => o.CreatedTime)
             .ToListAsync();
     }
 

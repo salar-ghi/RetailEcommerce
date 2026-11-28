@@ -1,4 +1,4 @@
-﻿namespace Application.DTOs;
+namespace Application.DTOs;
 
 public class OrderDto
 {
@@ -8,6 +8,11 @@ public class OrderDto
     public string Customer { get; set; }
     public string CustomerPhone { get; set; }
     public string CustomerAddress { get; set; }
+    public double? CustomerLatitude { get; set; }
+    public double? CustomerLongitude { get; set; }
+    public double? ShippingLatitude { get; set; }
+    public double? ShippingLongitude { get; set; }
+    public LocationCoordinatesDto? Coordinates { get; set; }
     public DateTime OrderDate { get; set; }
     public string Date { get; set; }
     public string Status { get; set; }

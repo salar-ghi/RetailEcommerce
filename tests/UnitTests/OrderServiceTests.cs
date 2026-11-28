@@ -335,7 +335,7 @@ public class OrderServiceTests : IDisposable
         };
         _dbContext.Users.Add(customer);
 
-        var shippingAddress = new ShippingAddress
+        static ShippingAddress CreateEmptyAddress() => new()
         {
             AddressLine1 = "",
             City = "",
@@ -350,7 +350,7 @@ public class OrderServiceTests : IDisposable
             Id = "order-1",
             CustomerId = "cust1",
             Status = OrderStatus.Returned,
-            ShippingAddress = shippingAddress,
+            ShippingAddress = CreateEmptyAddress(),
             RowVersion = Array.Empty<byte>()
         };
         var order2 = new Order
@@ -358,7 +358,7 @@ public class OrderServiceTests : IDisposable
             Id = "order-2",
             CustomerId = "cust1",
             Status = OrderStatus.PartiallyReturned,
-            ShippingAddress = shippingAddress,
+            ShippingAddress = CreateEmptyAddress(),
             RowVersion = Array.Empty<byte>()
         };
         var order3 = new Order
@@ -366,7 +366,7 @@ public class OrderServiceTests : IDisposable
             Id = "order-3",
             CustomerId = "cust1",
             Status = OrderStatus.Processing,
-            ShippingAddress = shippingAddress,
+            ShippingAddress = CreateEmptyAddress(),
             RowVersion = Array.Empty<byte>()
         };
 

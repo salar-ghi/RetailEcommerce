@@ -12,6 +12,13 @@ public class OrderMappingProfile : IRegister
             .Map(dest => dest.OrderDate, src => src.CreatedTime)
             .Map(dest => dest.Date, src => src.CreatedTime.ToString("yyyy-MM-dd"))
             .Map(dest => dest.CustomerAddress, src => src.ShippingAddress != null ? src.ShippingAddress.AddressLine1 : string.Empty)
+            .Map(dest => dest.ShippingLatitude, src => src.ShippingLatitude ?? (src.ShippingAddress != null ? src.ShippingAddress.Latitude : null))
+            .Map(dest => dest.ShippingLongitude, src => src.ShippingLongitude ?? (src.ShippingAddress != null ? src.ShippingAddress.Longitude : null))
+            .Map(dest => dest.CustomerLatitude, src => src.ShippingLatitude ?? (src.ShippingAddress != null ? src.ShippingAddress.Latitude : null))
+            .Map(dest => dest.CustomerLongitude, src => src.ShippingLongitude ?? (src.ShippingAddress != null ? src.ShippingAddress.Longitude : null))
+            .Map(dest => dest.Coordinates, src => BuildCoordinatesDto(
+                src.ShippingLatitude ?? (src.ShippingAddress != null ? src.ShippingAddress.Latitude : null),
+                src.ShippingLongitude ?? (src.ShippingAddress != null ? src.ShippingAddress.Longitude : null)))
             .Map(dest => dest.Source, src => ToClientEnum(src.Source.ToString()))
             .Map(dest => dest.Channel, src => src.Source == OrderSource.Storefront ? "online" : "panel")
             .Map(dest => dest.Status, src => MapOrderStatus(src.Status))
@@ -22,15 +29,32 @@ public class OrderMappingProfile : IRegister
             .Map(dest => dest.PaymentStatus, src => src.Payments.Any(p => p.Status != PaymentStatus.Completed) ? "pending" : "paid")
             .Map(dest => dest.TotalItems, src => src.TotalItems)
             .Map(dest => dest.FinalTotal, src => src.FinalAmount)
-            .Map(dest => dest.ShippingAddress, src => src.ShippingAddress)
-            .TwoWays();
-        
-        config.NewConfig<ShippingAddress, ShippingAddressDto>().TwoWays();
+            .Map(dest => dest.ShippingAddress, src => src.ShippingAddress);
+
+        config.NewConfig<ShippingAddress, ShippingAddressDto>()
+            .Map(dest => dest.Coordinates, src => BuildCoordinatesDto(src.Latitude, src.Longitude));
+
+        config.NewConfig<ShippingAddressDto, ShippingAddress>()
+            .Ignore(dest => dest.Coordinates)
+            .Ignore(dest => dest.OrderId)
+            .Ignore(dest => dest.Order);
 
         config.NewConfig<OrderItem, OrderItemDto>()
             .Map(dest => dest.ProductName, src => src.Product != null ? src.Product.Name : string.Empty)
             .Map(dest => dest.TotalPrice, src => src.Subtotal)
             .TwoWays();
+    }
+
+    private static LocationCoordinatesDto? BuildCoordinatesDto(double? latitude, double? longitude)
+    {
+        if (!latitude.HasValue || !longitude.HasValue)
+            return null;
+
+        return new LocationCoordinatesDto
+        {
+            Latitude = latitude.Value,
+            Longitude = longitude.Value
+        };
     }
 
     private static string MapOrderStatus(OrderStatus status) => status switch

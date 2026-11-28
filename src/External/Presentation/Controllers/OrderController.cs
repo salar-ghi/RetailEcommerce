@@ -1,4 +1,4 @@
-﻿using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.Mvc;
 
 namespace Presentation.Controllers;
 
@@ -31,12 +31,7 @@ public class OrderController : ControllerBase
     [HttpPut("admin/orders/{orderId}")]
     public async Task<ActionResult<OrderDto>> UpdateManualOrder(string orderId, [FromBody] UpdateManualOrderRequest request)
     {
-        if (!string.IsNullOrWhiteSpace(request.Status))
-        {
-            await _orderService.UpdateOrderStatusAsync(orderId, ParseClientOrderStatus(request.Status));
-        }
-
-        var order = await _orderService.GetOrderByIdAsync(orderId);
+        var order = await _orderService.UpdateManualOrderAsync(orderId, request);
         return Ok(order);
     }
 
@@ -105,17 +100,4 @@ public class OrderController : ControllerBase
         await _orderService.CancelOrderAsync(orderId);
         return NoContent();
     }
-
-    private static OrderStatus ParseClientOrderStatus(string status) => status.Trim().Replace("-", "_").ToLowerInvariant() switch
-    {
-        "pending" => OrderStatus.Pending,
-        "approved" => OrderStatus.Processing,
-        "processing" => OrderStatus.Processing,
-        "rejected" => OrderStatus.Rejected,
-        "shipped" => OrderStatus.Shipped,
-        "delivered" => OrderStatus.Delivered,
-        "completed" => OrderStatus.Completed,
-        "cancelled" => OrderStatus.Cancelled,
-        _ => throw new ArgumentException($"Unsupported order status '{status}'.")
-    };
 }

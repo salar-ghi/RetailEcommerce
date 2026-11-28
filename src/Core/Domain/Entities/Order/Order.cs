@@ -1,4 +1,7 @@
-﻿namespace Domain.Entities;
+using System.ComponentModel.DataAnnotations.Schema;
+using Domain.ValueObjects;
+
+namespace Domain.Entities;
 
 public class Order : BaseModel<string>
 {
@@ -17,6 +20,19 @@ public class Order : BaseModel<string>
     public OrderSource Source { get; set; } = OrderSource.Storefront;
     public string? BasketId { get; set; }
     public ShippingAddress ShippingAddress { get; set; } = new ShippingAddress();
+    public double? ShippingLatitude { get; set; }
+    public double? ShippingLongitude { get; set; }
+
+    [NotMapped]
+    public LocationCoordinates? ShippingCoordinates
+    {
+        get => LocationCoordinates.TryCreate(ShippingLatitude, ShippingLongitude);
+        set
+        {
+            ShippingLatitude = value?.Latitude;
+            ShippingLongitude = value?.Longitude;
+        }
+    }
 
     [Timestamp]
     public byte[] RowVersion { get; set; } = Array.Empty<byte>();

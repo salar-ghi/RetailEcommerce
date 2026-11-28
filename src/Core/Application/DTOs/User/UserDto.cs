@@ -1,4 +1,4 @@
-﻿using System.Text.Json.Serialization;
+using System.Text.Json.Serialization;
 
 namespace Application.DTOs;
 
@@ -34,7 +34,19 @@ public class AddUserDto
     public string PhoneNumber { get; set; } = null!;
     
     [JsonPropertyName("description")]
-    public string Description { get; set; }
+    public string? Description { get; set; }
+
+    [JsonPropertyName("address")]
+    public string? Address { get; set; }
+
+    [JsonPropertyName("latitude")]
+    public double? Latitude { get; set; }
+
+    [JsonPropertyName("longitude")]
+    public double? Longitude { get; set; }
+
+    [JsonPropertyName("coordinates")]
+    public LocationCoordinatesDto? Coordinates { get; set; }
 
     //[JsonPropertyName("roles")]
     //public List<string> Roles { get; set; } = new();

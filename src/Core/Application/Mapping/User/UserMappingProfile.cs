@@ -13,6 +13,19 @@ public class UserMappingProfile : IRegister
         config.NewConfig<UserRole, UserRoleDto>().TwoWays();
         config.NewConfig<UserRoleDto, UserRole>()
             .Ignore(dest => dest.Id);
-        config.NewConfig<UserAddress, UserAddressDto>().TwoWays();
+        config.NewConfig<UserAddress, UserAddressDto>()
+            .Map(dest => dest.Coordinates, src => src.Latitude.HasValue && src.Longitude.HasValue
+                ? new LocationCoordinatesDto
+                {
+                    Latitude = src.Latitude.Value,
+                    Longitude = src.Longitude.Value
+                }
+                : null)
+            .Ignore(dest => dest.Address)
+            .Ignore(dest => dest.IsDefault);
+
+        config.NewConfig<UserAddressDto, UserAddress>()
+            .Ignore(dest => dest.Coordinates)
+            .Ignore(dest => dest.User);
     }
 }

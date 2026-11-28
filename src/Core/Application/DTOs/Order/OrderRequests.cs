@@ -1,4 +1,4 @@
-﻿using System.ComponentModel.DataAnnotations;
+using System.ComponentModel.DataAnnotations;
 
 namespace Application.DTOs;
 
@@ -20,6 +20,19 @@ public sealed class CreateStorefrontOrderRequest
     public decimal TotalPrice { get; set; }
 
     public string? ShippingAddress { get; set; }
+    public double? ShippingLatitude { get; set; }
+    public double? ShippingLongitude { get; set; }
+    public double? Latitude { get; set; }
+    public double? Longitude { get; set; }
+    public LocationCoordinatesDto? Coordinates { get; set; }
+    public ShippingAddressDto? ShippingAddressDetails { get; set; }
+    public string? Street { get; set; }
+    public string? City { get; set; }
+    public string? State { get; set; }
+    public string? Province { get; set; }
+    public string? PostalCode { get; set; }
+    public string? Country { get; set; }
+    public string? Notes { get; set; }
 
     public string PaymentMethod { get; set; } = "online";
 }
@@ -44,4 +57,12 @@ public sealed class UpdateOrderStatusRequest
 public sealed class UpdateManualOrderRequest
 {
     public string? Status { get; set; }
+    public string? CustomerAddress { get; set; }
+    public double? CustomerLatitude { get; set; }
+    public double? CustomerLongitude { get; set; }
+    public double? ShippingLatitude { get; set; }
+    public double? ShippingLongitude { get; set; }
+    public LocationCoordinatesDto? Coordinates { get; set; }
+    public ShippingAddressDto? ShippingAddress { get; set; }
+    public string? Notes { get; set; }
 }

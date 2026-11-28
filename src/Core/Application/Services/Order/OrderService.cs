@@ -1,4 +1,6 @@
-﻿namespace Application.Services;
+using Domain.ValueObjects;
+
+namespace Application.Services;
 
 public class OrderService : IOrderService
 {
@@ -27,13 +29,37 @@ public class OrderService : IOrderService
     {
         ValidateStorefrontOrderRequest(request);
 
+        var coordinates = ResolveCoordinates(
+            (request.ShippingLatitude, request.ShippingLongitude),
+            (request.Latitude, request.Longitude),
+            (request.Coordinates?.Latitude, request.Coordinates?.Longitude),
+            (request.ShippingAddressDetails?.Latitude, request.ShippingAddressDetails?.Longitude),
+            (request.ShippingAddressDetails?.Coordinates?.Latitude, request.ShippingAddressDetails?.Coordinates?.Longitude));
+
+        var shippingAddress = CreateShippingAddress(
+            request.ShippingAddressDetails,
+            fallbackAddressLine1: request.ShippingAddress,
+            fallbackStreet: request.Street,
+            fallbackCity: request.City,
+            fallbackState: request.State ?? request.Province,
+            fallbackPostalCode: request.PostalCode,
+            fallbackCountry: request.Country,
+            coordinates: coordinates);
+
         var method = ParsePaymentMethod(request.PaymentMethod);
         var total = request.Items.Sum(item => item.Quantity * item.Price);
         var order = new Order
         {
-            Id = Guid.NewGuid().ToString(), CustomerId = request.UserId.Trim(), CreatedTime = DateTime.UtcNow,
-            Status = OrderStatus.Pending, Source = OrderSource.Storefront, RowVersion = Array.Empty<byte>(),
-            ShippingAddress = CreateShippingAddress(null, request.ShippingAddress),
+            Id = Guid.NewGuid().ToString(),
+            CustomerId = request.UserId.Trim(),
+            CreatedTime = DateTime.UtcNow,
+            Status = OrderStatus.Pending,
+            Source = OrderSource.Storefront,
+            Notes = request.Notes?.Trim() ?? string.Empty,
+            RowVersion = Array.Empty<byte>(),
+            ShippingAddress = shippingAddress,
+            ShippingLatitude = coordinates?.Latitude,
+            ShippingLongitude = coordinates?.Longitude,
             Items = request.Items.Select(item => new OrderItem { ProductId = item.ProductId, Quantity = item.Quantity, UnitPrice = item.Price }).ToList(),
             Payments = new List<Payment> { new() { Id = Guid.NewGuid().ToString(), Amount = total, Method = method, Status = PaymentStatus.Pending, PaymentDate = DateTime.UtcNow, TransactionId = string.Empty, FinanceAccountId = DefaultFinanceAccountId, BranchId = DefaultBranchId, RowVersion = Array.Empty<byte>() } }
         };
@@ -52,22 +78,53 @@ public class OrderService : IOrderService
     {
         ValidateManualOrderRequest(request);
 
-        var customerId = await ResolveCustomerAsync(request);
+        var coordinates = ResolveCoordinates(
+            (request.CustomerLatitude, request.CustomerLongitude),
+            (request.ShippingLatitude, request.ShippingLongitude),
+            (request.Coordinates?.Latitude, request.Coordinates?.Longitude),
+            (request.ShippingAddress?.Latitude, request.ShippingAddress?.Longitude),
+            (request.ShippingAddress?.Coordinates?.Latitude, request.ShippingAddress?.Coordinates?.Longitude));
+
+        var customerId = await ResolveCustomerAsync(request, coordinates);
         var subtotal = request.Items.Sum(i => i.TotalPrice > 0 ? i.TotalPrice : i.Quantity * i.UnitPrice);
         var finalTotal = request.FinalTotal > 0 ? request.FinalTotal : subtotal - request.DiscountAmount;
         var paid = request.Payments.Where(p => !IsCredit(p.Method)).Sum(p => p.Amount);
 
+        var shippingAddress = CreateShippingAddress(
+            request.ShippingAddress,
+            fallbackAddressLine1: request.CustomerAddress,
+            coordinates: coordinates);
+
         var order = new Order
         {
-            Id = Guid.NewGuid().ToString(), 
-            CustomerId = customerId, 
+            Id = Guid.NewGuid().ToString(),
+            CustomerId = customerId,
             CreatedTime = DateTime.UtcNow,
             Status = paid >= finalTotal ? OrderStatus.Processing : OrderStatus.Pending,
-            Source = OrderSource.AdminManual, 
-            DiscountAmount = request.DiscountAmount, 
-            Notes = request.Notes, RowVersion = Array.Empty<byte>(),
-            ShippingAddress = CreateShippingAddress(request.ShippingAddress, request.CustomerAddress),
-            Items = request.Items.Select(i => new OrderItem { ProductId = i.ProductId, Quantity = i.Quantity, UnitPrice = i.UnitPrice, DiscountedPrice = 0, SaleUnit = i.SaleUnit, WeightUnit = i.WeightUnit, SpaceId = i.SpaceId, SpaceName = i.SpaceName, ZoneId = i.ZoneId, ZoneName = i.ZoneName, ShelfId = i.ShelfId, ShelfCode = i.ShelfCode }).ToList(),
+            Source = ResolveOrderSource(request.Channel),
+            DiscountAmount = request.DiscountAmount,
+            Notes = request.Notes?.Trim() ?? string.Empty,
+            RowVersion = Array.Empty<byte>(),
+            ShippingAddress = shippingAddress,
+            ShippingLatitude = coordinates?.Latitude,
+            ShippingLongitude = coordinates?.Longitude,
+            Items = request.Items.Select(i => new OrderItem
+            {
+                ProductId = i.ProductId,
+                Quantity = i.Quantity,
+                UnitPrice = i.UnitPrice,
+                DiscountedPrice = 0,
+                SaleUnit = i.SaleUnit,
+                WeightUnit = i.WeightUnit,
+                SpaceId = i.SpaceId,
+                SpaceName = i.SpaceName,
+                ZoneId = i.ZoneId,
+                ZoneName = i.ZoneName,
+                ShelfId = i.ShelfId,
+                ShelfCode = i.ShelfCode,
+                SerialNumber = NormalizeOptionalText(i.SerialNumber),
+                BatchCode = NormalizeOptionalText(i.BatchCode)
+            }).ToList(),
             Payments = request.Payments.Select(p => new Payment { Id = Guid.NewGuid().ToString(), Amount = p.Amount, Method = MapPaymentMethod(p.Method), Status = p.Status, TransactionId = NormalizeTransactionId(p.GatewayTxnId), DueDate = p.DueDate, FinanceAccountId = NormalizeFinanceAccountId(p.FinanceAccountId), BranchId = NormalizeBranchId(p.BranchId), PaymentDate = DateTime.UtcNow, RowVersion = Array.Empty<byte>() }).ToList()
         };
 
@@ -96,38 +153,193 @@ public class OrderService : IOrderService
 
     public async Task UpdateOrderStatusAsync(string orderId, OrderStatus status)
     {
-        var order = await LoadOrderAsync(orderId); order.Status = status;
-        if (status == OrderStatus.Shipped) order.ShippingDate = DateTime.UtcNow;
-        if (status is OrderStatus.Delivered or OrderStatus.Completed) order.PaymentDate ??= DateTime.UtcNow;
-        await _unitOfWork.Orders.UpdateAsync(order); await _unitOfWork.SaveChangesAsync(); await _cacheService.SetCachedDataAsync(order.Id, _mapper.Map<OrderDto>(order), TimeSpan.FromHours(3));
+        var order = await LoadOrderForUpdateAsync(orderId);
+        ApplyOrderStatus(order, status);
+        await _unitOfWork.SaveChangesAsync();
+        await _cacheService.SetCachedDataAsync(order.Id, _mapper.Map<OrderDto>(order), TimeSpan.FromHours(3));
+    }
+
+    public async Task<OrderDto> UpdateManualOrderAsync(string orderId, UpdateManualOrderRequest request)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request), "Order update payload is required.");
+
+        var order = await LoadOrderForUpdateAsync(orderId);
+        var modified = false;
+
+        if (!string.IsNullOrWhiteSpace(request.Status))
+        {
+            ApplyOrderStatus(order, ParseClientOrderStatus(request.Status));
+            modified = true;
+        }
+
+        if (request.Notes is not null)
+        {
+            order.Notes = request.Notes.Trim();
+            modified = true;
+        }
+
+        var hasCoordinatesInput = HasCoordinatesInput(
+            (request.CustomerLatitude, request.CustomerLongitude),
+            (request.ShippingLatitude, request.ShippingLongitude),
+            (request.Coordinates?.Latitude, request.Coordinates?.Longitude),
+            (request.ShippingAddress?.Latitude, request.ShippingAddress?.Longitude),
+            (request.ShippingAddress?.Coordinates?.Latitude, request.ShippingAddress?.Coordinates?.Longitude));
+
+        var resolvedCoordinates = hasCoordinatesInput
+            ? ResolveCoordinates(
+                (request.CustomerLatitude, request.CustomerLongitude),
+                (request.ShippingLatitude, request.ShippingLongitude),
+                (request.Coordinates?.Latitude, request.Coordinates?.Longitude),
+                (request.ShippingAddress?.Latitude, request.ShippingAddress?.Longitude),
+                (request.ShippingAddress?.Coordinates?.Latitude, request.ShippingAddress?.Coordinates?.Longitude))
+            : null;
+
+        if (request.ShippingAddress is not null || request.CustomerAddress is not null || hasCoordinatesInput)
+        {
+            var existingAddress = order.ShippingAddress ?? new ShippingAddress();
+            var finalCoordinates = hasCoordinatesInput
+                ? resolvedCoordinates
+                : LocationCoordinates.TryCreate(
+                    order.ShippingLatitude ?? existingAddress.Latitude,
+                    order.ShippingLongitude ?? existingAddress.Longitude);
+
+            var updatedAddress = CreateShippingAddress(
+                request.ShippingAddress,
+                fallbackAddressLine1: request.CustomerAddress ?? existingAddress.AddressLine1,
+                fallbackStreet: existingAddress.Street,
+                fallbackCity: existingAddress.City,
+                fallbackState: existingAddress.State,
+                fallbackPostalCode: existingAddress.PostalCode,
+                fallbackCountry: existingAddress.Country,
+                coordinates: finalCoordinates);
+
+            order.ShippingAddress ??= new ShippingAddress();
+            order.ShippingAddress.AddressLine1 = updatedAddress.AddressLine1;
+            order.ShippingAddress.Street = updatedAddress.Street;
+            order.ShippingAddress.City = updatedAddress.City;
+            order.ShippingAddress.State = updatedAddress.State;
+            order.ShippingAddress.PostalCode = updatedAddress.PostalCode;
+            order.ShippingAddress.Country = updatedAddress.Country;
+            order.ShippingAddress.Latitude = updatedAddress.Latitude;
+            order.ShippingAddress.Longitude = updatedAddress.Longitude;
+
+            order.ShippingLatitude = finalCoordinates?.Latitude;
+            order.ShippingLongitude = finalCoordinates?.Longitude;
+            modified = true;
+        }
+
+        if (modified)
+        {
+            order.ModifiedTime = DateTime.UtcNow;
+            await _unitOfWork.SaveChangesAsync();
+        }
+
+        var orderDto = _mapper.Map<OrderDto>(order);
+        if (modified)
+        {
+            await _cacheService.SetCachedDataAsync(order.Id, orderDto, TimeSpan.FromHours(3));
+        }
+
+        return orderDto;
     }
 
     public async Task CancelOrderAsync(string orderId)
     {
-        var order = await LoadOrderAsync(orderId);
+        var order = await LoadOrderForUpdateAsync(orderId);
         if (order.Status is OrderStatus.Shipped or OrderStatus.Delivered) throw new InvalidOperationException("Cannot cancel a shipped or delivered order.");
-        order.Status = OrderStatus.Cancelled; await _unitOfWork.Orders.UpdateAsync(order); await _unitOfWork.SaveChangesAsync(); await _cacheService.RemoveCachedDataAsync(order.Id);
+        order.Status = OrderStatus.Cancelled;
+        await _unitOfWork.SaveChangesAsync();
+        await _cacheService.RemoveCachedDataAsync(order.Id);
     }
 
     public async Task CreateReturnAsync(CreateReturnRequest request)
     {
-        var order = await LoadOrderAsync(request.OrderId);
+        var order = await LoadOrderForUpdateAsync(request.OrderId);
         order.Status = request.TotalRefund >= order.TotalAmount ? OrderStatus.Returned : OrderStatus.PartiallyReturned;
-        await _unitOfWork.Orders.UpdateAsync(order); await _unitOfWork.SaveChangesAsync();
+        await _unitOfWork.SaveChangesAsync();
         await SyncRefundsToFinanceAsync(order, request);
     }
 
     private async Task<Order> LoadOrderAsync(string orderId) => await _unitOfWork.Orders.GetByIdAsync(orderId, q => q.Include(o => o.Customer).Include(o => o.Items).ThenInclude(i => i.Product).Include(o => o.Payments)) ?? throw new KeyNotFoundException($"Order with ID {orderId} not found.");
 
-    private ShippingAddress CreateShippingAddress(ShippingAddressDto? shippingAddress, string? fallbackAddressLine1 = null)
+    private async Task<Order> LoadOrderForUpdateAsync(string orderId)
+    {
+        var orders = await _unitOfWork.Orders.GetAllAsync(q => q
+            .AsTracking()
+            .Where(o => o.Id == orderId)
+            .Include(o => o.Customer)
+            .Include(o => o.Items)
+            .ThenInclude(i => i.Product)
+            .Include(o => o.Payments));
+
+        return orders.FirstOrDefault() ?? throw new KeyNotFoundException($"Order with ID {orderId} not found.");
+    }
+
+    private static void ApplyOrderStatus(Order order, OrderStatus status)
+    {
+        order.Status = status;
+        if (status == OrderStatus.Shipped) order.ShippingDate = DateTime.UtcNow;
+        if (status is OrderStatus.Delivered or OrderStatus.Completed) order.PaymentDate ??= DateTime.UtcNow;
+    }
+
+    private static OrderStatus ParseClientOrderStatus(string status) => status.Trim().Replace("-", "_").ToLowerInvariant() switch
+    {
+        "pending" => OrderStatus.Pending,
+        "approved" => OrderStatus.Processing,
+        "processing" => OrderStatus.Processing,
+        "rejected" => OrderStatus.Rejected,
+        "shipped" => OrderStatus.Shipped,
+        "delivered" => OrderStatus.Delivered,
+        "completed" => OrderStatus.Completed,
+        "cancelled" or "canceled" => OrderStatus.Cancelled,
+        "returned" => OrderStatus.Returned,
+        "partially_returned" => OrderStatus.PartiallyReturned,
+        _ => throw new ArgumentException($"Unsupported order status '{status}'.")
+    };
+
+    private static OrderSource ResolveOrderSource(string? channel) => (channel ?? string.Empty).Trim().ToLowerInvariant() switch
+    {
+        "online" or "storefront" => OrderSource.Storefront,
+        _ => OrderSource.AdminManual
+    };
+
+    private static bool HasCoordinatesInput(params (double? Lat, double? Lng)[] candidates)
+    {
+        return candidates.Any(c => c.Lat.HasValue || c.Lng.HasValue);
+    }
+
+    private static LocationCoordinates? ResolveCoordinates(params (double? Lat, double? Lng)[] candidates)
+    {
+        foreach (var (lat, lng) in candidates)
+        {
+            if (lat.HasValue || lng.HasValue)
+            {
+                return LocationCoordinates.TryCreate(lat, lng);
+            }
+        }
+
+        return null;
+    }
+
+    private ShippingAddress CreateShippingAddress(
+        ShippingAddressDto? shippingAddress,
+        string? fallbackAddressLine1 = null,
+        string? fallbackStreet = null,
+        string? fallbackCity = null,
+        string? fallbackState = null,
+        string? fallbackPostalCode = null,
+        string? fallbackCountry = null,
+        LocationCoordinates? coordinates = null)
     {
         var address = shippingAddress is not null ? _mapper.Map<ShippingAddress>(shippingAddress) : new ShippingAddress();
         address.AddressLine1 = NormalizeAddressPart(address.AddressLine1, fallbackAddressLine1);
-        address.Street = NormalizeAddressPart(address.Street);
-        address.City = NormalizeAddressPart(address.City);
-        address.State = NormalizeAddressPart(address.State);
-        address.PostalCode = NormalizeAddressPart(address.PostalCode);
-        address.Country = NormalizeAddressPart(address.Country);
+        address.Street = NormalizeAddressPart(address.Street, fallbackStreet);
+        address.City = NormalizeAddressPart(address.City, fallbackCity);
+        address.State = NormalizeAddressPart(address.State, fallbackState);
+        address.PostalCode = NormalizeAddressPart(address.PostalCode, fallbackPostalCode);
+        address.Country = NormalizeAddressPart(address.Country, fallbackCountry);
+        address.Latitude = coordinates?.Latitude;
+        address.Longitude = coordinates?.Longitude;
         return address;
     }
 
@@ -135,6 +347,11 @@ public class OrderService : IOrderService
     {
         if (!string.IsNullOrWhiteSpace(value)) return value.Trim();
         return string.IsNullOrWhiteSpace(fallback) ? string.Empty : fallback.Trim();
+    }
+
+    private static string? NormalizeOptionalText(string? value)
+    {
+        return string.IsNullOrWhiteSpace(value) ? null : value.Trim();
     }
 
     private static void ValidateManualOrderRequest(CreateManualOrderRequest request)
@@ -165,7 +382,7 @@ public class OrderService : IOrderService
             throw new InvalidOperationException($"Order item #{invalidItemIndex + 1} is invalid. ProductId and Quantity must be positive and Price cannot be negative.");
     }
 
-    private async Task<string> ResolveCustomerAsync(CreateManualOrderRequest request)
+    private async Task<string> ResolveCustomerAsync(CreateManualOrderRequest request, LocationCoordinates? coordinates)
     {
         if (!string.IsNullOrWhiteSpace(request.CustomerId)) return request.CustomerId;
         var existing = !string.IsNullOrWhiteSpace(request.CustomerPhone) ? await _unitOfWork.Users.GetSingleAsync(u => u.PhoneNumber == request.CustomerPhone) : null;
@@ -174,6 +391,24 @@ public class OrderService : IOrderService
         await _unitOfWork.Users.AddAsync(user);
         var role = await _unitOfWork.Roles.GetSingleAsync(r => r.Name == "Customer");
         if (role is not null) await _unitOfWork.UserRoles.AddAsync(new UserRole { UserId = user.Id, RoleId = role.Id });
+
+        if (!string.IsNullOrWhiteSpace(request.CustomerAddress) || coordinates is not null)
+        {
+            await _unitOfWork.UserAddresses.AddAsync(new UserAddress
+            {
+                UserId = user.Id,
+                FullName = request.Customer?.Trim(),
+                Street = NormalizeAddressPart(request.ShippingAddress?.Street, request.CustomerAddress),
+                City = NormalizeAddressPart(request.ShippingAddress?.City),
+                State = NormalizeAddressPart(request.ShippingAddress?.State),
+                ZipCode = NormalizeAddressPart(request.ShippingAddress?.PostalCode),
+                Country = NormalizeAddressPart(request.ShippingAddress?.Country, "Iran"),
+                Latitude = coordinates?.Latitude,
+                Longitude = coordinates?.Longitude,
+                IsPrimary = true
+            });
+        }
+
         return user.Id;
     }
 

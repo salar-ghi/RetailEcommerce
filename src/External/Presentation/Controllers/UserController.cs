@@ -203,8 +203,8 @@ public class UserController : ControllerBase
     [HttpPost("addresses")]
     public async Task<IActionResult> AddAddress(UserAddressDto addressDto)
     {
-        await _addressService.AddAddressAsync(addressDto);
-        return CreatedAtAction(nameof(GetAddressById), new { id = addressDto.Id }, addressDto);
+        var created = await _addressService.AddAddressAsync(addressDto);
+        return CreatedAtAction(nameof(GetAddressById), new { id = created.Id }, created);
     }
 
     [HttpPut("addresses/{id}")]

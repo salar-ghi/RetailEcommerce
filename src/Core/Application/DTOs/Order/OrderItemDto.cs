@@ -1,4 +1,4 @@
-﻿namespace Application.DTOs;
+namespace Application.DTOs;
 
 public class OrderItemDto
 {
@@ -16,4 +16,6 @@ public class OrderItemDto
     public string ZoneName { get; set; }
     public int? ShelfId { get; set; }
     public string ShelfCode { get; set; }
+    public string? SerialNumber { get; set; }
+    public string? BatchCode { get; set; }
 }

@@ -1,4 +1,4 @@
-﻿namespace Application.Interfaces;
+namespace Application.Interfaces;
 
 public interface IOrderService
 {
@@ -9,6 +9,7 @@ public interface IOrderService
     Task<IEnumerable<OrderDto>> GetUserOrdersAsync(string userId);
     Task<IEnumerable<OrderDto>> ListOrdersAsync();
     Task UpdateOrderStatusAsync(string orderId, OrderStatus status);
+    Task<OrderDto> UpdateManualOrderAsync(string orderId, UpdateManualOrderRequest request);
     Task CancelOrderAsync(string orderId);
     Task<IEnumerable<OrderDto>> GetOrdersByUserIdAsync(string userId);
     Task CreateReturnAsync(CreateReturnRequest request);

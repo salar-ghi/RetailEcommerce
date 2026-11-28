@@ -1,4 +1,4 @@
-﻿namespace Infrastructure.EntityTypeConfiguration;
+namespace Infrastructure.EntityTypeConfiguration;
 
 public class OrderConfiguration : IEntityTypeConfiguration<Order>
 {
@@ -21,8 +21,17 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
 
         builder.Ignore(o => o.TotalAmount);
         builder.Ignore(o => o.TotalItems);
+        builder.Ignore(o => o.ShippingCoordinates);
 
-        builder.OwnsOne(o => o.ShippingAddress);
+        builder.Property(o => o.ShippingLatitude).IsRequired(false);
+        builder.Property(o => o.ShippingLongitude).IsRequired(false);
+
+        builder.OwnsOne(o => o.ShippingAddress, sa =>
+        {
+            sa.Property(a => a.Latitude).IsRequired(false);
+            sa.Property(a => a.Longitude).IsRequired(false);
+            sa.Ignore(a => a.Coordinates);
+        });
 
         // Relationships
         builder.HasOne(o => o.Customer)
@@ -60,6 +69,8 @@ public class OrderItemConfiguration : IEntityTypeConfiguration<OrderItem>
         builder.Property(oi => oi.SpaceName).HasMaxLength(150).IsRequired(false);
         builder.Property(oi => oi.ZoneName).HasMaxLength(150).IsRequired(false);
         builder.Property(oi => oi.ShelfCode).HasMaxLength(80).IsRequired(false);
+        builder.Property(oi => oi.SerialNumber).HasMaxLength(150).IsRequired(false);
+        builder.Property(oi => oi.BatchCode).HasMaxLength(100).IsRequired(false);
 
         builder.Property(oi => oi.DiscountedPrice)
             .HasColumnType("decimal(18,2)");
