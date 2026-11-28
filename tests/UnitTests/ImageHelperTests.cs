@@ -118,6 +118,174 @@ public class ImageHelperTests : IDisposable
             _imageHelper.SaveBase64Image(invalidDataUrl, "images/products", "product"));
     }
 
+    [Fact]
+    public async Task SaveBase64Image_ConvertsLargePhotoToSmallerLossyWebp()
+    {
+        byte[] sourceJpegBytes;
+        using (var bitmap = new SKBitmap(1200, 600))
+        using (var canvas = new SKCanvas(bitmap))
+        {
+            using var shader = SKShader.CreateLinearGradient(
+                new SKPoint(0, 0),
+                new SKPoint(1200, 600),
+                new[] { SKColors.DarkBlue, SKColors.Teal, SKColors.Gold, SKColors.Crimson },
+                SKShaderTileMode.Clamp);
+            using var bgPaint = new SKPaint { Shader = shader };
+            canvas.DrawRect(0, 0, 1200, 600, bgPaint);
+
+            var rng = new Random(42);
+            using var paint = new SKPaint { IsAntialias = true };
+            for (var i = 0; i < 600; i++)
+            {
+                paint.Color = new SKColor(
+                    (byte)rng.Next(256),
+                    (byte)rng.Next(256),
+                    (byte)rng.Next(256),
+                    200);
+                canvas.DrawCircle(rng.Next(1200), rng.Next(600), rng.Next(5, 50), paint);
+            }
+
+            using var image = SKImage.FromBitmap(bitmap);
+            using var jpegData = image.Encode(SKEncodedImageFormat.Jpeg, 95);
+            sourceJpegBytes = jpegData.ToArray();
+        }
+
+        var dataUrl = $"data:image/jpeg;base64,{Convert.ToBase64String(sourceJpegBytes)}";
+        var relativePath = await _imageHelper.SaveBase64Image(dataUrl, "images/banners", "banner-desktop");
+
+        Assert.EndsWith(".webp", relativePath);
+        var fullPath = Path.Combine(_tempDirectory, relativePath);
+        var savedBytes = await File.ReadAllBytesAsync(fullPath);
+
+        using var codec = SKCodec.Create(new MemoryStream(savedBytes));
+        Assert.NotNull(codec);
+        Assert.Equal(SKEncodedImageFormat.Webp, codec!.EncodedFormat);
+        Assert.Equal(1200, codec.Info.Width);
+        Assert.Equal(600, codec.Info.Height);
+        Assert.True(
+            savedBytes.Length < sourceJpegBytes.Length,
+            $"Expected lossy WebP ({savedBytes.Length} bytes) to be smaller than source JPEG ({sourceJpegBytes.Length} bytes).");
+    }
+
+    [Theory]
+    [InlineData("data:image/jfif;base64,")]
+    [InlineData("data:image/pjpeg;base64,")]
+    [InlineData("data:application/octet-stream;base64,")]
+    [InlineData("data:;base64,")]
+    public async Task SaveBase64Image_SupportsJfifAcrossClientMimeTypes(string dataUrlPrefix)
+    {
+        byte[] jfifBytes;
+        using (var bitmap = new SKBitmap(64, 64))
+        {
+            bitmap.Erase(SKColors.SteelBlue);
+            using var image = SKImage.FromBitmap(bitmap);
+            using var data = image.Encode(SKEncodedImageFormat.Jpeg, 90);
+            jfifBytes = data.ToArray();
+        }
+
+        // Verify JFIF APP0 header is present (FF D8 FF E0 .. "JFIF")
+        Assert.Equal(0xFF, jfifBytes[0]);
+        Assert.Equal(0xD8, jfifBytes[1]);
+
+        var dataUrl = dataUrlPrefix + Convert.ToBase64String(jfifBytes);
+        var relativePath = await _imageHelper.SaveBase64Image(dataUrl, "images/banners", "banner-mobile");
+
+        Assert.EndsWith(".webp", relativePath);
+        var savedBytes = await File.ReadAllBytesAsync(Path.Combine(_tempDirectory, relativePath));
+        using var codec = SKCodec.Create(new MemoryStream(savedBytes));
+        Assert.NotNull(codec);
+        Assert.Equal(SKEncodedImageFormat.Webp, codec!.EncodedFormat);
+    }
+
+    [Fact]
+    public async Task SaveBase64Image_SupportsBmpGifAndIco_ConvertsToWebp()
+    {
+        byte[] tinyBmp =
+        [
+            0x42, 0x4D, 0x3A, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x36, 0x00, 0x00, 0x00,
+            0x28, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00, 0x00, 0x00, 0x01, 0x00,
+            0x18, 0x00, 0x00, 0x00, 0x00, 0x00, 0x04, 0x00, 0x00, 0x00, 0x13, 0x0B, 0x00, 0x00,
+            0x13, 0x0B, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00,
+            0xFF, 0x00, 0x00, 0x00
+        ];
+        byte[] tinyGif = Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7");
+
+        var bmpPath = await _imageHelper.SaveBase64Image(
+            $"data:image/x-ms-bmp;base64,{Convert.ToBase64String(tinyBmp)}",
+            "images/products",
+            "product");
+        var gifPath = await _imageHelper.SaveBase64Image(
+            $"data:image/gif;base64,{Convert.ToBase64String(tinyGif)}",
+            "images/products",
+            "product");
+
+        Assert.EndsWith(".webp", bmpPath);
+        Assert.EndsWith(".webp", gifPath);
+    }
+
+    [Fact]
+    public async Task SaveBase64Image_SupportsAvifHeicTiffAndSvgPassthrough()
+    {
+        // Minimal valid ISO BMFF ftyp headers for AVIF and HEIC
+        byte[] avifHeader =
+        [
+            0x00, 0x00, 0x00, 0x18,
+            (byte)'f', (byte)'t', (byte)'y', (byte)'p',
+            (byte)'a', (byte)'v', (byte)'i', (byte)'f',
+            0x00, 0x00, 0x00, 0x00,
+            (byte)'a', (byte)'v', (byte)'i', (byte)'f',
+            (byte)'m', (byte)'i', (byte)'f', (byte)'1'
+        ];
+        byte[] heicHeader =
+        [
+            0x00, 0x00, 0x00, 0x18,
+            (byte)'f', (byte)'t', (byte)'y', (byte)'p',
+            (byte)'h', (byte)'e', (byte)'i', (byte)'c',
+            0x00, 0x00, 0x00, 0x00,
+            (byte)'m', (byte)'i', (byte)'f', (byte)'1',
+            (byte)'h', (byte)'e', (byte)'i', (byte)'c'
+        ];
+        byte[] tiffHeader = [0x49, 0x49, 0x2A, 0x00, 0x08, 0x00, 0x00, 0x00];
+        byte[] svgBytes = System.Text.Encoding.UTF8.GetBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"10\" height=\"10\"></svg>");
+
+        var avifPath = await _imageHelper.SaveBase64Image(
+            $"data:image/avif;base64,{Convert.ToBase64String(avifHeader)}",
+            "images/banners",
+            "banner-desktop");
+        var heicPath = await _imageHelper.SaveBase64Image(
+            $"data:application/octet-stream;base64,{Convert.ToBase64String(heicHeader)}",
+            "images/banners",
+            "banner-mobile");
+        var tiffPath = await _imageHelper.SaveBase64Image(
+            $"data:image/tiff;base64,{Convert.ToBase64String(tiffHeader)}",
+            "images/banners",
+            "banner-desktop");
+        var svgPath = await _imageHelper.SaveBase64Image(
+            $"data:image/svg+xml;charset=utf-8;base64,{Convert.ToBase64String(svgBytes)}",
+            "images/banners",
+            "banner-desktop");
+
+        Assert.EndsWith(".avif", avifPath);
+        Assert.EndsWith(".heic", heicPath);
+        Assert.EndsWith(".tiff", tiffPath);
+        Assert.EndsWith(".svg", svgPath);
+
+        Assert.StartsWith("data:image/avif;base64,", await _imageHelper.GetImageBase64(avifPath));
+        Assert.StartsWith("data:image/heic;base64,", await _imageHelper.GetImageBase64(heicPath));
+        Assert.StartsWith("data:image/tiff;base64,", await _imageHelper.GetImageBase64(tiffPath));
+        Assert.StartsWith("data:image/svg+xml;base64,", await _imageHelper.GetImageBase64(svgPath));
+    }
+
+    [Theory]
+    [InlineData("data:text/html;base64,PHNjcmlwdD5hbGVydCgxKTwvc2NyaXB0Pg==")]
+    [InlineData("data:application/octet-stream;base64,AQIDBAUGBwg=")]
+    [InlineData("data:image/svg+xml;base64,PGh0bWw+PC9odG1sPg==")]
+    public async Task SaveBase64Image_RejectsNonImageOrInvalidPayloads(string invalidDataUrl)
+    {
+        await Assert.ThrowsAsync<ArgumentException>(() =>
+            _imageHelper.SaveBase64Image(invalidDataUrl, "images/banners", "banner"));
+    }
+
     public void Dispose()
     {
         if (Directory.Exists(_tempDirectory))

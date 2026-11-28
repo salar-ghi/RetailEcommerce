@@ -1,4 +1,4 @@
-﻿namespace Presentation.Controllers;
+namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
@@ -103,7 +103,9 @@ public class HomeController : ControllerBase
             ImageUrl: banner.ImageUrl,
             MimeType: "image/jpeg",
             Position: banner.Placements.FirstOrDefault()?.Code,
-            BackgroundColor: null);
+            BackgroundColor: null,
+            MobileImageBase64: banner.MobileImageUrl,
+            MobileImageUrl: banner.MobileImageUrl);
     }
 
     private static HomeProductDto ToHomeProduct(
@@ -161,7 +163,9 @@ public record HomeBannerDto(
     string? ImageUrl,
     string MimeType,
     string? Position,
-    string? BackgroundColor);
+    string? BackgroundColor,
+    string? MobileImageBase64 = null,
+    string? MobileImageUrl = null);
 
 public record HomeProductCarouselDto(
     int Id,

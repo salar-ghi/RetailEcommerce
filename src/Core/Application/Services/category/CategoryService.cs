@@ -263,7 +263,7 @@ public class CategoryService
 
         const string subFolder = "images/categories";
         if (!string.IsNullOrWhiteSpace(categoryDto.Image) &&
-            categoryDto.Image.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+            categoryDto.Image.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
         {
             categoryDto.Image = await _imageHelper.SaveBase64ImageIfChanged(
                 categoryDto.Image,

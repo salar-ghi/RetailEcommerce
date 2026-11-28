@@ -1,4 +1,4 @@
-﻿namespace Infrastructure.EntityTypeConfiguration;
+namespace Infrastructure.EntityTypeConfiguration;
 
 public class BannerConfiguration : IEntityTypeConfiguration<Banner>
 {
@@ -9,6 +9,7 @@ public class BannerConfiguration : IEntityTypeConfiguration<Banner>
         builder.Property(x => x.Name).IsRequired().HasMaxLength(150);
         builder.Property(x => x.Description).IsRequired(false).HasMaxLength(2000);
         builder.Property(x => x.ImageUrl).IsRequired(false).HasMaxLength(500);
+        builder.Property(x => x.MobileImageUrl).IsRequired(false).HasMaxLength(500);
         builder.Property(x => x.Link).IsRequired(false).HasMaxLength(1000);
         builder.Property(x => x.AltText).IsRequired(false).HasMaxLength(1000);
         builder.Property(x => x.CallToActionText).IsRequired(false).HasMaxLength(1000);

@@ -1,4 +1,4 @@
-﻿using Application.Common.Json;
+using Application.Common.Json;
 using System.Text.Json.Serialization;
 
 namespace Application.DTOs;
@@ -25,6 +25,7 @@ public record BannerDto
         get => ImageUrl;
         set => ImageUrl = value;
     }
+    public string? MobileImageUrl { get; set; }
     public string? Link { get; set; }
     public string? CallToActionText { get; set; }
     [JsonConverter(typeof(NumericEnumJsonConverter<BannerType>))]
@@ -80,6 +81,7 @@ public class CreateBannerDto
         get => ImageUrl;
         set => ImageUrl = value;
     }
+    public string? MobileImageUrl { get; set; }
     public string? AltText { get; set; }
     public string? Link { get; set; }
     public string? CallToActionText { get; set; }

@@ -1,4 +1,4 @@
-﻿using Application.DTOs;
+using Application.DTOs;
 using Application.Helper;
 
 namespace Application.Services;
@@ -90,7 +90,7 @@ public class BrandService
 
         const string subFolder = "images/brands";
         if (!string.IsNullOrWhiteSpace(brandDto.Logo) &&
-            brandDto.Logo.StartsWith("data:image", StringComparison.OrdinalIgnoreCase))
+            brandDto.Logo.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
         {
             brandDto.Logo = await _imageHelper.SaveBase64ImageIfChanged(
                 brandDto.Logo,

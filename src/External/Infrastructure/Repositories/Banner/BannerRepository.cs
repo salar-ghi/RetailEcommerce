@@ -1,4 +1,4 @@
-﻿using Domain.Enums;
+using Domain.Enums;
 
 namespace Infrastructure.Repositories;
 
@@ -72,7 +72,7 @@ public class BannerRepository : Repository<Banner, int>, IBannerRepository
             .AnyAsync(b =>
                 b.Id != bannerId &&
                 !b.IsDeleted &&
-                b.ImageUrl == imageUrl);
+                (b.ImageUrl == imageUrl || b.MobileImageUrl == imageUrl));
     }
 
     public async Task<IEnumerable<Banner>> SearchAsync(string? name, BannerType? type)
