@@ -189,8 +189,6 @@ public class BannerServiceTests : IDisposable
         const string mobileDataUrl = "data:image/jfif;base64,mobile_bytes";
         const string savedDesktopPath = "images/banners/banner-desktop-111.webp";
         const string savedMobilePath = "images/banners/banner-mobile-222.webp";
-        const string desktopWebpBase64 = "data:image/webp;base64,desktop_webp";
-        const string mobileWebpBase64 = "data:image/webp;base64,mobile_webp";
 
         _mockImageHelper
             .Setup(x => x.SaveBase64Image(desktopDataUrl, "images/banners", "banner-desktop"))
@@ -198,19 +196,6 @@ public class BannerServiceTests : IDisposable
         _mockImageHelper
             .Setup(x => x.SaveBase64Image(mobileDataUrl, "images/banners", "banner-mobile"))
             .ReturnsAsync(savedMobilePath);
-        _mockImageHelper
-            .Setup(x => x.GetImageBase64(savedDesktopPath))
-            .ReturnsAsync(desktopWebpBase64);
-        _mockImageHelper
-            .Setup(x => x.GetImageBase64(savedMobilePath))
-            .ReturnsAsync(mobileWebpBase64);
-        _mockImageHelper
-            .Setup(x => x.GetImagesBase64Async(It.IsAny<IEnumerable<string>>()))
-            .ReturnsAsync(new Dictionary<string, string>
-            {
-                [savedDesktopPath] = desktopWebpBase64,
-                [savedMobilePath] = mobileWebpBase64
-            });
 
         var createDto = new CreateBannerDto
         {
@@ -230,25 +215,77 @@ public class BannerServiceTests : IDisposable
         Assert.Equal(savedDesktopPath, stored!.ImageUrl);
         Assert.Equal(savedMobilePath, stored.MobileImageUrl);
 
-        // Assert all GET endpoints return both images
+        // Assert all GET endpoints return clean relative paths (never Base64)
         var byId = await _bannerService.GetByIdAsync(id);
-        Assert.Equal(desktopWebpBase64, byId.ImageUrl);
-        Assert.Equal(mobileWebpBase64, byId.MobileImageUrl);
+        Assert.Equal(savedDesktopPath, byId.ImageUrl);
+        Assert.Equal(savedMobilePath, byId.MobileImageUrl);
 
         var all = (await _bannerService.GetAllAsync()).ToList();
         Assert.Single(all);
-        Assert.Equal(desktopWebpBase64, all[0].ImageUrl);
-        Assert.Equal(mobileWebpBase64, all[0].MobileImageUrl);
+        Assert.Equal(savedDesktopPath, all[0].ImageUrl);
+        Assert.Equal(savedMobilePath, all[0].MobileImageUrl);
 
         var active = (await _bannerService.GetActiveAsync()).ToList();
         Assert.Single(active);
-        Assert.Equal(desktopWebpBase64, active[0].ImageUrl);
-        Assert.Equal(mobileWebpBase64, active[0].MobileImageUrl);
+        Assert.Equal(savedDesktopPath, active[0].ImageUrl);
+        Assert.Equal(savedMobilePath, active[0].MobileImageUrl);
 
         var byPlacement = (await _bannerService.GetByPlacementAsync(Domain.Enums.BannerPageCode.HOME_TOP)).ToList();
         Assert.Single(byPlacement);
-        Assert.Equal(desktopWebpBase64, byPlacement[0].ImageUrl);
-        Assert.Equal(mobileWebpBase64, byPlacement[0].MobileImageUrl);
+        Assert.Equal(savedDesktopPath, byPlacement[0].ImageUrl);
+        Assert.Equal(savedMobilePath, byPlacement[0].MobileImageUrl);
+
+        _mockImageHelper.Verify(x => x.GetImageBase64(It.IsAny<string>()), Times.Never);
+        _mockImageHelper.Verify(x => x.GetImagesBase64Async(It.IsAny<IEnumerable<string>>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task CreateAndUpdateAsync_AcceptsPreUploadedRelativePaths_FromMultipartUpload()
+    {
+        // Arrange
+        _dbContext.BannerPlacement.Add(new BannerPlacement
+        {
+            Id = 1,
+            Name = "Home Top",
+            Code = Domain.Enums.BannerPageCode.HOME_TOP
+        });
+        await _dbContext.SaveChangesAsync();
+
+        const string initialDesktop = "images/banners/banner-desktop-1.webp";
+        const string initialMobile = "images/banners/banner-mobile-1.webp";
+        const string updatedDesktop = "images/banners/banner-desktop-2.webp";
+        const string updatedMobile = "images/banners/banner-mobile-2.webp";
+
+        var id = await _bannerService.CreateAsync(new CreateBannerDto
+        {
+            Name = "Multipart Banner",
+            ImageUrl = initialDesktop,
+            MobileImageUrl = initialMobile,
+            IsActive = true,
+            PlacementIds = new List<int> { 1 }
+        });
+
+        var created = await _dbContext.Banners.FindAsync(id);
+        Assert.Equal(initialDesktop, created!.ImageUrl);
+        Assert.Equal(initialMobile, created.MobileImageUrl);
+
+        // Act: update with new pre-uploaded relative paths
+        await _bannerService.UpdateAsync(new UpdateBannerDto
+        {
+            Id = id,
+            Name = "Multipart Banner Updated",
+            ImageUrl = updatedDesktop,
+            MobileImageUrl = updatedMobile,
+            IsActive = true
+        });
+
+        var updated = await _dbContext.Banners.FindAsync(id);
+        Assert.Equal(updatedDesktop, updated!.ImageUrl);
+        Assert.Equal(updatedMobile, updated.MobileImageUrl);
+
+        _mockImageHelper.Verify(x => x.SaveBase64Image(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
+        _mockImageHelper.Verify(x => x.DeleteImageAsync(initialDesktop), Times.Once);
+        _mockImageHelper.Verify(x => x.DeleteImageAsync(initialMobile), Times.Once);
     }
 
     [Fact]

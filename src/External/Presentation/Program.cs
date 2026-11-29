@@ -1,4 +1,4 @@
-﻿
+
 var builder = WebApplication.CreateBuilder(args);
 
 var keysDirectory = new DirectoryInfo(Path.Combine(builder.Environment.ContentRootPath, "App_Data", "Keys"));
@@ -46,11 +46,29 @@ builder.Services
         options.JsonSerializerOptions.Converters.Add(new NullableDateTimeJsonConverter());
     });
 
+builder.Services.AddMemoryCache();
+
 builder.Services.AddResponseCompression(options =>
 {
     options.EnableForHttps = true;
     options.Providers.Add<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProvider>();
     options.Providers.Add<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProvider>();
+    options.MimeTypes = Microsoft.AspNetCore.ResponseCompression.ResponseCompressionDefaults.MimeTypes.Concat(new[]
+    {
+        "application/json",
+        "application/problem+json",
+        "image/svg+xml"
+    });
+});
+
+builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.BrotliCompressionProviderOptions>(options =>
+{
+    options.Level = System.IO.Compression.CompressionLevel.Fastest;
+});
+
+builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompressionProviderOptions>(options =>
+{
+    options.Level = System.IO.Compression.CompressionLevel.Fastest;
 });
 
 // Add CORS configuration supporting both bazarazad.shop and bzarazad.shop domains
@@ -171,8 +189,31 @@ app.UseSwaggerUI(c =>
 });
 
 app.UseGlobalExceptionHandling();
-Directory.CreateDirectory(Path.Combine(app.Environment.ContentRootPath, "wwwroot"));
-app.UseStaticFiles();
+var webRootPath = string.IsNullOrWhiteSpace(app.Environment.WebRootPath)
+    ? Path.Combine(app.Environment.ContentRootPath, "wwwroot")
+    : app.Environment.WebRootPath;
+Directory.CreateDirectory(Path.Combine(webRootPath, "images"));
+
+var contentTypeProvider = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
+contentTypeProvider.Mappings[".webp"] = "image/webp";
+contentTypeProvider.Mappings[".avif"] = "image/avif";
+contentTypeProvider.Mappings[".jfif"] = "image/jpeg";
+contentTypeProvider.Mappings[".heic"] = "image/heic";
+contentTypeProvider.Mappings[".heif"] = "image/heif";
+contentTypeProvider.Mappings[".svg"] = "image/svg+xml";
+
+app.UseStaticFiles(new StaticFileOptions
+{
+    FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(webRootPath),
+    ContentTypeProvider = contentTypeProvider,
+    OnPrepareResponse = ctx =>
+    {
+        if (ctx.Context.Request.Path.StartsWithSegments("/images", StringComparison.OrdinalIgnoreCase))
+        {
+            ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+        }
+    }
+});
 app.Use(async (context, next) =>
 {
     context.Request.EnableBuffering();

@@ -1,12 +1,15 @@
 using System.Buffers.Binary;
 using System.Text;
 using System.Xml;
+using Microsoft.AspNetCore.Http;
 
 namespace Infrastructure.Services;
 
 public class ImageHelper : IImageHelper
 {
     private const float DefaultWebpQuality = 75f;
+    private const int DefaultThumbnailMaxSize = 400;
+    private const long MaxUploadFileSizeBytes = 10 * 1024 * 1024; // 10 MB
 
     private static readonly Regex DataUrlRegex = new(
         @"^data:(?<mime>[a-z0-9.+-]+/[a-z0-9.+-]+)?(?:;[^;,]+)*;base64,(?<data>.+)$",
@@ -54,42 +57,13 @@ public class ImageHelper : IImageHelper
 
     public async Task<string> SaveBase64Image(string dataUrl, string subFolder, string imagePrefix)
     {
-        var parsedImage = await ParseBase64ImageAsync(dataUrl);
+        var options = ResolveDefaultOptions(subFolder, imagePrefix);
+        var parsedImage = await ParseBase64ImageAsync(dataUrl, options);
         if (parsedImage == null)
-            return null;
+            return null!;
 
-        return await SaveParsedImageAsync(parsedImage, subFolder, imagePrefix);
-    }
-
-    private async Task<string> SaveParsedImageAsync(ParsedImage parsedImage, string subFolder, string imagePrefix)
-    {
-        string folderPath = Path.Combine(_env.ContentRootPath, subFolder);
-        if (!Directory.Exists(folderPath))
-        {
-            Directory.CreateDirectory(folderPath);
-        }
-
-        var existingRelativePath = await FindExistingImagePathAsync(
-            folderPath,
-            subFolder,
-            parsedImage.Bytes,
-            parsedImage.Hash,
-            parsedImage.Extension,
-            imagePrefix);
-
-        if (existingRelativePath != null)
-            return existingRelativePath;
-
-        var fileName = $"{imagePrefix}-{parsedImage.Hash}{parsedImage.Extension}";
-        var filePath = Path.Combine(folderPath, fileName);
-
-        if (!File.Exists(filePath))
-        {
-            await File.WriteAllBytesAsync(filePath, parsedImage.Bytes);
-        }
-
-        // return relative path for the client, e.g. "images/categories/xyz.webp"
-        return BuildRelativePath(subFolder, fileName);
+        var saved = await SaveParsedImageAsync(parsedImage, subFolder, imagePrefix, options);
+        return saved.Url;
     }
 
     public async Task<string> SaveBase64ImageIfChanged(
@@ -98,58 +72,244 @@ public class ImageHelper : IImageHelper
         string subFolder,
         string imagePrefix)
     {
-        var parsedImage = await ParseBase64ImageAsync(dataUrl);
+        var options = ResolveDefaultOptions(subFolder, imagePrefix);
+        var parsedImage = await ParseBase64ImageAsync(dataUrl, options);
         if (parsedImage == null)
-            return existingImageUrl;
+            return existingImageUrl!;
 
-        if (!string.IsNullOrWhiteSpace(existingImageUrl) &&
-            await ImageMatchesExistingFileAsync(existingImageUrl, parsedImage.Bytes))
+        var normalizedExisting = NormalizeMediaPath(existingImageUrl);
+        if (!string.IsNullOrWhiteSpace(normalizedExisting) &&
+            await ImageMatchesExistingFileAsync(normalizedExisting, parsedImage.Bytes))
         {
-            return existingImageUrl;
+            if (options.GenerateThumbnail && parsedImage.ThumbnailBytes != null)
+            {
+                await EnsureThumbnailFileForExistingAsync(normalizedExisting, parsedImage.ThumbnailBytes);
+            }
+
+            return normalizedExisting;
         }
 
-        return await SaveParsedImageAsync(parsedImage, subFolder, imagePrefix);
+        var saved = await SaveParsedImageAsync(parsedImage, subFolder, imagePrefix, options);
+        return saved.Url;
     }
 
+    public async Task<SavedImageResult> SaveUploadedImageAsync(
+        IFormFile file,
+        string subFolder,
+        string imagePrefix,
+        ImageSaveOptions? options = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (file == null || file.Length == 0)
+            throw new ArgumentException("Image file cannot be empty.", nameof(file));
+
+        if (file.Length > MaxUploadFileSizeBytes)
+            throw new ArgumentException("Image file exceeds the maximum allowed size of 10 MB.", nameof(file));
+
+        await using var memoryStream = new MemoryStream((int)Math.Min(file.Length, MaxUploadFileSizeBytes));
+        await file.CopyToAsync(memoryStream, cancellationToken);
+        var bytes = memoryStream.ToArray();
+
+        if (bytes.Length == 0)
+            throw new ArgumentException("Image file cannot be empty.", nameof(file));
+
+        var effectiveOptions = options ?? ResolveDefaultOptions(subFolder, imagePrefix);
+        return await SaveImageBytesAsync(bytes, file.ContentType, subFolder, imagePrefix, effectiveOptions);
+    }
+
+    public async Task<SavedImageResult> SaveImageBytesAsync(
+        byte[] imageBytes,
+        string? mimeType,
+        string subFolder,
+        string imagePrefix,
+        ImageSaveOptions? options = null)
+    {
+        if (imageBytes == null || imageBytes.Length == 0)
+            throw new ArgumentException("Image content cannot be empty.", nameof(imageBytes));
+
+        var effectiveOptions = options ?? ResolveDefaultOptions(subFolder, imagePrefix);
+        var normalized = await ConvertToWebpIfNeededAsync(imageBytes, mimeType, effectiveOptions);
+        var parsed = new ParsedImage(
+            normalized.Bytes,
+            normalized.Extension,
+            ComputeHash(normalized.Bytes),
+            normalized.ThumbnailBytes);
+
+        return await SaveParsedImageAsync(parsed, subFolder, imagePrefix, effectiveOptions);
+    }
+
+    public async Task<SavedImageResult?> TrySaveLegacyBase64ImageAsync(
+        string? base64OrDataUrl,
+        string subFolder,
+        string imagePrefix,
+        ImageSaveOptions? options = null)
+    {
+        if (!IsBase64ImagePayload(base64OrDataUrl))
+            return null;
+
+        var trimmed = base64OrDataUrl!.Trim();
+        var effectiveOptions = options ?? ResolveDefaultOptions(subFolder, imagePrefix);
+
+        if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            var parsed = await ParseBase64ImageAsync(trimmed, effectiveOptions);
+            if (parsed == null)
+                return null;
+
+            return await SaveParsedImageAsync(parsed, subFolder, imagePrefix, effectiveOptions);
+        }
+
+        // Legacy raw base64 payload without data: prefix
+        var cleaned = Regex.Replace(trimmed, @"\s+", string.Empty);
+        byte[] rawBytes;
+        try
+        {
+            rawBytes = Convert.FromBase64String(cleaned);
+        }
+        catch (FormatException)
+        {
+            return null;
+        }
+
+        if (rawBytes.Length == 0)
+            return null;
+
+        return await SaveImageBytesAsync(rawBytes, null, subFolder, imagePrefix, effectiveOptions);
+    }
+
+    public bool IsBase64ImagePayload(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return false;
+
+        var trimmed = value.Trim();
+        if (trimmed.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            return true;
+
+        // Detect common legacy raw Base64 raster signatures stored without data: URI prefix
+        if (trimmed.Length > 64 &&
+            (trimmed.StartsWith("/9j/", StringComparison.Ordinal) ||
+             trimmed.StartsWith("iVBORw0KGgo", StringComparison.Ordinal) ||
+             trimmed.StartsWith("UklGR", StringComparison.Ordinal) ||
+             trimmed.StartsWith("R0lGOD", StringComparison.Ordinal)))
+        {
+            return true;
+        }
+
+        return false;
+    }
+
+    public string? NormalizeMediaPath(string? imageUrl)
+    {
+        if (string.IsNullOrWhiteSpace(imageUrl))
+            return null;
+
+        var trimmed = imageUrl.Trim();
+        if (IsBase64ImagePayload(trimmed))
+            return null;
+
+        if (Uri.TryCreate(trimmed, UriKind.Absolute, out var absoluteUri) &&
+            (absoluteUri.Scheme.Equals("http", StringComparison.OrdinalIgnoreCase) ||
+             absoluteUri.Scheme.Equals("https", StringComparison.OrdinalIgnoreCase)))
+        {
+            var uriPath = absoluteUri.AbsolutePath.TrimStart('/');
+            if (uriPath.StartsWith("images/", StringComparison.OrdinalIgnoreCase))
+            {
+                return ValidateSafeRelativePath(uriPath);
+            }
+
+            // Preserve valid external URLs untouched
+            return trimmed;
+        }
+
+        var normalized = trimmed.Replace('\\', '/').TrimStart('/');
+        return ValidateSafeRelativePath(normalized);
+    }
+
+    public string? GetThumbnailUrl(string? imageUrl)
+    {
+        var normalized = NormalizeMediaPath(imageUrl);
+        if (string.IsNullOrWhiteSpace(normalized))
+            return normalized;
+
+        if (Uri.TryCreate(normalized, UriKind.Absolute, out _))
+            return normalized;
+
+        var thumbRelativePath = DeriveThumbnailRelativePath(normalized);
+        if (thumbRelativePath == null)
+            return normalized;
+
+        var existingThumb = ResolveExistingFilePath(thumbRelativePath);
+        return existingThumb != null ? thumbRelativePath : normalized;
+    }
+
+    public async Task<string?> EnsureThumbnailAsync(string? imageUrl, int maxSize = DefaultThumbnailMaxSize)
+    {
+        var normalized = NormalizeMediaPath(imageUrl);
+        if (string.IsNullOrWhiteSpace(normalized) || Uri.TryCreate(normalized, UriKind.Absolute, out _))
+            return normalized;
+
+        var thumbRelativePath = DeriveThumbnailRelativePath(normalized);
+        if (thumbRelativePath == null)
+            return normalized;
+
+        var webRoot = GetWebRootPath();
+        var thumbFullPath = ResolvePathInsideRoot(webRoot, thumbRelativePath);
+        if (File.Exists(thumbFullPath))
+            return thumbRelativePath;
+
+        var sourceFullPath = ResolveExistingFilePath(normalized);
+        if (sourceFullPath == null)
+            return normalized;
+
+        var sourceBytes = await File.ReadAllBytesAsync(sourceFullPath);
+        var thumbBytes = TryGenerateThumbnailWebp(sourceBytes, maxSize, DefaultWebpQuality);
+        if (thumbBytes == null)
+            return normalized;
+
+        Directory.CreateDirectory(Path.GetDirectoryName(thumbFullPath)!);
+        await File.WriteAllBytesAsync(thumbFullPath, thumbBytes);
+        return thumbRelativePath;
+    }
 
     public Task DeleteImageAsync(string? imageUrl)
     {
         if (string.IsNullOrWhiteSpace(imageUrl))
             return Task.CompletedTask;
 
-        var relativePath = imageUrl.TrimStart('/');
-        var filePath = Path.GetFullPath(Path.Combine(_env.ContentRootPath, relativePath));
-        var contentRootPath = Path.GetFullPath(_env.ContentRootPath);
-        var pathComparison = OperatingSystem.IsWindows()
-            ? StringComparison.OrdinalIgnoreCase
-            : StringComparison.Ordinal;
-        var relativeToContentRoot = Path.GetRelativePath(contentRootPath, filePath);
+        var relativePath = imageUrl.Trim().Replace('\\', '/').TrimStart('/');
+        var webRoot = GetWebRootPath();
+        var contentRoot = Path.GetFullPath(_env.ContentRootPath);
 
-        if (relativeToContentRoot == ".." ||
-            relativeToContentRoot.StartsWith($"..{Path.DirectorySeparatorChar}", pathComparison) ||
-            Path.IsPathRooted(relativeToContentRoot))
+        // Validate safety against both roots (throws ArgumentException on path traversal)
+        var webFilePath = ResolvePathInsideRoot(webRoot, relativePath);
+        var legacyFilePath = ResolvePathInsideRoot(contentRoot, relativePath);
+
+        DeleteFileIfExists(webFilePath);
+        DeleteFileIfExists(legacyFilePath);
+
+        var thumbRelative = DeriveThumbnailRelativePath(relativePath);
+        if (thumbRelative != null)
         {
-            throw new ArgumentException("Image path must be inside the application content root.", nameof(imageUrl));
+            DeleteFileIfExists(ResolvePathInsideRoot(webRoot, thumbRelative));
+            DeleteFileIfExists(ResolvePathInsideRoot(contentRoot, thumbRelative));
         }
-
-        if (File.Exists(filePath))
-            File.Delete(filePath);
 
         return Task.CompletedTask;
     }
 
     public async Task<string> GetImageBase64(string imageUrl)
     {
-        string relativePath = imageUrl.TrimStart('/');
-        string filePath = Path.Combine(_env.ContentRootPath, relativePath);
+        if (string.IsNullOrWhiteSpace(imageUrl))
+            return null!;
 
-        if (!File.Exists(filePath))
-            return null;
+        var filePath = ResolveExistingFilePath(imageUrl.Trim().Replace('\\', '/').TrimStart('/'));
+        if (filePath == null)
+            return null!;
 
         var bytes = await File.ReadAllBytesAsync(filePath);
         var base64 = Convert.ToBase64String(bytes);
 
-        // choose correct mime based on extension
         var ext = Path.GetExtension(filePath).ToLowerInvariant();
         var mime = SupportedImageMimeTypes.GetValueOrDefault(ext, "application/octet-stream");
 
@@ -188,7 +348,191 @@ public class ImageHelper : IImageHelper
         return dict;
     }
 
-    private static async Task<ParsedImage?> ParseBase64ImageAsync(string dataUrl)
+    private async Task<SavedImageResult> SaveParsedImageAsync(
+        ParsedImage parsedImage,
+        string subFolder,
+        string imagePrefix,
+        ImageSaveOptions options)
+    {
+        var normalizedSubFolder = ValidateSafeRelativePath(subFolder.Replace('\\', '/').Trim('/'));
+        var webRoot = GetWebRootPath();
+        var folderPath = ResolvePathInsideRoot(webRoot, normalizedSubFolder);
+        Directory.CreateDirectory(folderPath);
+
+        var existingRelativePath = await FindExistingImagePathAsync(
+            folderPath,
+            normalizedSubFolder,
+            parsedImage.Bytes,
+            parsedImage.Hash,
+            parsedImage.Extension,
+            imagePrefix);
+
+        string relativeUrl;
+        if (existingRelativePath != null)
+        {
+            relativeUrl = existingRelativePath;
+        }
+        else
+        {
+            var fileName = $"{imagePrefix}-{parsedImage.Hash}{parsedImage.Extension}";
+            var filePath = Path.Combine(folderPath, fileName);
+
+            if (!File.Exists(filePath))
+            {
+                await File.WriteAllBytesAsync(filePath, parsedImage.Bytes);
+            }
+
+            relativeUrl = BuildRelativePath(normalizedSubFolder, fileName);
+        }
+
+        string? thumbUrl = null;
+        if (options.GenerateThumbnail && parsedImage.ThumbnailBytes != null)
+        {
+            thumbUrl = await EnsureThumbnailFileForExistingAsync(relativeUrl, parsedImage.ThumbnailBytes);
+        }
+
+        return new SavedImageResult(relativeUrl, thumbUrl);
+    }
+
+    private async Task<string?> EnsureThumbnailFileForExistingAsync(string relativeUrl, byte[] thumbnailBytes)
+    {
+        var thumbRelativePath = DeriveThumbnailRelativePath(relativeUrl);
+        if (thumbRelativePath == null)
+            return null;
+
+        var webRoot = GetWebRootPath();
+        var thumbFullPath = ResolvePathInsideRoot(webRoot, thumbRelativePath);
+        Directory.CreateDirectory(Path.GetDirectoryName(thumbFullPath)!);
+
+        if (!File.Exists(thumbFullPath))
+        {
+            await File.WriteAllBytesAsync(thumbFullPath, thumbnailBytes);
+        }
+
+        return thumbRelativePath;
+    }
+
+    private string GetWebRootPath()
+    {
+        if (!string.IsNullOrWhiteSpace(_env.WebRootPath))
+        {
+            return Path.GetFullPath(_env.WebRootPath);
+        }
+
+        return Path.GetFullPath(Path.Combine(_env.ContentRootPath, "wwwroot"));
+    }
+
+    private string? ResolveExistingFilePath(string relativePath)
+    {
+        var cleanPath = relativePath.Replace('\\', '/').TrimStart('/');
+        var webRoot = GetWebRootPath();
+        try
+        {
+            var webFullPath = ResolvePathInsideRoot(webRoot, cleanPath);
+            if (File.Exists(webFullPath))
+                return webFullPath;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+
+        var contentRoot = Path.GetFullPath(_env.ContentRootPath);
+        try
+        {
+            var legacyFullPath = ResolvePathInsideRoot(contentRoot, cleanPath);
+            if (File.Exists(legacyFullPath))
+                return legacyFullPath;
+        }
+        catch (ArgumentException)
+        {
+            return null;
+        }
+
+        return null;
+    }
+
+    private static string ResolvePathInsideRoot(string rootPath, string relativePath)
+    {
+        var normalizedRoot = Path.GetFullPath(rootPath);
+        var combined = Path.GetFullPath(Path.Combine(normalizedRoot, relativePath.Replace('/', Path.DirectorySeparatorChar)));
+        var pathComparison = OperatingSystem.IsWindows()
+            ? StringComparison.OrdinalIgnoreCase
+            : StringComparison.Ordinal;
+        var relativeToRoot = Path.GetRelativePath(normalizedRoot, combined);
+
+        if (relativeToRoot == ".." ||
+            relativeToRoot.StartsWith($"..{Path.DirectorySeparatorChar}", pathComparison) ||
+            Path.IsPathRooted(relativeToRoot))
+        {
+            throw new ArgumentException("Image path must be inside the application media root.", nameof(relativePath));
+        }
+
+        return combined;
+    }
+
+    private static string ValidateSafeRelativePath(string relativePath)
+    {
+        var clean = relativePath.Replace('\\', '/').TrimStart('/');
+        if (string.IsNullOrWhiteSpace(clean))
+            throw new ArgumentException("Image path cannot be empty.", nameof(relativePath));
+
+        var segments = clean.Split('/', StringSplitOptions.RemoveEmptyEntries);
+        if (segments.Any(segment => segment == ".." || segment == "."))
+            throw new ArgumentException("Image path cannot contain directory traversal segments.", nameof(relativePath));
+
+        return string.Join('/', segments);
+    }
+
+    private static string? DeriveThumbnailRelativePath(string relativeUrl)
+    {
+        var normalized = relativeUrl.Replace('\\', '/').TrimStart('/');
+        var ext = Path.GetExtension(normalized);
+        if (string.IsNullOrEmpty(ext) ||
+            string.Equals(ext, ".svg", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var directory = Path.GetDirectoryName(normalized)?.Replace('\\', '/') ?? string.Empty;
+        var stem = Path.GetFileNameWithoutExtension(normalized);
+        if (string.IsNullOrWhiteSpace(stem))
+            return null;
+
+        if (stem.EndsWith("_thumb", StringComparison.OrdinalIgnoreCase))
+            return normalized;
+
+        var thumbFileName = $"{stem}_thumb.webp";
+        return string.IsNullOrEmpty(directory) ? thumbFileName : $"{directory}/{thumbFileName}";
+    }
+
+    private static void DeleteFileIfExists(string filePath)
+    {
+        if (File.Exists(filePath))
+            File.Delete(filePath);
+    }
+
+    private static ImageSaveOptions ResolveDefaultOptions(string subFolder, string imagePrefix)
+    {
+        var folder = (subFolder ?? string.Empty).Replace('\\', '/').Trim('/').ToLowerInvariant();
+        var prefix = (imagePrefix ?? string.Empty).Trim().ToLowerInvariant();
+
+        if (prefix.Contains("mobile"))
+            return new ImageSaveOptions(MaxWidth: 900, MaxHeight: 900, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+
+        if (folder.Contains("banner"))
+            return new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+
+        if (folder.Contains("categor") || folder.Contains("brand"))
+            return new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+
+        if (folder.Contains("product"))
+            return new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+
+        return new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1600, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+    }
+
+    private static async Task<ParsedImage?> ParseBase64ImageAsync(string dataUrl, ImageSaveOptions options)
     {
         if (string.IsNullOrWhiteSpace(dataUrl))
             return null;
@@ -228,8 +572,12 @@ public class ImageHelper : IImageHelper
             throw new ArgumentException("Image content cannot be empty.");
         }
 
-        var normalizedImage = await ConvertToWebpIfNeededAsync(imageBytes, mimeType);
-        return new ParsedImage(normalizedImage.Bytes, normalizedImage.Extension, ComputeHash(normalizedImage.Bytes));
+        var normalizedImage = await ConvertToWebpIfNeededAsync(imageBytes, mimeType, options);
+        return new ParsedImage(
+            normalizedImage.Bytes,
+            normalizedImage.Extension,
+            ComputeHash(normalizedImage.Bytes),
+            normalizedImage.ThumbnailBytes);
     }
 
     private static bool IsAllowedDataUrlMimeType(string mimeType)
@@ -240,17 +588,22 @@ public class ImageHelper : IImageHelper
     }
 
     /// <summary>
-    /// Normalizes uploaded raster images to lossy WebP to minimize file size. The decoded image
-    /// format is inspected from the binary payload rather than trusting the client MIME type.
-    /// Valid image formats that SkiaSharp cannot decode natively (such as AVIF, HEIC/HEIF, TIFF,
-    /// SVG, JXL, and JP2) are verified by signature/structure and preserved with their real extension.
+    /// Normalizes uploaded raster images to resized lossy WebP (plus an optional 400px thumbnail).
+    /// The decoded image format is inspected from the binary payload rather than trusting client MIME types.
+    /// Already-encoded WebP payloads within configured max dimensions are preserved without lossy re-encoding.
+    /// Valid formats SkiaSharp cannot decode natively (AVIF, HEIC/HEIF, TIFF, SVG, JXL, JP2) are verified
+    /// by signature/structure and preserved with their real extension.
     /// </summary>
-    private static Task<(byte[] Bytes, string Extension)> ConvertToWebpIfNeededAsync(
+    private static Task<(byte[] Bytes, string Extension, byte[]? ThumbnailBytes)> ConvertToWebpIfNeededAsync(
         byte[] imageBytes,
-        string? mimeType = null)
+        string? mimeType,
+        ImageSaveOptions options)
     {
         try
         {
+            var quality = options.Quality > 0 ? options.Quality : DefaultWebpQuality;
+            var thumbMaxSize = options.ThumbnailMaxSize > 0 ? options.ThumbnailMaxSize : DefaultThumbnailMaxSize;
+
             using var encodedData = SKData.CreateCopy(imageBytes);
             using var codec = SKCodec.Create(encodedData);
 
@@ -258,34 +611,71 @@ public class ImageHelper : IImageHelper
             {
                 if (codec.EncodedFormat == SKEncodedImageFormat.Webp)
                 {
-                    return Task.FromResult((imageBytes, ".webp"));
+                    var exceedsMaxDimensions =
+                        (options.MaxWidth.HasValue && codec.Info.Width > options.MaxWidth.Value) ||
+                        (options.MaxHeight.HasValue && codec.Info.Height > options.MaxHeight.Value);
+
+                    if (!exceedsMaxDimensions)
+                    {
+                        byte[]? thumbBytes = null;
+                        if (options.GenerateThumbnail)
+                        {
+                            thumbBytes = codec.Info.Width <= thumbMaxSize && codec.Info.Height <= thumbMaxSize
+                                ? imageBytes
+                                : TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, quality) ?? imageBytes;
+                        }
+
+                        return Task.FromResult((imageBytes, ".webp", thumbBytes));
+                    }
+
+                    using var oversizedWebp = DecodeOrientedBitmap(encodedData, codec);
+                    if (oversizedWebp == null)
+                    {
+                        return Task.FromResult((imageBytes, ".webp", options.GenerateThumbnail ? imageBytes : null));
+                    }
+
+                    var resizedMain = EncodeResizedBitmapToWebp(oversizedWebp, options.MaxWidth, options.MaxHeight, quality);
+                    var resizedThumb = options.GenerateThumbnail
+                        ? EncodeResizedBitmapToWebp(oversizedWebp, thumbMaxSize, thumbMaxSize, quality)
+                        : null;
+
+                    return Task.FromResult((resizedMain, ".webp", resizedThumb));
                 }
 
                 if (codec.EncodedFormat == SKEncodedImageFormat.Gif && codec.FrameCount > 1)
                 {
-                    var animatedWebp = TryEncodeAnimatedWebp(codec, DefaultWebpQuality);
+                    var animatedWebp = TryEncodeAnimatedWebp(codec, quality);
+                    var firstFrameThumb = options.GenerateThumbnail
+                        ? TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, quality)
+                        : null;
                     return Task.FromResult(animatedWebp != null
-                        ? (animatedWebp, ".webp")
-                        : (imageBytes, ".gif"));
+                        ? (animatedWebp, ".webp", firstFrameThumb)
+                        : (imageBytes, ".gif", firstFrameThumb));
                 }
 
                 using var bitmap = DecodeOrientedBitmap(encodedData, codec);
                 if (bitmap == null)
                 {
-                    throw new ArgumentException("The base64 content is not a supported raster image.");
+                    throw new ArgumentException("The image content is not a supported raster image.");
                 }
 
-                var webpBytes = EncodeBitmapToLossyWebp(bitmap, DefaultWebpQuality);
-                return Task.FromResult((webpBytes, ".webp"));
+                var webpBytes = EncodeResizedBitmapToWebp(bitmap, options.MaxWidth, options.MaxHeight, quality);
+                var thumbnailBytes = options.GenerateThumbnail
+                    ? (bitmap.Width <= thumbMaxSize && bitmap.Height <= thumbMaxSize
+                        ? webpBytes
+                        : EncodeResizedBitmapToWebp(bitmap, thumbMaxSize, thumbMaxSize, quality))
+                    : null;
+
+                return Task.FromResult((webpBytes, ".webp", thumbnailBytes));
             }
 
             var passthroughExtension = TryDetectPassthroughImageExtension(imageBytes, mimeType);
             if (passthroughExtension != null)
             {
-                return Task.FromResult((imageBytes, passthroughExtension));
+                return Task.FromResult((imageBytes, passthroughExtension, (byte[]?)null));
             }
 
-            throw new ArgumentException("The base64 content is not a supported raster image.");
+            throw new ArgumentException("The image content is not a supported raster image.");
         }
         catch (ArgumentException)
         {
@@ -293,8 +683,73 @@ public class ImageHelper : IImageHelper
         }
         catch (Exception ex)
         {
-            throw new ArgumentException("The base64 content is not a supported raster image.", ex);
+            throw new ArgumentException("The image content is not a supported raster image.", ex);
         }
+    }
+
+    private static byte[]? TryGenerateThumbnailWebp(byte[] sourceBytes, int maxSize, float quality)
+    {
+        try
+        {
+            using var encodedData = SKData.CreateCopy(sourceBytes);
+            using var codec = SKCodec.Create(encodedData);
+            if (codec == null)
+                return null;
+
+            if (codec.EncodedFormat == SKEncodedImageFormat.Webp &&
+                codec.Info.Width <= maxSize &&
+                codec.Info.Height <= maxSize)
+            {
+                return sourceBytes;
+            }
+
+            return TryGenerateThumbnailFromDecoded(encodedData, codec, maxSize, quality);
+        }
+        catch
+        {
+            return null;
+        }
+    }
+
+    private static byte[]? TryGenerateThumbnailFromDecoded(SKData encodedData, SKCodec codec, int maxSize, float quality)
+    {
+        using var bitmap = DecodeOrientedBitmap(encodedData, codec);
+        if (bitmap == null)
+            return null;
+
+        return EncodeResizedBitmapToWebp(bitmap, maxSize, maxSize, quality);
+    }
+
+    private static byte[] EncodeResizedBitmapToWebp(SKBitmap source, int? maxWidth, int? maxHeight, float quality)
+    {
+        var needsResize =
+            (maxWidth.HasValue && source.Width > maxWidth.Value) ||
+            (maxHeight.HasValue && source.Height > maxHeight.Value);
+
+        if (!needsResize)
+        {
+            return EncodeBitmapToLossyWebp(source, quality);
+        }
+
+        var widthRatio = maxWidth.HasValue ? (double)maxWidth.Value / source.Width : 1.0;
+        var heightRatio = maxHeight.HasValue ? (double)maxHeight.Value / source.Height : 1.0;
+        var ratio = Math.Min(1.0, Math.Min(widthRatio, heightRatio));
+
+        var targetWidth = Math.Max(1, (int)Math.Round(source.Width * ratio));
+        var targetHeight = Math.Max(1, (int)Math.Round(source.Height * ratio));
+
+        var targetInfo = new SKImageInfo(targetWidth, targetHeight, SKColorType.Rgba8888, SKAlphaType.Premul);
+        using var resized = new SKBitmap(targetInfo);
+        using (var canvas = new SKCanvas(resized))
+        {
+            canvas.Clear(SKColors.Transparent);
+            using var skImage = SKImage.FromBitmap(source);
+            var sampling = new SKSamplingOptions(SKFilterMode.Linear, SKMipmapMode.Linear);
+            canvas.DrawImage(skImage, new SKRect(0, 0, targetWidth, targetHeight), sampling);
+            canvas.Flush();
+        }
+
+        return EncodeBitmapToLossyWebp(resized, quality);
     }
 
     private static SKBitmap? DecodeOrientedBitmap(SKData encodedData, SKCodec codec)
@@ -610,7 +1065,6 @@ public class ImageHelper : IImageHelper
             return false;
         }
 
-        // Quick rejection for binary payloads before invoking XML parsing.
         var previewLength = Math.Min(bytes.Length, 512);
         var preview = Encoding.UTF8.GetString(bytes, 0, previewLength).TrimStart('\uFEFF', ' ', '\t', '\r', '\n');
         if (!preview.StartsWith("<", StringComparison.Ordinal))
@@ -662,6 +1116,10 @@ public class ImageHelper : IImageHelper
 
         foreach (var filePath in Directory.EnumerateFiles(folderPath))
         {
+            var fileName = Path.GetFileName(filePath);
+            if (fileName.Contains("_thumb.", StringComparison.OrdinalIgnoreCase))
+                continue;
+
             if (!SupportedImageMimeTypes.ContainsKey(Path.GetExtension(filePath)))
                 continue;
 
@@ -669,7 +1127,7 @@ public class ImageHelper : IImageHelper
             if (existingBytes.Length == imageBytes.Length &&
                 existingBytes.SequenceEqual(imageBytes))
             {
-                return BuildRelativePath(subFolder, Path.GetFileName(filePath));
+                return BuildRelativePath(subFolder, fileName);
             }
         }
 
@@ -678,10 +1136,8 @@ public class ImageHelper : IImageHelper
 
     private async Task<bool> ImageMatchesExistingFileAsync(string existingImageUrl, byte[] imageBytes)
     {
-        var relativePath = existingImageUrl.TrimStart('/');
-        var filePath = Path.Combine(_env.ContentRootPath, relativePath);
-
-        if (!File.Exists(filePath))
+        var filePath = ResolveExistingFilePath(existingImageUrl);
+        if (filePath == null)
             return false;
 
         var existingBytes = await File.ReadAllBytesAsync(filePath);
@@ -699,5 +1155,5 @@ public class ImageHelper : IImageHelper
         return Path.Combine(subFolder, fileName).Replace("\\", "/");
     }
 
-    private sealed record ParsedImage(byte[] Bytes, string Extension, string Hash);
+    private sealed record ParsedImage(byte[] Bytes, string Extension, string Hash, byte[]? ThumbnailBytes);
 }

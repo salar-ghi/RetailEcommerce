@@ -1,4 +1,4 @@
-﻿namespace Application.Interfaces;
+namespace Application.Interfaces;
 
 public interface IProductService
 {
@@ -7,6 +7,8 @@ public interface IProductService
     Task<ProductDto> GetProductDetailByIdAsync(int id);
     Task<IEnumerable<ProductDto>> GetProductsByCategory(string categoryName);
     Task<IEnumerable<ProductDto>> GetDiscountedProductsAsync(int take = 10);
+    Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeCategoryProductsAsync(string categoryName, int take = 10, bool orderByNewest = false);
+    Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeDiscountedProductsAsync(int take = 10);
 
     Task<ProductDto> AddProductAsync(CreateProductRequest dto);
     Task<ProductDto> UpdateProductAsync(int id, UpdateProductRequest dto);

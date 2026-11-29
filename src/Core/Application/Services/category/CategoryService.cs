@@ -115,7 +115,11 @@ public class CategoryService
         var productsList = await productsQuery.ToListAsync();
         var productDtos = _mapper.Map<List<ProductDto>>(productsList);
 
-        await ConvertProductsImagesToBase64Async(productDtos);
+        NormalizeProductsMediaPaths(productDtos);
+        if (result.Category != null)
+        {
+            result.Category.Image = NormalizeStoredPath(result.Category.Image) ?? string.Empty;
+        }
         result.Products = productDtos;
 
         var categoryAttributeService = _categoryAttributeService ?? new CategoryAttributeService(_unitOfWork, _mapper);
@@ -138,46 +142,50 @@ public class CategoryService
         return result;
     }
 
-    private async Task ConvertProductsImagesToBase64Async(IEnumerable<ProductDto> products)
+    private void NormalizeProductsMediaPaths(IEnumerable<ProductDto> products)
     {
-        var productList = products.ToList();
-        await Task.WhenAll(productList.Select(product => ConvertProductImagesToBase64Async(product)));
+        foreach (var product in products)
+        {
+            if (product.Images != null)
+            {
+                product.Images = product.Images
+                    .Select(NormalizeStoredPath)
+                    .Where(path => !string.IsNullOrWhiteSpace(path))
+                    .Select(path => path!)
+                    .ToList();
+            }
+
+            var cover = NormalizeStoredPath(product.CoverImage)
+                ?? product.Images?.FirstOrDefault()
+                ?? string.Empty;
+            product.CoverImage = cover;
+            product.ThumbnailUrl = string.IsNullOrWhiteSpace(cover)
+                ? null
+                : _imageHelper.GetThumbnailUrl(cover) ?? cover;
+        }
     }
 
-    private async Task ConvertProductImagesToBase64Async(ProductDto product)
+    private string? NormalizeStoredPath(string? value)
     {
-        var imagesTask = ConvertStoredImagesToBase64Async(product.Images);
-        var coverImageTask = ConvertStoredImageToBase64Async(product.CoverImage);
+        if (string.IsNullOrWhiteSpace(value) || value.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            return null;
 
-        await Task.WhenAll(imagesTask, coverImageTask);
+        var helperNormalized = _imageHelper.NormalizeMediaPath(value);
+        if (!string.IsNullOrWhiteSpace(helperNormalized))
+            return helperNormalized;
 
-        product.Images = await imagesTask;
-        product.CoverImage = await coverImageTask;
-    }
-
-    private async Task<string> ConvertStoredImageToBase64Async(string? image)
-    {
-        if (string.IsNullOrWhiteSpace(image))
-            return string.Empty;
-
-        return await _imageHelper.GetImageBase64(image) ?? string.Empty;
-    }
-
-    private async Task<List<string>> ConvertStoredImagesToBase64Async(List<string>? images)
-    {
-        var conversionTasks = (images ?? new List<string>())
-            .Where(image => !string.IsNullOrWhiteSpace(image))
-            .Select(image => _imageHelper.GetImageBase64(image))
-            .ToArray();
-
-        var converted = await Task.WhenAll(conversionTasks);
-        return converted.Where(image => !string.IsNullOrWhiteSpace(image)).ToList();
+        return value.Trim().Replace('\\', '/').TrimStart('/');
     }
 
     public async Task<IEnumerable<CategoryDto>> GetAllCategoriesAsync()
     {
         var categories = await _unitOfWork.Categories.GetAllAsync();
-        return _mapper.Map<IEnumerable<CategoryDto>>(categories);
+        var dtos = _mapper.Map<List<CategoryDto>>(categories);
+        foreach (var dto in dtos)
+        {
+            dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
+        }
+        return dtos;
     }
 
     public async Task<List<CategoryDetailsDto>> GetAllCategoriesWithDetailsAsync()
@@ -188,18 +196,14 @@ public class CategoryService
             .OrderBy(z => z.Name)
             .ToListAsync();
 
-        var imageMap = await _imageHelper.GetImagesBase64Async(
-            categories.Select(dto => dto.Image).Where(img => !string.IsNullOrEmpty(img))!
-        );
-
         foreach (var dto in categories)
         {
-            if (string.IsNullOrEmpty(dto.Image))
+            if (string.IsNullOrWhiteSpace(dto.Image))
                 continue;
 
-            dto.Image = imageMap.TryGetValue(dto.Image, out var base64) ? base64 : null;
+            dto.Image = NormalizeStoredPath(dto.Image)!;
         }
-        
+
         return categories;
     }
 
@@ -214,6 +218,7 @@ public class CategoryService
             Name = category.Name,
             Description = category.Description,
             ParentId = category.ParentId,
+            Image = NormalizeStoredPath(category.ImageUrl) ?? string.Empty,
             ProductCount = productCounts.TryGetValue(category.Id, out var count) ? count : 0,
             CreatedAt = category.CreatedTime
         }).ToList();
@@ -223,7 +228,9 @@ public class CategoryService
     {
         var category = await _unitOfWork.Categories.GetByIdAsync(id);
         if (category == null) throw new KeyNotFoundException($"Category with ID {id} not found.");
-        return _mapper.Map<CategoryDto>(category);
+        var dto = _mapper.Map<CategoryDto>(category);
+        dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
+        return dto;
     }
 
     public async Task AddCategoryAsync(CategoryDto categoryDto)
@@ -235,13 +242,12 @@ public class CategoryService
             throw new ArgumentException($"Category with name '{categoryDto.Name}' already exists.");
         }
 
-        if (categoryDto.Image != null)
+        if (!string.IsNullOrWhiteSpace(categoryDto.Image))
         {
             const string subFolder = "images/categories";
-            if (!string.IsNullOrWhiteSpace(categoryDto.Image))
-            {
-                categoryDto.Image = await _imageHelper.SaveBase64Image(categoryDto.Image, subFolder, "category");
-            }
+            categoryDto.Image = categoryDto.Image.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                ? await _imageHelper.SaveBase64Image(categoryDto.Image, subFolder, "category")
+                : NormalizeStoredPath(categoryDto.Image) ?? string.Empty;
         }
 
         var category = _mapper.Map<Category>(categoryDto);
@@ -263,7 +269,7 @@ public class CategoryService
 
         const string subFolder = "images/categories";
         if (!string.IsNullOrWhiteSpace(categoryDto.Image) &&
-            categoryDto.Image.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            categoryDto.Image.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
         {
             categoryDto.Image = await _imageHelper.SaveBase64ImageIfChanged(
                 categoryDto.Image,
@@ -273,10 +279,14 @@ public class CategoryService
         }
         else if (string.IsNullOrWhiteSpace(categoryDto.Image))
         {
-            categoryDto.Image = category.ImageUrl;
+            categoryDto.Image = NormalizeStoredPath(category.ImageUrl) ?? category.ImageUrl ?? string.Empty;
+        }
+        else
+        {
+            categoryDto.Image = NormalizeStoredPath(categoryDto.Image) ?? category.ImageUrl ?? string.Empty;
         }
 
-        _mapper.Map(categoryDto, category);        
+        _mapper.Map(categoryDto, category);
         await _unitOfWork.Categories.UpdateAsync(category);
         await _unitOfWork.SaveChangesAsync();
     }

@@ -6,8 +6,16 @@ public class CategoryMappingProfile : IRegister
     {
         config.NewConfig<Category, CategoryDto>()
             .Map(dest => dest.ParentId, src => src.ParentId)
-            .Map(dest => dest.Image, src => src.ImageUrl)
-            .TwoWays();
+            .Map(dest => dest.Image, src => src.ImageUrl);
+
+        config.NewConfig<CategoryDto, Category>()
+            .Map(dest => dest.ParentId, src => src.ParentId)
+            .Map(dest => dest.ImageUrl, src => src.Image)
+            .Ignore(dest => dest.ParentCategory)
+            .Ignore(dest => dest.Attributes)
+            .Ignore(dest => dest.CategoryAttributeDefinitions)
+            .Ignore(dest => dest.Products)
+            .Ignore(dest => dest.BrandCategories);
 
         config.NewConfig<Category, CategoryDetailsDto>()
             .Map(dest => dest.Id, src => src.Id)

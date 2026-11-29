@@ -21,16 +21,12 @@ public class BrandService
         var brands = await _unitOfWork.Brands.GetAllWithCategoryAsync();
         var brandDtos = _mapper.Map<List<BrandDto>>(brands);
 
-        var imageMap = await _imageHelper.GetImagesBase64Async(
-            brandDtos.Select(dto => dto.Logo).Where(logo => !string.IsNullOrEmpty(logo))!
-        );
-
         foreach (var dto in brandDtos)
         {
-            if (string.IsNullOrEmpty(dto.Logo))
+            if (string.IsNullOrWhiteSpace(dto.Logo))
                 continue;
 
-            dto.Logo = imageMap.TryGetValue(dto.Logo, out var base64) ? base64 : null;
+            dto.Logo = NormalizeStoredPath(dto.Logo);
         }
 
         return brandDtos;
@@ -40,7 +36,9 @@ public class BrandService
     {
         var brand = await GetBrandWithCategoriesAsync(id, asNoTracking: true);
         if (brand == null) throw new KeyNotFoundException($"Brand with ID {id} not found.");
-        return _mapper.Map<BrandDto>(brand);
+        var dto = _mapper.Map<BrandDto>(brand);
+        dto.Logo = NormalizeStoredPath(dto.Logo);
+        return dto;
     }
 
     public async Task AddBrandAsync(BrandDto brandDto)
@@ -52,13 +50,12 @@ public class BrandService
             throw new ArgumentException($"Brand with name '{brandDto.Name}' already exists.");
         }
 
-        if (brandDto.Logo != null)
+        if (!string.IsNullOrWhiteSpace(brandDto.Logo))
         {
             const string subFolder = "images/brands";
-            if (!string.IsNullOrWhiteSpace(brandDto.Logo))
-            {
-                brandDto.Logo = await _imageHelper.SaveBase64Image(brandDto.Logo, subFolder, "brand");
-            }
+            brandDto.Logo = brandDto.Logo.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                ? await _imageHelper.SaveBase64Image(brandDto.Logo, subFolder, "brand")
+                : NormalizeStoredPath(brandDto.Logo);
         }
         var brand = _mapper.Map<Brand>(brandDto);
         var categoryIds = brandDto.CategoryIds.Count > 0
@@ -90,7 +87,7 @@ public class BrandService
 
         const string subFolder = "images/brands";
         if (!string.IsNullOrWhiteSpace(brandDto.Logo) &&
-            brandDto.Logo.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            brandDto.Logo.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
         {
             brandDto.Logo = await _imageHelper.SaveBase64ImageIfChanged(
                 brandDto.Logo,
@@ -100,7 +97,11 @@ public class BrandService
         }
         else if (string.IsNullOrWhiteSpace(brandDto.Logo))
         {
-            brandDto.Logo = brand.ImageUrl;
+            brandDto.Logo = NormalizeStoredPath(brand.ImageUrl) ?? brand.ImageUrl;
+        }
+        else
+        {
+            brandDto.Logo = NormalizeStoredPath(brandDto.Logo) ?? brand.ImageUrl;
         }
 
         _mapper.Map(brandDto, brand);
@@ -110,7 +111,21 @@ public class BrandService
         var updatedBrand = await GetBrandWithCategoriesAsync(brandDto.Id, asNoTracking: true)
             ?? throw new KeyNotFoundException($"Brand with ID {brandDto.Id} not found.");
 
-        return _mapper.Map<BrandDto>(updatedBrand);
+        var updatedDto = _mapper.Map<BrandDto>(updatedBrand);
+        updatedDto.Logo = NormalizeStoredPath(updatedDto.Logo);
+        return updatedDto;
+    }
+
+    private string? NormalizeStoredPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || value.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var helperNormalized = _imageHelper.NormalizeMediaPath(value);
+        if (!string.IsNullOrWhiteSpace(helperNormalized))
+            return helperNormalized;
+
+        return value.Trim().Replace('\\', '/').TrimStart('/');
     }
 
     public async Task DeleteBrandAsync(int id)

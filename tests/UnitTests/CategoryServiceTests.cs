@@ -114,7 +114,7 @@ public class CategoryServiceTests : IDisposable
     }
 
     [Fact]
-    public async Task GetAllCategoriesWithDetailsAsync_ReturnsCategoriesWithImages()
+    public async Task GetAllCategoriesWithDetailsAsync_ReturnsCategoriesWithRelativeImagePaths_NeverBase64()
     {
         for (int i = 1; i <= 100; i++)
         {
@@ -123,16 +123,12 @@ public class CategoryServiceTests : IDisposable
                 Id = i,
                 Name = $"Category {i:D3}",
                 Description = $"Description {i}",
-                ImageUrl = $"images/categories/cat_{i % 10}.png",
+                ImageUrl = $"images/categories/cat_{i % 10}.webp",
                 IsDeleted = false,
                 CreatedTime = DateTime.UtcNow
             });
         }
         await _dbContext.SaveChangesAsync();
-
-        _mockImageHelper.Setup(x => x.GetImagesBase64Async(It.IsAny<IEnumerable<string>>()))
-            .ReturnsAsync((IEnumerable<string> urls) =>
-                urls.Distinct().ToDictionary(u => u, u => $"data:image/png;base64,dummy_{u}"));
 
         var sw = Stopwatch.StartNew();
         var result = await _categoryService.GetAllCategoriesWithDetailsAsync();
@@ -144,8 +140,29 @@ public class CategoryServiceTests : IDisposable
         foreach (var cat in result)
         {
             Assert.NotNull(cat.Image);
-            Assert.StartsWith("data:image/png;base64,dummy_", cat.Image);
+            Assert.StartsWith("images/categories/cat_", cat.Image);
+            Assert.DoesNotContain("data:", cat.Image);
         }
+
+        _mockImageHelper.Verify(x => x.GetImagesBase64Async(It.IsAny<IEnumerable<string>>()), Times.Never);
+    }
+
+    [Fact]
+    public async Task AddCategoryAsync_AcceptsPreUploadedRelativePath_WithoutCallingSaveBase64Image()
+    {
+        var dto = new CategoryDto
+        {
+            Name = "Smartphones",
+            Description = "Phones",
+            Image = "images/categories/category-abc123.webp"
+        };
+
+        await _categoryService.AddCategoryAsync(dto);
+
+        var saved = await _dbContext.Categories.FirstOrDefaultAsync(c => c.Name == "Smartphones");
+        Assert.NotNull(saved);
+        Assert.Equal("images/categories/category-abc123.webp", saved!.ImageUrl);
+        _mockImageHelper.Verify(x => x.SaveBase64Image(It.IsAny<string>(), It.IsAny<string>(), It.IsAny<string>()), Times.Never);
     }
 
     [Fact]

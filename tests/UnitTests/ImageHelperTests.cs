@@ -1,6 +1,7 @@
 using Application.Helper;
 using Infrastructure.Services;
 using Microsoft.AspNetCore.Hosting;
+using Microsoft.AspNetCore.Http;
 using Moq;
 using SkiaSharp;
 using Xunit;
@@ -10,15 +11,18 @@ namespace UnitTests;
 public class ImageHelperTests : IDisposable
 {
     private readonly string _tempDirectory;
+    private readonly string _webRootDirectory;
     private readonly ImageHelper _imageHelper;
 
     public ImageHelperTests()
     {
         _tempDirectory = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString());
-        Directory.CreateDirectory(_tempDirectory);
+        _webRootDirectory = Path.Combine(_tempDirectory, "wwwroot");
+        Directory.CreateDirectory(_webRootDirectory);
 
         var mockEnv = new Mock<IWebHostEnvironment>();
         mockEnv.Setup(e => e.ContentRootPath).Returns(_tempDirectory);
+        mockEnv.Setup(e => e.WebRootPath).Returns(_webRootDirectory);
 
         _imageHelper = new ImageHelper(mockEnv.Object);
     }
@@ -26,12 +30,12 @@ public class ImageHelperTests : IDisposable
     [Fact]
     public async Task GetImagesBase64Async_RetrievesMultipleImagesConcurrentlyAndDeduplicates()
     {
-        // Create sample image files
+        // Create sample image files in wwwroot
         var file1Relative = "images/cat1.png";
         var file2Relative = "images/cat2.png";
 
-        var file1Full = Path.Combine(_tempDirectory, file1Relative);
-        var file2Full = Path.Combine(_tempDirectory, file2Relative);
+        var file1Full = Path.Combine(_webRootDirectory, file1Relative);
+        var file2Full = Path.Combine(_webRootDirectory, file2Relative);
 
         Directory.CreateDirectory(Path.GetDirectoryName(file1Full)!);
 
@@ -62,7 +66,7 @@ public class ImageHelperTests : IDisposable
     }
 
     [Fact]
-    public async Task SaveBase64Image_ConvertsPngToWebp()
+    public async Task SaveBase64Image_ConvertsPngToWebp_UnderWwwrootWithThumbnail()
     {
         // 1x1 valid PNG base64
         var pngBase64 = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAACklEQVR4nGNgAAAAAgAB4iG8MwAAAABJRU5ErkJggg==";
@@ -73,13 +77,61 @@ public class ImageHelperTests : IDisposable
         Assert.EndsWith(".webp", relativePath);
         Assert.StartsWith("images/products/product-", relativePath);
 
-        var fullPath = Path.Combine(_tempDirectory, relativePath);
+        var fullPath = Path.Combine(_webRootDirectory, relativePath);
         Assert.True(File.Exists(fullPath));
+
+        var thumbRelativePath = _imageHelper.GetThumbnailUrl(relativePath);
+        Assert.NotNull(thumbRelativePath);
+        Assert.EndsWith("_thumb.webp", thumbRelativePath!);
+        Assert.True(File.Exists(Path.Combine(_webRootDirectory, thumbRelativePath!)));
 
         var savedBytes = await File.ReadAllBytesAsync(fullPath);
         using var codec = SKCodec.Create(new MemoryStream(savedBytes));
         Assert.NotNull(codec);
         Assert.Equal(SKEncodedImageFormat.Webp, codec.EncodedFormat);
+    }
+
+    [Fact]
+    public async Task SaveUploadedImageAsync_ResizesOversizedImageToWebpAndCreates400pxThumbnail()
+    {
+        byte[] jpegBytes = CreateTestJpeg(2000, 1000);
+        await using var stream = new MemoryStream(jpegBytes);
+        IFormFile formFile = new FormFile(stream, 0, jpegBytes.Length, "file", "large-product.jpg")
+        {
+            Headers = new HeaderDictionary(),
+            ContentType = "image/jpeg"
+        };
+
+        var result = await _imageHelper.SaveUploadedImageAsync(
+            formFile,
+            "images/products",
+            "product",
+            new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400));
+
+        Assert.StartsWith("images/products/product-", result.Url);
+        Assert.EndsWith(".webp", result.Url);
+        Assert.NotNull(result.ThumbUrl);
+        Assert.EndsWith("_thumb.webp", result.ThumbUrl!);
+
+        var mainBytes = await File.ReadAllBytesAsync(Path.Combine(_webRootDirectory, result.Url));
+        using (var mainCodec = SKCodec.Create(new MemoryStream(mainBytes)))
+        {
+            Assert.NotNull(mainCodec);
+            Assert.Equal(SKEncodedImageFormat.Webp, mainCodec!.EncodedFormat);
+            Assert.Equal(1200, mainCodec.Info.Width);
+            Assert.Equal(600, mainCodec.Info.Height);
+        }
+
+        var thumbBytes = await File.ReadAllBytesAsync(Path.Combine(_webRootDirectory, result.ThumbUrl!));
+        using (var thumbCodec = SKCodec.Create(new MemoryStream(thumbBytes)))
+        {
+            Assert.NotNull(thumbCodec);
+            Assert.Equal(SKEncodedImageFormat.Webp, thumbCodec!.EncodedFormat);
+            Assert.Equal(400, thumbCodec.Info.Width);
+            Assert.Equal(200, thumbCodec.Info.Height);
+        }
+
+        Assert.Equal(result.ThumbUrl, _imageHelper.GetThumbnailUrl(result.Url));
     }
 
     [Fact]
@@ -101,7 +153,7 @@ public class ImageHelperTests : IDisposable
         Assert.NotNull(relativePath);
         Assert.EndsWith(".webp", relativePath);
 
-        var fullPath = Path.Combine(_tempDirectory, relativePath);
+        var fullPath = Path.Combine(_webRootDirectory, relativePath);
         Assert.True(File.Exists(fullPath));
 
         var savedBytes = await File.ReadAllBytesAsync(fullPath);
@@ -121,40 +173,13 @@ public class ImageHelperTests : IDisposable
     [Fact]
     public async Task SaveBase64Image_ConvertsLargePhotoToSmallerLossyWebp()
     {
-        byte[] sourceJpegBytes;
-        using (var bitmap = new SKBitmap(1200, 600))
-        using (var canvas = new SKCanvas(bitmap))
-        {
-            using var shader = SKShader.CreateLinearGradient(
-                new SKPoint(0, 0),
-                new SKPoint(1200, 600),
-                new[] { SKColors.DarkBlue, SKColors.Teal, SKColors.Gold, SKColors.Crimson },
-                SKShaderTileMode.Clamp);
-            using var bgPaint = new SKPaint { Shader = shader };
-            canvas.DrawRect(0, 0, 1200, 600, bgPaint);
-
-            var rng = new Random(42);
-            using var paint = new SKPaint { IsAntialias = true };
-            for (var i = 0; i < 600; i++)
-            {
-                paint.Color = new SKColor(
-                    (byte)rng.Next(256),
-                    (byte)rng.Next(256),
-                    (byte)rng.Next(256),
-                    200);
-                canvas.DrawCircle(rng.Next(1200), rng.Next(600), rng.Next(5, 50), paint);
-            }
-
-            using var image = SKImage.FromBitmap(bitmap);
-            using var jpegData = image.Encode(SKEncodedImageFormat.Jpeg, 95);
-            sourceJpegBytes = jpegData.ToArray();
-        }
+        byte[] sourceJpegBytes = CreateTestJpeg(1200, 600);
 
         var dataUrl = $"data:image/jpeg;base64,{Convert.ToBase64String(sourceJpegBytes)}";
         var relativePath = await _imageHelper.SaveBase64Image(dataUrl, "images/banners", "banner-desktop");
 
         Assert.EndsWith(".webp", relativePath);
-        var fullPath = Path.Combine(_tempDirectory, relativePath);
+        var fullPath = Path.Combine(_webRootDirectory, relativePath);
         var savedBytes = await File.ReadAllBytesAsync(fullPath);
 
         using var codec = SKCodec.Create(new MemoryStream(savedBytes));
@@ -183,7 +208,6 @@ public class ImageHelperTests : IDisposable
             jfifBytes = data.ToArray();
         }
 
-        // Verify JFIF APP0 header is present (FF D8 FF E0 .. "JFIF")
         Assert.Equal(0xFF, jfifBytes[0]);
         Assert.Equal(0xD8, jfifBytes[1]);
 
@@ -191,7 +215,7 @@ public class ImageHelperTests : IDisposable
         var relativePath = await _imageHelper.SaveBase64Image(dataUrl, "images/banners", "banner-mobile");
 
         Assert.EndsWith(".webp", relativePath);
-        var savedBytes = await File.ReadAllBytesAsync(Path.Combine(_tempDirectory, relativePath));
+        var savedBytes = await File.ReadAllBytesAsync(Path.Combine(_webRootDirectory, relativePath));
         using var codec = SKCodec.Create(new MemoryStream(savedBytes));
         Assert.NotNull(codec);
         Assert.Equal(SKEncodedImageFormat.Webp, codec!.EncodedFormat);
@@ -226,7 +250,6 @@ public class ImageHelperTests : IDisposable
     [Fact]
     public async Task SaveBase64Image_SupportsAvifHeicTiffAndSvgPassthrough()
     {
-        // Minimal valid ISO BMFF ftyp headers for AVIF and HEIC
         byte[] avifHeader =
         [
             0x00, 0x00, 0x00, 0x18,
@@ -284,6 +307,61 @@ public class ImageHelperTests : IDisposable
     {
         await Assert.ThrowsAsync<ArgumentException>(() =>
             _imageHelper.SaveBase64Image(invalidDataUrl, "images/banners", "banner"));
+    }
+
+    [Fact]
+    public async Task DeleteImageAsync_DeletesMainFileAndThumbnailSibling()
+    {
+        byte[] jpegBytes = CreateTestJpeg(800, 600);
+        var saved = await _imageHelper.SaveImageBytesAsync(jpegBytes, "image/jpeg", "images/products", "product");
+
+        var mainFullPath = Path.Combine(_webRootDirectory, saved.Url);
+        var thumbFullPath = Path.Combine(_webRootDirectory, saved.ThumbUrl!);
+        Assert.True(File.Exists(mainFullPath));
+        Assert.True(File.Exists(thumbFullPath));
+
+        await _imageHelper.DeleteImageAsync(saved.Url);
+
+        Assert.False(File.Exists(mainFullPath));
+        Assert.False(File.Exists(thumbFullPath));
+    }
+
+    [Fact]
+    public void NormalizeMediaPath_ExtractsRelativePathAndRejectsTraversalAndBase64()
+    {
+        Assert.Equal("images/banners/hero.webp", _imageHelper.NormalizeMediaPath("/images/banners/hero.webp"));
+        Assert.Equal("images/banners/hero.webp", _imageHelper.NormalizeMediaPath("https://api.bazarazad.shop/images/banners/hero.webp"));
+        Assert.Null(_imageHelper.NormalizeMediaPath("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="));
+        Assert.Throws<ArgumentException>(() => _imageHelper.NormalizeMediaPath("../../secrets.txt"));
+    }
+
+    private static byte[] CreateTestJpeg(int width, int height)
+    {
+        using var bitmap = new SKBitmap(width, height);
+        using var canvas = new SKCanvas(bitmap);
+        using var shader = SKShader.CreateLinearGradient(
+            new SKPoint(0, 0),
+            new SKPoint(width, height),
+            new[] { SKColors.DarkBlue, SKColors.Teal, SKColors.Gold, SKColors.Crimson },
+            SKShaderTileMode.Clamp);
+        using var bgPaint = new SKPaint { Shader = shader };
+        canvas.DrawRect(0, 0, width, height, bgPaint);
+
+        var rng = new Random(42);
+        using var paint = new SKPaint { IsAntialias = true };
+        for (var i = 0; i < 600; i++)
+        {
+            paint.Color = new SKColor(
+                (byte)rng.Next(256),
+                (byte)rng.Next(256),
+                (byte)rng.Next(256),
+                200);
+            canvas.DrawCircle(rng.Next(width), rng.Next(height), rng.Next(5, 50), paint);
+        }
+
+        using var image = SKImage.FromBitmap(bitmap);
+        using var jpegData = image.Encode(SKEncodedImageFormat.Jpeg, 95);
+        return jpegData.ToArray();
     }
 
     public void Dispose()

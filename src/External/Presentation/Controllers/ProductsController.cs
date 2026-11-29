@@ -1,10 +1,13 @@
-﻿
+
 namespace Presentation.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
 public class ProductController : ControllerBase
 {
+    private const string ProductImageSubFolder = "images/products";
+    private const long MaxUploadSizeBytes = 10 * 1024 * 1024;
+
     private readonly IProductService _productService;
     private readonly ProductAttributeService _attributeService;
     private readonly ProductDimensionsService _dimensionsService;
@@ -15,6 +18,9 @@ public class ProductController : ControllerBase
     private readonly ProductSupplierService _supplierService;
     private readonly ProductTagService _tagService;
     private readonly ProductUnitPriceService _unitPriceService;
+    private readonly IImageHelper _imageHelper;
+    private readonly IHomeCacheService _homeCacheService;
+
     public ProductController(
         IProductService productService,
         ProductAttributeService attributeService,
@@ -25,7 +31,9 @@ public class ProductController : ControllerBase
         ProductImageService imageService,
         ProductSupplierService supplierService,
         ProductTagService tagService,
-        ProductUnitPriceService unitPriceService)
+        ProductUnitPriceService unitPriceService,
+        IImageHelper imageHelper,
+        IHomeCacheService homeCacheService)
     {
         _productService = productService;
         _attributeService = attributeService;
@@ -37,6 +45,8 @@ public class ProductController : ControllerBase
         _supplierService = supplierService;
         _tagService = tagService;
         _unitPriceService = unitPriceService;
+        _imageHelper = imageHelper;
+        _homeCacheService = homeCacheService;
     }
 
     // Product CRUD Operations
@@ -65,6 +75,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> CreateProduct(CreateProductRequest dto)
     {
         var product = await _productService.AddProductAsync(dto);
+        _homeCacheService.Invalidate();
         var created = await _productService.GetProductDetailByIdAsync(product.Id);
         return CreatedAtAction(nameof(GetProductById), new { id = product.Id }, created);
     }
@@ -73,6 +84,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> UpdateProduct(int id, UpdateProductRequest productDto)
     {
         var updated = await _productService.UpdateProductAsync(id, productDto);
+        _homeCacheService.Invalidate();
         return Ok(updated);
     }
 
@@ -80,6 +92,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteProduct(int id)
     {
         await _productService.DeleteProductAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -95,6 +108,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> SaveProductAttributeValues(long id, List<ProductAttributeValueDto> values)
     {
         await _productService.SaveProductAttributeValuesAsync(id, values);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -139,6 +153,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddAttribute(ProductAttributeDto attributeDto)
     {
         await _attributeService.AddAttributeAsync(attributeDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetAttributeById), new { id = attributeDto.Id }, attributeDto);
     }
 
@@ -147,6 +162,7 @@ public class ProductController : ControllerBase
     {
         if (id != attributeDto.Id) return BadRequest();
         await _attributeService.UpdateAttributeAsync(attributeDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -154,6 +170,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteAttribute(int id)
     {
         await _attributeService.DeleteAttributeAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -184,6 +201,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddDimensions(ProductDimensionsDto dimensionsDto)
     {
         await _dimensionsService.AddDimensionsAsync(dimensionsDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetDimensionsById), new { id = dimensionsDto.Id }, dimensionsDto);
     }
 
@@ -192,6 +210,7 @@ public class ProductController : ControllerBase
     {
         if (id != dimensionsDto.Id) return BadRequest();
         await _dimensionsService.UpdateDimensionsAsync(dimensionsDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -199,6 +218,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteDimensions(int id)
     {
         await _dimensionsService.DeleteDimensionsAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -229,6 +249,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddReview(ProductReviewDto reviewDto)
     {
         await _reviewService.AddReviewAsync(reviewDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetReviewById), new { id = reviewDto.Id }, reviewDto);
     }
 
@@ -237,6 +258,7 @@ public class ProductController : ControllerBase
     {
         if (id != reviewDto.Id) return BadRequest();
         await _reviewService.UpdateReviewAsync(reviewDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -244,6 +266,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteReview(int id)
     {
         await _reviewService.DeleteReviewAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -274,6 +297,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddStock(ProductStockDto stockDto)
     {
         await _stockService.AddStockAsync(stockDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetStockById), new { id = stockDto.Id }, stockDto);
     }
 
@@ -282,6 +306,7 @@ public class ProductController : ControllerBase
     {
         if (id != stockDto.Id) return BadRequest();
         await _stockService.UpdateStockAsync(stockDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -289,6 +314,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteStock(int id)
     {
         await _stockService.DeleteStockAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -326,6 +352,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddVariant(ProductVariantDto variantDto)
     {
         await _variantService.AddVariantAsync(variantDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetVariantById), new { id = variantDto.Id }, variantDto);
     }
 
@@ -334,6 +361,7 @@ public class ProductController : ControllerBase
     {
         if (id != variantDto.Id) return BadRequest();
         await _variantService.UpdateVariantAsync(variantDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -341,6 +369,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteVariant(int id)
     {
         await _variantService.DeleteVariantAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -380,7 +409,51 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddImage(ProductImageDto imageDto)
     {
         await _imageService.AddImageAsync(imageDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetImageById), new { id = imageDto.Id }, imageDto);
+    }
+
+    [HttpPost("images/upload")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaxUploadSizeBytes)]
+    public async Task<IActionResult> UploadImage(
+        [FromForm] ProductImageUploadRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var file = request.File ?? Request?.Form?.Files.FirstOrDefault();
+        if (file == null || file.Length == 0)
+            return BadRequest(new { message = "Image file is required." });
+
+        var saved = await _imageHelper.SaveUploadedImageAsync(
+            file,
+            ProductImageSubFolder,
+            "product",
+            new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+            cancellationToken);
+
+        if (request.ProductId > 0)
+        {
+            var imageDto = new ProductImageDto
+            {
+                ProductId = request.ProductId,
+                ImageUrl = saved.Url,
+                IsPrimary = request.IsPrimary
+            };
+            await _imageService.AddImageAsync(imageDto);
+            _homeCacheService.Invalidate();
+
+            return CreatedAtAction(nameof(GetImageById), new { id = imageDto.Id }, new
+            {
+                id = imageDto.Id,
+                productId = imageDto.ProductId,
+                isPrimary = imageDto.IsPrimary,
+                imageUrl = saved.Url,
+                url = saved.Url,
+                thumbUrl = saved.ThumbUrl
+            });
+        }
+
+        return Ok(new MediaUploadResponseDto(saved.Url, saved.ThumbUrl));
     }
 
     [HttpPut("images/{id}")]
@@ -388,6 +461,7 @@ public class ProductController : ControllerBase
     {
         if (id != imageDto.Id) return BadRequest();
         await _imageService.UpdateImageAsync(imageDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -395,6 +469,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteImage(int id)
     {
         await _imageService.DeleteImageAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -431,6 +506,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddProductSupplier(ProductSupplierDto productSupplierDto)
     {
         await _supplierService.AddProductSupplierAsync(productSupplierDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetProductSupplierById), new { productId = productSupplierDto.ProductId, supplierId = productSupplierDto.SupplierId }, productSupplierDto);
     }
 
@@ -439,6 +515,7 @@ public class ProductController : ControllerBase
     {
         if (productId != productSupplierDto.ProductId || supplierId != productSupplierDto.SupplierId) return BadRequest();
         await _supplierService.UpdateProductSupplierAsync(productSupplierDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -446,6 +523,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteProductSupplier(int productId, int supplierId)
     {
         await _supplierService.DeleteProductSupplierAsync(productId, supplierId);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -482,6 +560,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddProductTag(ProductTagDto productTagDto)
     {
         await _tagService.AddProductTagAsync(productTagDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetProductTagById), new { productId = productTagDto.ProductId, tagId = productTagDto.TagId }, productTagDto);
     }
 
@@ -490,6 +569,7 @@ public class ProductController : ControllerBase
     {
         if (productId != productTagDto.ProductId || tagId != productTagDto.TagId) return BadRequest();
         await _tagService.UpdateProductTagAsync(productTagDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -497,6 +577,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteProductTag(int productId, int tagId)
     {
         await _tagService.DeleteProductTagAsync(productId, tagId);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -534,6 +615,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> AddUnitPrice(ProductUnitPriceDto unitPriceDto)
     {
         await _unitPriceService.AddUnitPriceAsync(unitPriceDto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetUnitPriceById), new { id = unitPriceDto.Id }, unitPriceDto);
     }
 
@@ -542,6 +624,7 @@ public class ProductController : ControllerBase
     {
         if (id != unitPriceDto.Id) return BadRequest();
         await _unitPriceService.UpdateUnitPriceAsync(unitPriceDto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -549,6 +632,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> DeleteUnitPrice(int id)
     {
         await _unitPriceService.DeleteUnitPriceAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -565,7 +649,11 @@ public class ProductController : ControllerBase
         var unitPrices = await _unitPriceService.SearchUnitPricesByPriceRangeAsync(minPrice, maxPrice);
         return Ok(unitPrices);
     }
+}
 
-
-
+public sealed class ProductImageUploadRequest
+{
+    public IFormFile? File { get; set; }
+    public int ProductId { get; set; }
+    public bool IsPrimary { get; set; }
 }

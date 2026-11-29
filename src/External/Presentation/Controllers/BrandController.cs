@@ -1,15 +1,24 @@
-﻿namespace Presentation.Controllers;
-
+namespace Presentation.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
 public class BrandController : ControllerBase
 {
-    private readonly BrandService _brandService;
+    private const string BrandImageSubFolder = "images/brands";
+    private const long MaxUploadSizeBytes = 10 * 1024 * 1024;
 
-    public BrandController(BrandService brandService)
+    private readonly BrandService _brandService;
+    private readonly IImageHelper _imageHelper;
+    private readonly IHomeCacheService _homeCacheService;
+
+    public BrandController(
+        BrandService brandService,
+        IImageHelper imageHelper,
+        IHomeCacheService homeCacheService)
     {
         _brandService = brandService;
+        _imageHelper = imageHelper;
+        _homeCacheService = homeCacheService;
     }
 
     [HttpGet("brands")]
@@ -30,15 +39,83 @@ public class BrandController : ControllerBase
     public async Task<IActionResult> AddBrand(BrandDto brandDto)
     {
         await _brandService.AddBrandAsync(brandDto);
+        _homeCacheService.Invalidate();
+        return Ok("brand created successflly");
+    }
+
+    [HttpPost("brands/upload")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaxUploadSizeBytes)]
+    public async Task<IActionResult> AddBrandWithUpload(
+        [FromForm] BrandMultipartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var logoUrl = request.Logo;
+        if (request.LogoFile is { Length: > 0 })
+        {
+            var saved = await _imageHelper.SaveUploadedImageAsync(
+                request.LogoFile,
+                BrandImageSubFolder,
+                "brand",
+                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                cancellationToken);
+            logoUrl = saved.Url;
+        }
+
+        await _brandService.AddBrandAsync(new BrandDto
+        {
+            Name = request.Name,
+            Description = request.Description ?? string.Empty,
+            Logo = logoUrl,
+            CategoryIds = request.CategoryIds ?? new List<int>()
+        });
+
+        _homeCacheService.Invalidate();
         return Ok("brand created successflly");
     }
 
     [HttpPut("brands/{id}")]
     public async Task<IActionResult> UpdateBrand(int? id, BrandUpdateDto brandDto)
     {
-        if (id ==  null || id is 0) return BadRequest();
+        if (id == null || id is 0) return BadRequest();
         brandDto.Id = id.Value;
         var updatedBrand = await _brandService.UpdateBrandAsync(brandDto);
+        _homeCacheService.Invalidate();
+        return Ok(updatedBrand);
+    }
+
+    [HttpPut("brands/{id}/upload")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaxUploadSizeBytes)]
+    public async Task<IActionResult> UpdateBrandWithUpload(
+        int? id,
+        [FromForm] BrandMultipartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (id == null || id is 0) return BadRequest();
+
+        var logoUrl = request.Logo;
+        if (request.LogoFile is { Length: > 0 })
+        {
+            var saved = await _imageHelper.SaveUploadedImageAsync(
+                request.LogoFile,
+                BrandImageSubFolder,
+                "brand",
+                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                cancellationToken);
+            logoUrl = saved.Url;
+        }
+
+        var updatedBrand = await _brandService.UpdateBrandAsync(new BrandUpdateDto
+        {
+            Id = id.Value,
+            Name = request.Name,
+            Description = request.Description ?? string.Empty,
+            Logo = logoUrl,
+            CategoryIds = request.CategoryIds
+        });
+
+        _homeCacheService.Invalidate();
         return Ok(updatedBrand);
     }
 
@@ -46,6 +123,7 @@ public class BrandController : ControllerBase
     public async Task<IActionResult> DeleteBrand(int id)
     {
         await _brandService.DeleteBrandAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -62,4 +140,13 @@ public class BrandController : ControllerBase
         var brands = await _brandService.SearchBrandsByDescriptionAsync(description);
         return Ok(brands);
     }
+}
+
+public sealed class BrandMultipartRequest
+{
+    public string Name { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public string? Logo { get; set; }
+    public IFormFile? LogoFile { get; set; }
+    public List<int>? CategoryIds { get; set; }
 }

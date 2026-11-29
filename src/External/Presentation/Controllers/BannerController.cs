@@ -6,29 +6,39 @@ namespace Presentation.Controllers;
 [ApiController]
 public class BannerController : ControllerBase
 {
+    private const string BannerImageSubFolder = "images/banners";
+    private const long MaxUploadSizeBytes = 10 * 1024 * 1024;
+
     private readonly IBannerService _bannerService;
     private readonly IBannerPlacementService _placementService;
-    public BannerController(IBannerService bannerService, IBannerPlacementService placementService)
+    private readonly IImageHelper _imageHelper;
+    private readonly IHomeCacheService _homeCacheService;
+
+    public BannerController(
+        IBannerService bannerService,
+        IBannerPlacementService placementService,
+        IImageHelper imageHelper,
+        IHomeCacheService homeCacheService)
     {
         _bannerService = bannerService;
         _placementService = placementService;
+        _imageHelper = imageHelper;
+        _homeCacheService = homeCacheService;
     }
 
-    
     [HttpGet("placements")]
     public async Task<ActionResult<IEnumerable<BannerPlacementDto>>> GetPlacements()
     {
         return Ok(await _placementService.GetAllAsync());
     }
 
-    
     [HttpPost("placements")]
     public async Task<ActionResult<BannerPlacementDto>> CreatePlacement(CreateBannerPlacementDto dto)
     {
         var placement = await _placementService.CreateAsync(dto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetPlacementById), new { id = placement.Id }, placement);
     }
-
 
     [HttpGet("placements/{id}")]
     public async Task<ActionResult<BannerPlacementDto>> GetPlacementById(int id)
@@ -42,6 +52,7 @@ public class BannerController : ControllerBase
     public async Task<IActionResult> DeletePlacement(int id)
     {
         await _placementService.DeleteAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -81,6 +92,61 @@ public class BannerController : ControllerBase
     public async Task<ActionResult<int>> Create(CreateBannerDto dto)
     {
         var id = await _bannerService.CreateAsync(dto);
+        _homeCacheService.Invalidate();
+        return CreatedAtAction(nameof(GetById), new { id }, id);
+    }
+
+    [HttpPost("banner/upload")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaxUploadSizeBytes * 2)]
+    public async Task<ActionResult<int>> CreateWithUpload(
+        [FromForm] BannerMultipartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        var desktopUrl = request.ImageUrl ?? string.Empty;
+        if (request.Image is { Length: > 0 })
+        {
+            var saved = await _imageHelper.SaveUploadedImageAsync(
+                request.Image,
+                BannerImageSubFolder,
+                "banner-desktop",
+                new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                cancellationToken);
+            desktopUrl = saved.Url;
+        }
+
+        var mobileUrl = request.MobileImageUrl;
+        if (request.MobileImage is { Length: > 0 })
+        {
+            var savedMobile = await _imageHelper.SaveUploadedImageAsync(
+                request.MobileImage,
+                BannerImageSubFolder,
+                "banner-mobile",
+                new ImageSaveOptions(MaxWidth: 900, MaxHeight: 900, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                cancellationToken);
+            mobileUrl = savedMobile.Url;
+        }
+
+        var dto = new CreateBannerDto
+        {
+            Name = request.Name,
+            Description = request.Description,
+            AltText = request.AltText,
+            ImageUrl = desktopUrl,
+            MobileImageUrl = mobileUrl,
+            Link = request.Link,
+            CallToActionText = request.CallToActionText,
+            Type = request.Type,
+            Size = request.Size,
+            StartDate = request.StartDate,
+            EndDate = request.EndDate,
+            IsActive = request.IsActive,
+            Priority = request.Priority,
+            PlacementIds = request.PlacementIds
+        };
+
+        var id = await _bannerService.CreateAsync(dto);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetById), new { id }, id);
     }
 
@@ -90,6 +156,7 @@ public class BannerController : ControllerBase
         if (id == 0) return BadRequest();
 
         var banner = await _bannerService.UpdateStatusAsync(id, dto.IsActive);
+        _homeCacheService.Invalidate();
         return Ok(banner);
     }
 
@@ -99,6 +166,65 @@ public class BannerController : ControllerBase
         if (id <= 0) return BadRequest();
         dto.Id = id;
         await _bannerService.UpdateAsync(dto);
+        _homeCacheService.Invalidate();
+        return NoContent();
+    }
+
+    [HttpPut("{id}/upload")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaxUploadSizeBytes * 2)]
+    public async Task<IActionResult> UpdateWithUpload(
+        int id,
+        [FromForm] BannerMultipartRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (id <= 0) return BadRequest();
+
+        var desktopUrl = request.ImageUrl ?? string.Empty;
+        if (request.Image is { Length: > 0 })
+        {
+            var saved = await _imageHelper.SaveUploadedImageAsync(
+                request.Image,
+                BannerImageSubFolder,
+                "banner-desktop",
+                new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                cancellationToken);
+            desktopUrl = saved.Url;
+        }
+
+        var mobileUrl = request.MobileImageUrl;
+        if (request.MobileImage is { Length: > 0 })
+        {
+            var savedMobile = await _imageHelper.SaveUploadedImageAsync(
+                request.MobileImage,
+                BannerImageSubFolder,
+                "banner-mobile",
+                new ImageSaveOptions(MaxWidth: 900, MaxHeight: 900, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                cancellationToken);
+            mobileUrl = savedMobile.Url;
+        }
+
+        var dto = new UpdateBannerDto
+        {
+            Id = id,
+            Name = request.Name,
+            Description = request.Description,
+            AltText = request.AltText,
+            ImageUrl = desktopUrl,
+            MobileImageUrl = mobileUrl,
+            Link = request.Link,
+            CallToActionText = request.CallToActionText,
+            Type = request.Type,
+            Size = request.Size,
+            StartDate = request.StartDate,
+            EndDate = request.EndDate,
+            IsActive = request.IsActive,
+            Priority = request.Priority,
+            PlacementIds = request.PlacementIds
+        };
+
+        await _bannerService.UpdateAsync(dto);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -106,7 +232,27 @@ public class BannerController : ControllerBase
     public async Task<IActionResult> Delete(int id)
     {
         await _bannerService.DeleteAsync(id);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
+}
 
+public sealed class BannerMultipartRequest
+{
+    public string Name { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public string? AltText { get; set; }
+    public string? ImageUrl { get; set; }
+    public string? MobileImageUrl { get; set; }
+    public IFormFile? Image { get; set; }
+    public IFormFile? MobileImage { get; set; }
+    public string? Link { get; set; }
+    public string? CallToActionText { get; set; }
+    public BannerType Type { get; set; }
+    public BannerSize Size { get; set; }
+    public DateTime? StartDate { get; set; }
+    public DateTime? EndDate { get; set; }
+    public bool IsActive { get; set; } = true;
+    public int Priority { get; set; }
+    public List<int>? PlacementIds { get; set; }
 }

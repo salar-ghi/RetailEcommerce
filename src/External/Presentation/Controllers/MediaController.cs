@@ -1,0 +1,198 @@
+namespace Presentation.Controllers;
+
+[ApiController]
+[Route("api/[controller]")]
+public class MediaController : ControllerBase
+{
+    private const long MaxUploadSizeBytes = 10 * 1024 * 1024; // 10 MB
+
+    private readonly IImageHelper _imageHelper;
+
+    public MediaController(IImageHelper imageHelper)
+    {
+        _imageHelper = imageHelper;
+    }
+
+    [HttpPost("upload")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaxUploadSizeBytes)]
+    public async Task<ActionResult<MediaUploadResponseDto>> Upload(
+        [FromForm] MediaUploadFormRequest request,
+        [FromQuery(Name = "entityType")] string? queryEntityType = null,
+        [FromQuery(Name = "folder")] string? queryFolder = null,
+        CancellationToken cancellationToken = default)
+    {
+        var file = request.File ?? Request?.Form?.Files.FirstOrDefault();
+        if (file == null || file.Length == 0)
+        {
+            return BadRequest(new { message = "Image file is required." });
+        }
+
+        if (file.Length > MaxUploadSizeBytes)
+        {
+            return BadRequest(new { message = "Image file exceeds the 10 MB size limit." });
+        }
+
+        var (subFolder, prefix, options) = ResolveUploadTarget(
+            request.EntityType ?? queryEntityType,
+            request.Folder ?? queryFolder,
+            request.Prefix);
+
+        var saved = await _imageHelper.SaveUploadedImageAsync(
+            file,
+            subFolder,
+            prefix,
+            options,
+            cancellationToken);
+
+        return Ok(new MediaUploadResponseDto(saved.Url, saved.ThumbUrl));
+    }
+
+    [HttpPost("upload-multiple")]
+    [Consumes("multipart/form-data")]
+    [RequestSizeLimit(MaxUploadSizeBytes * 5)]
+    public async Task<ActionResult<MediaBatchUploadResponseDto>> UploadMultiple(
+        [FromForm] MediaBatchUploadFormRequest request,
+        [FromQuery(Name = "entityType")] string? queryEntityType = null,
+        [FromQuery(Name = "folder")] string? queryFolder = null,
+        CancellationToken cancellationToken = default)
+    {
+        var files = request.Files is { Count: > 0 }
+            ? request.Files
+            : Request?.Form?.Files.ToList() ?? new List<IFormFile>();
+
+        if (files.Count == 0)
+        {
+            return BadRequest(new { message = "At least one image file is required." });
+        }
+
+        var (subFolder, prefix, options) = ResolveUploadTarget(
+            request.EntityType ?? queryEntityType,
+            request.Folder ?? queryFolder,
+            request.Prefix);
+
+        var items = new List<MediaUploadResponseDto>(files.Count);
+        foreach (var file in files)
+        {
+            if (file == null || file.Length == 0)
+                continue;
+
+            var saved = await _imageHelper.SaveUploadedImageAsync(
+                file,
+                subFolder,
+                prefix,
+                options,
+                cancellationToken);
+
+            items.Add(new MediaUploadResponseDto(saved.Url, saved.ThumbUrl));
+        }
+
+        if (items.Count == 0)
+        {
+            return BadRequest(new { message = "At least one non-empty image file is required." });
+        }
+
+        return Ok(new MediaBatchUploadResponseDto(items));
+    }
+
+    internal static (string SubFolder, string Prefix, ImageSaveOptions Options) ResolveUploadTarget(
+        string? entityType,
+        string? folder,
+        string? customPrefix = null)
+    {
+        var normalizedEntity = entityType?.Trim().ToLowerInvariant() ?? string.Empty;
+        var normalizedFolder = folder?.Trim().Replace('\\', '/').Trim('/').ToLowerInvariant() ?? string.Empty;
+        var sanitizedCustomPrefix = SanitizePrefix(customPrefix);
+
+        if (normalizedEntity is "product-introduction" or "introduction" ||
+            normalizedFolder is "products/introduction" or "images/products/introduction")
+        {
+            return (
+                "images/products/introduction",
+                sanitizedCustomPrefix ?? "product-introduction",
+                new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+        }
+
+        if (normalizedEntity is "product" or "products" ||
+            normalizedFolder is "product" or "products" or "images/products")
+        {
+            return (
+                "images/products",
+                sanitizedCustomPrefix ?? "product",
+                new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+        }
+
+        if (normalizedEntity == "banner-mobile")
+        {
+            return (
+                "images/banners",
+                sanitizedCustomPrefix ?? "banner-mobile",
+                new ImageSaveOptions(MaxWidth: 900, MaxHeight: 900, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+        }
+
+        if (normalizedEntity is "banner-desktop" or "banner" or "banners" ||
+            normalizedFolder is "banner" or "banners" or "images/banners")
+        {
+            var bannerPrefix = normalizedEntity == "banner-desktop" ? "banner-desktop" : "banner";
+            return (
+                "images/banners",
+                sanitizedCustomPrefix ?? bannerPrefix,
+                new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+        }
+
+        if (normalizedEntity is "category" or "categories" ||
+            normalizedFolder is "category" or "categories" or "images/categories")
+        {
+            return (
+                "images/categories",
+                sanitizedCustomPrefix ?? "category",
+                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+        }
+
+        if (normalizedEntity is "brand" or "brands" ||
+            normalizedFolder is "brand" or "brands" or "images/brands")
+        {
+            return (
+                "images/brands",
+                sanitizedCustomPrefix ?? "brand",
+                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+        }
+
+        return (
+            "images/misc",
+            sanitizedCustomPrefix ?? "media",
+            new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+    }
+
+    private static string? SanitizePrefix(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+
+        var chars = value.Trim().ToLowerInvariant()
+            .Where(ch => char.IsLetterOrDigit(ch) || ch is '-' or '_')
+            .ToArray();
+
+        return chars.Length > 0 ? new string(chars) : null;
+    }
+}
+
+public sealed class MediaUploadFormRequest
+{
+    public IFormFile? File { get; set; }
+    public string? EntityType { get; set; }
+    public string? Folder { get; set; }
+    public string? Prefix { get; set; }
+}
+
+public sealed class MediaBatchUploadFormRequest
+{
+    public List<IFormFile>? Files { get; set; }
+    public string? EntityType { get; set; }
+    public string? Folder { get; set; }
+    public string? Prefix { get; set; }
+}
+
+public sealed record MediaUploadResponseDto(string Url, string? ThumbUrl = null);
+
+public sealed record MediaBatchUploadResponseDto(IReadOnlyList<MediaUploadResponseDto> Items);

@@ -37,24 +37,15 @@ public class ProductBatchImageOptimizationTests : IDisposable
         var mapper = new ServiceMapper(null!, config);
 
         _mockImageHelper = new Mock<IImageHelper>();
-
         _mockImageHelper
-            .Setup(x => x.GetImagesBase64Async(It.IsAny<IEnumerable<string>>()))
-            .ReturnsAsync((IEnumerable<string> urls) =>
-            {
-                var dict = new Dictionary<string, string>();
-                foreach (var url in urls)
-                {
-                    dict[url] = $"data:image/webp;base64,{Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes(url))}";
-                }
-                return dict;
-            });
+            .Setup(x => x.GetThumbnailUrl(It.IsAny<string?>()))
+            .Returns((string? url) => string.IsNullOrWhiteSpace(url) ? null : url.Replace(".webp", "_thumb.webp"));
 
         _productService = new ProductService(_unitOfWork, mapper, _mockImageHelper.Object);
     }
 
     [Fact]
-    public async Task GetAllProductsAsync_BatchesImageConversions_AcrossAllProducts()
+    public async Task GetAllProductsAsync_ReturnsRelativePathsAndThumbnails_NeverBase64()
     {
         // Arrange
         var category = new Category { Id = 1, Name = "Perfume", Description = "Perfume Category" };
@@ -75,8 +66,8 @@ public class ProductBatchImageOptimizationTests : IDisposable
                 StorageLocationNote = "",
                 Images = new List<ProductImage>
                 {
-                    new() { ImageUrl = $"images/p{i}_1.webp", IsPrimary = true },
-                    new() { ImageUrl = $"images/p{i}_2.webp", IsPrimary = false }
+                    new() { ImageUrl = $"images/products/p{i}_1.webp", IsPrimary = true },
+                    new() { ImageUrl = $"images/products/p{i}_2.webp", IsPrimary = false }
                 }
             };
             _dbContext.Products.Add(product);
@@ -88,12 +79,61 @@ public class ProductBatchImageOptimizationTests : IDisposable
 
         // Assert
         Assert.Equal(5, result.Count);
-        _mockImageHelper.Verify(x => x.GetImagesBase64Async(It.IsAny<IEnumerable<string>>()), Times.Once);
+        _mockImageHelper.Verify(x => x.GetImagesBase64Async(It.IsAny<IEnumerable<string>>()), Times.Never);
+        _mockImageHelper.Verify(x => x.GetImageBase64(It.IsAny<string>()), Times.Never);
         Assert.All(result, p =>
         {
             Assert.NotNull(p.Images);
             Assert.Equal(2, p.Images.Count);
-            Assert.StartsWith("data:image/webp;base64,", p.Images[0]);
+            Assert.StartsWith("images/products/", p.Images[0]);
+            Assert.DoesNotContain("data:", p.Images[0]);
+            Assert.EndsWith("_thumb.webp", p.ThumbnailUrl);
+        });
+    }
+
+    [Fact]
+    public async Task GetHomeCategoryProductsAsync_ReturnsLightweightSummariesCappedAtTakeLimit()
+    {
+        // Arrange
+        var category = new Category { Id = 10, Name = "کالای دیجیتال", Description = "Digital" };
+        var brand = new Brand { Id = 10, Name = "Sony", Description = "Brand" };
+        _dbContext.Categories.Add(category);
+        _dbContext.Brands.Add(brand);
+
+        for (int i = 1; i <= 15; i++)
+        {
+            _dbContext.Products.Add(new Product
+            {
+                Name = $"Digital Item {i}",
+                Description = new string('x', 5000),
+                IsActive = true,
+                IsDeleted = false,
+                CategoryId = 10,
+                BrandId = 10,
+                StorageLocationNote = "",
+                Images = new List<ProductImage>
+                {
+                    new() { ImageUrl = $"images/products/d{i}_primary.webp", IsPrimary = true },
+                    new() { ImageUrl = $"images/products/d{i}_extra.webp", IsPrimary = false }
+                },
+                Batches = new List<ProductInventoryBatch>
+                {
+                    new() { BatchNumber = $"B{i}", SellingPrice = 1000 + i, CostPrice = 1200 + i, Quantity = 5, Currency = "IRR", PricingTier = "retail", EffectiveDate = DateTime.UtcNow, Notes = string.Empty }
+                }
+            });
+        }
+        await _dbContext.SaveChangesAsync();
+
+        // Act
+        var summaries = await _productService.GetHomeCategoryProductsAsync("کالای دیجیتال", take: 10);
+
+        // Assert
+        Assert.Equal(10, summaries.Count);
+        Assert.All(summaries, s =>
+        {
+            Assert.StartsWith("images/products/", s.PrimaryImageUrl);
+            Assert.EndsWith("_primary.webp", s.PrimaryImageUrl);
+            Assert.NotEmpty(s.Prices);
         });
     }
 

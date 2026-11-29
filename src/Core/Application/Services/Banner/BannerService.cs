@@ -14,7 +14,8 @@ public class BannerService : IBannerService
 
     public BannerService(
         IUnitOfWork unitOfWork,
-        IMapper mapper, IImageHelper imageHelper)
+        IMapper mapper,
+        IImageHelper imageHelper)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
@@ -34,11 +35,22 @@ public class BannerService : IBannerService
 
         var banner = _mapper.Map<Banner>(dto);
         if (!string.IsNullOrWhiteSpace(dto.ImageUrl))
-            banner.ImageUrl = await _imageHelper.SaveBase64Image(dto.ImageUrl, BannerImageSubFolder, DesktopImagePrefix);
+        {
+            banner.ImageUrl = IsDataUrl(dto.ImageUrl)
+                ? await _imageHelper.SaveBase64Image(dto.ImageUrl, BannerImageSubFolder, DesktopImagePrefix)
+                : NormalizeStoredPath(dto.ImageUrl) ?? string.Empty;
+        }
 
-        banner.MobileImageUrl = !string.IsNullOrWhiteSpace(dto.MobileImageUrl)
-            ? await _imageHelper.SaveBase64Image(dto.MobileImageUrl, BannerImageSubFolder, MobileImagePrefix)
-            : null;
+        if (!string.IsNullOrWhiteSpace(dto.MobileImageUrl))
+        {
+            banner.MobileImageUrl = IsDataUrl(dto.MobileImageUrl)
+                ? await _imageHelper.SaveBase64Image(dto.MobileImageUrl, BannerImageSubFolder, MobileImagePrefix)
+                : NormalizeStoredPath(dto.MobileImageUrl);
+        }
+        else
+        {
+            banner.MobileImageUrl = null;
+        }
 
         foreach (var placement in placements)
         {
@@ -69,7 +81,7 @@ public class BannerService : IBannerService
         var banners = await _unitOfWork.Banners.GetAllWithPlacementsAsync();
         var result = _mapper.Map<List<BannerDto>>(banners);
 
-        await PopulateBannerImagesBase64Async(result);
+        NormalizeBannerImagePaths(result);
 
         return result;
     }
@@ -81,11 +93,7 @@ public class BannerService : IBannerService
             throw new KeyNotFoundException($"Banner with id {id} was not found.");
 
         var dto = _mapper.Map<BannerDto>(banner);
-        if (!string.IsNullOrWhiteSpace(dto.ImageUrl))
-            dto.ImageUrl = await _imageHelper.GetImageBase64(dto.ImageUrl);
-
-        if (!string.IsNullOrWhiteSpace(dto.MobileImageUrl))
-            dto.MobileImageUrl = await _imageHelper.GetImageBase64(dto.MobileImageUrl);
+        NormalizeBannerImagePath(dto);
 
         return dto;
     }
@@ -94,7 +102,7 @@ public class BannerService : IBannerService
     {
         var banners = await _unitOfWork.Banners.GetAllActiveAsync();
         var result = _mapper.Map<List<BannerDto>>(banners);
-        await PopulateBannerImagesBase64Async(result);
+        NormalizeBannerImagePaths(result);
         return result;
     }
 
@@ -103,7 +111,7 @@ public class BannerService : IBannerService
         var bannerQuery = await _unitOfWork.Banners
             .GetActiveBannersByPlacementAsync(placementKey);
         var banners = _mapper.Map<IEnumerable<BannerDto>>(bannerQuery).ToList();
-        await PopulateBannerImagesBase64Async(banners);
+        NormalizeBannerImagePaths(banners);
         return banners;
     }
 
@@ -119,7 +127,9 @@ public class BannerService : IBannerService
         await _unitOfWork.Banners.UpdateAsync(banner);
         await _unitOfWork.SaveChangesAsync();
 
-        return _mapper.Map<BannerDto>(banner);
+        var dto = _mapper.Map<BannerDto>(banner);
+        NormalizeBannerImagePath(dto);
+        return dto;
     }
 
     public async Task UpdateAsync(UpdateBannerDto dto)
@@ -171,29 +181,30 @@ public class BannerService : IBannerService
         banner.ModifiedTime = DateTime.UtcNow;
     }
 
-    private async Task PopulateBannerImagesBase64Async(IList<BannerDto> banners)
+    private void NormalizeBannerImagePaths(IEnumerable<BannerDto> banners)
     {
-        var imagePaths = banners
-            .SelectMany(banner => new[] { banner.ImageUrl, banner.MobileImageUrl })
-            .Where(path => !string.IsNullOrWhiteSpace(path))
-            .Select(path => path!)
-            .Distinct()
-            .ToList();
-
-        if (imagePaths.Count == 0)
-            return;
-
-        var imageMap = await _imageHelper.GetImagesBase64Async(imagePaths)
-            ?? new Dictionary<string, string>();
-
         foreach (var dto in banners)
         {
-            if (!string.IsNullOrWhiteSpace(dto.ImageUrl))
-                dto.ImageUrl = imageMap.TryGetValue(dto.ImageUrl, out var base64) ? base64 : null!;
-
-            if (!string.IsNullOrWhiteSpace(dto.MobileImageUrl))
-                dto.MobileImageUrl = imageMap.TryGetValue(dto.MobileImageUrl, out var mobileBase64) ? mobileBase64 : null;
+            NormalizeBannerImagePath(dto);
         }
+    }
+
+    private void NormalizeBannerImagePath(BannerDto dto)
+    {
+        dto.ImageUrl = NormalizeStoredPath(dto.ImageUrl) ?? string.Empty;
+        dto.MobileImageUrl = NormalizeStoredPath(dto.MobileImageUrl);
+    }
+
+    private string? NormalizeStoredPath(string? value)
+    {
+        if (string.IsNullOrWhiteSpace(value) || IsDataUrl(value))
+            return null;
+
+        var helperNormalized = _imageHelper.NormalizeMediaPath(value);
+        if (!string.IsNullOrWhiteSpace(helperNormalized))
+            return helperNormalized;
+
+        return value.Trim().Replace('\\', '/').TrimStart('/');
     }
 
     private static bool IsDataUrl(string? value)
@@ -204,16 +215,21 @@ public class BannerService : IBannerService
 
     private async Task<string> ResolveBannerImageUrlAsync(string? requestedImageUrl, string? oldImageUrl, string imagePrefix)
     {
+        if (string.IsNullOrWhiteSpace(requestedImageUrl))
+        {
+            return NormalizeStoredPath(oldImageUrl) ?? oldImageUrl ?? string.Empty;
+        }
+
         if (IsDataUrl(requestedImageUrl))
         {
             return await _imageHelper.SaveBase64ImageIfChanged(
-                requestedImageUrl!,
+                requestedImageUrl,
                 oldImageUrl,
                 BannerImageSubFolder,
                 imagePrefix);
         }
 
-        return oldImageUrl ?? string.Empty;
+        return NormalizeStoredPath(requestedImageUrl) ?? oldImageUrl ?? string.Empty;
     }
 
     private async Task<string?> ResolveOptionalBannerImageUrlAsync(string? requestedImageUrl, string? oldImageUrl, string imagePrefix)
@@ -230,7 +246,7 @@ public class BannerService : IBannerService
                 imagePrefix);
         }
 
-        return oldImageUrl;
+        return NormalizeStoredPath(requestedImageUrl);
     }
 
     private async Task DeleteReplacedBannerImagesAsync(

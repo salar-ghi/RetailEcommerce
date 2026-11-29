@@ -1,4 +1,4 @@
-﻿namespace Application.Services;
+namespace Application.Services;
 
 public class ProductService : IProductService
 {
@@ -19,7 +19,7 @@ public class ProductService : IProductService
             .OrderByDescending(product => product.Id)
             .ToListAsync();
 
-        return await ConvertProductsImagesToBase64Async(_mapper.Map<IEnumerable<ProductDto>>(products));
+        return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
     }
 
     public async Task<ProductDto> GetProductByIdAsync(int id)
@@ -31,7 +31,7 @@ public class ProductService : IProductService
             throw new KeyNotFoundException($"Product with ID {id} not found.");
 
         var productDto = _mapper.Map<ProductDto>(product);
-        await ConvertProductImagesToBase64Async(productDto, includeCoverImage: false);
+        NormalizeProductMediaPaths(productDto);
 
         return productDto;
     }
@@ -45,7 +45,7 @@ public class ProductService : IProductService
         var productDto = _mapper.Map<ProductDto>(product);
         productDto.Attributes = BuildDisplayAttributes(product.AttributeValues);
         productDto.AttributeValues = new List<ProductAttributeValueDto>();
-        await ConvertProductImagesToBase64Async(productDto, includeCoverImage: false);
+        NormalizeProductMediaPaths(productDto);
 
         return productDto;
     }
@@ -62,7 +62,7 @@ public class ProductService : IProductService
             .Take(10)
             .ToListAsync();
 
-        return await ConvertProductsImagesToBase64Async(_mapper.Map<List<ProductDto>>(products));
+        return NormalizeProductsMediaPaths(_mapper.Map<List<ProductDto>>(products));
     }
 
     public async Task<IEnumerable<ProductDto>> GetDiscountedProductsAsync(int take = 10)
@@ -75,7 +75,100 @@ public class ProductService : IProductService
             .Take(take)
             .ToListAsync();
 
-        return await ConvertProductsImagesToBase64Async(_mapper.Map<List<ProductDto>>(products));
+        return NormalizeProductsMediaPaths(_mapper.Map<List<ProductDto>>(products));
+    }
+
+    public async Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeCategoryProductsAsync(
+        string categoryName,
+        int take = 10,
+        bool orderByNewest = false)
+    {
+        var clampedTake = Math.Clamp(take, 1, 12);
+        var categoryIds = await GetCategoryAndChildIdsByNameAsync(categoryName);
+        if (categoryIds.Count == 0)
+            return Array.Empty<HomeProductSummaryDto>();
+
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .Where(product => categoryIds.Contains(product.CategoryId));
+
+        query = query.OrderByDescending(product => product.Id);
+
+        var rows = await query
+            .Take(clampedTake)
+            .Select(product => new
+            {
+                Id = (int)product.Id,
+                product.Name,
+                CategoryName = product.Category != null ? product.Category.Name : string.Empty,
+                PrimaryImageUrl = product.Images
+                    .OrderByDescending(image => image.IsPrimary)
+                    .Select(image => image.ImageUrl)
+                    .FirstOrDefault(),
+                product.PricingStrategy,
+                Prices = product.Batches
+                    .Select(batch => new HomeProductBatchPriceDto(
+                        batch.Id,
+                        batch.SellingPrice,
+                        batch.CostPrice,
+                        batch.EffectiveDate,
+                        batch.Quantity,
+                        batch.SoldQuantity))
+                    .ToList()
+            })
+            .ToListAsync();
+
+        return rows
+            .Select(row => new HomeProductSummaryDto(
+                Id: row.Id,
+                Name: row.Name,
+                CategoryName: row.CategoryName ?? string.Empty,
+                PrimaryImageUrl: NormalizeStoredPath(row.PrimaryImageUrl),
+                PricingStrategy: row.PricingStrategy,
+                Prices: row.Prices))
+            .ToList();
+    }
+
+    public async Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeDiscountedProductsAsync(int take = 10)
+    {
+        var clampedTake = Math.Clamp(take, 1, 12);
+
+        var rows = await _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .Where(product => product.Batches.Any(batch => batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0))
+            .OrderByDescending(product => product.Batches
+                .Where(batch => batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
+                .Max(batch => (batch.CostPrice - batch.SellingPrice) / batch.CostPrice))
+            .Take(clampedTake)
+            .Select(product => new
+            {
+                Id = (int)product.Id,
+                product.Name,
+                CategoryName = product.Category != null ? product.Category.Name : string.Empty,
+                PrimaryImageUrl = product.Images
+                    .OrderByDescending(image => image.IsPrimary)
+                    .Select(image => image.ImageUrl)
+                    .FirstOrDefault(),
+                product.PricingStrategy,
+                Prices = product.Batches
+                    .Select(batch => new HomeProductBatchPriceDto(
+                        batch.Id,
+                        batch.SellingPrice,
+                        batch.CostPrice,
+                        batch.EffectiveDate,
+                        batch.Quantity,
+                        batch.SoldQuantity))
+                    .ToList()
+            })
+            .ToListAsync();
+
+        return rows
+            .Select(row => new HomeProductSummaryDto(
+                Id: row.Id,
+                Name: row.Name,
+                CategoryName: row.CategoryName ?? string.Empty,
+                PrimaryImageUrl: NormalizeStoredPath(row.PrimaryImageUrl),
+                PricingStrategy: row.PricingStrategy,
+                Prices: row.Prices))
+            .ToList();
     }
 
     public async Task<ProductDto> AddProductAsync(CreateProductRequest dto)
@@ -102,7 +195,7 @@ public class ProductService : IProductService
         await _unitOfWork.SaveChangesAsync();
 
         var productDto = _mapper.Map<ProductDto>(product);
-        await ConvertProductImagesToBase64Async(productDto);
+        NormalizeProductMediaPaths(productDto);
         return productDto;
     }
 
@@ -146,7 +239,7 @@ public class ProductService : IProductService
         await _unitOfWork.SaveChangesAsync();
 
         var productDto = _mapper.Map<ProductDto>(product);
-        await ConvertProductImagesToBase64Async(productDto);
+        NormalizeProductMediaPaths(productDto);
         return productDto;
     }
 
@@ -163,25 +256,25 @@ public class ProductService : IProductService
     public async Task<IEnumerable<ProductDto>> SearchProductsAsync(string searchTerm)
     {
         var products = await _unitOfWork.Products.SearchProductsAsync(searchTerm);
-        return await ConvertProductsImagesToBase64Async(_mapper.Map<IEnumerable<ProductDto>>(products));
+        return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
     }
 
     public async Task<IEnumerable<ProductDto>> SearchProductsByNameAsync(string name, int page = 1, int pageSize = 10)
     {
         var products = await _unitOfWork.Products.SearchByNameAsync(name);
-        return await ConvertProductsImagesToBase64Async(_mapper.Map<IEnumerable<ProductDto>>(products.Skip((page - 1) * pageSize).Take(pageSize)));
+        return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products.Skip((page - 1) * pageSize).Take(pageSize)));
     }
 
     public async Task<IEnumerable<ProductDto>> SearchProductsByPriceRangeAsync(decimal minPrice, decimal maxPrice)
     {
         var products = await _unitOfWork.Products.GetProductsByPriceRangeAsync(minPrice, maxPrice);
-        return await ConvertProductsImagesToBase64Async(_mapper.Map<IEnumerable<ProductDto>>(products));
+        return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
     }
 
     public async Task<IEnumerable<ProductDto>> SearchProductsByCategoryAsync(int categoryId)
     {
         var products = await _unitOfWork.Products.GetProductsByCategoryAsync(categoryId);
-        return await ConvertProductsImagesToBase64Async(_mapper.Map<IEnumerable<ProductDto>>(products));
+        return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
     }
 
     public async Task<IEnumerable<ProductAttributeValueDto>> GetProductAttributeValuesAsync(long productId)
@@ -318,124 +411,61 @@ public class ProductService : IProductService
         }
     }
 
-    private async Task ConvertProductImagesToBase64Async(ProductDto product, bool includeCoverImage = true)
-    {
-        var imagesTask = ConvertStoredImagesToBase64Async(product.Images);
-        var contentBlocksTask = ConvertContentBlockImagesToBase64Async(product.ContentBlocks);
-        var coverImageTask = includeCoverImage
-            ? ConvertStoredImageToBase64Async(product.CoverImage)
-            : Task.FromResult(string.Empty);
-
-        await Task.WhenAll(imagesTask, contentBlocksTask, coverImageTask);
-
-        product.Images = await imagesTask;
-        product.CoverImage = await coverImageTask;
-    }
-
-    private async Task<IEnumerable<ProductDto>> ConvertProductsImagesToBase64Async(IEnumerable<ProductDto> products)
+    private List<ProductDto> NormalizeProductsMediaPaths(IEnumerable<ProductDto> products)
     {
         var productList = products.ToList();
-        if (productList.Count == 0)
-            return productList;
-
-        var allUrls = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
         foreach (var product in productList)
         {
-            if (!string.IsNullOrWhiteSpace(product.CoverImage))
-                allUrls.Add(product.CoverImage);
-
-            if (product.Images != null)
-            {
-                foreach (var img in product.Images)
-                {
-                    if (!string.IsNullOrWhiteSpace(img))
-                        allUrls.Add(img);
-                }
-            }
-
-            if (product.ContentBlocks != null)
-            {
-                foreach (var block in product.ContentBlocks)
-                {
-                    if (!string.IsNullOrWhiteSpace(block.Image))
-                        allUrls.Add(block.Image);
-                }
-            }
-        }
-
-        IReadOnlyDictionary<string, string>? imageMap = null;
-        try
-        {
-            imageMap = await _imageHelper.GetImagesBase64Async(allUrls);
-        }
-        catch
-        {
-            // If batch image helper fails, fall back to individual conversion
-        }
-
-        if (imageMap != null)
-        {
-            foreach (var product in productList)
-            {
-                if (!string.IsNullOrWhiteSpace(product.CoverImage))
-                {
-                    product.CoverImage = imageMap.TryGetValue(product.CoverImage, out var base64) ? base64 : string.Empty;
-                }
-
-                if (product.Images != null)
-                {
-                    product.Images = product.Images
-                        .Select(img => !string.IsNullOrWhiteSpace(img) && imageMap.TryGetValue(img, out var b64) ? b64 : string.Empty)
-                        .Where(img => !string.IsNullOrWhiteSpace(img))
-                        .ToList();
-                }
-
-                if (product.ContentBlocks != null)
-                {
-                    foreach (var block in product.ContentBlocks)
-                    {
-                        if (!string.IsNullOrWhiteSpace(block.Image))
-                        {
-                            block.Image = imageMap.TryGetValue(block.Image, out var b64) ? b64 : string.Empty;
-                        }
-                    }
-                }
-            }
-        }
-        else
-        {
-            await Task.WhenAll(productList.Select(product => ConvertProductImagesToBase64Async(product)));
+            NormalizeProductMediaPaths(product);
         }
 
         return productList;
     }
 
-    private async Task<string> ConvertStoredImageToBase64Async(string? image)
+    private void NormalizeProductMediaPaths(ProductDto product)
     {
-        if (string.IsNullOrWhiteSpace(image))
-            return string.Empty;
+        if (product.Images != null)
+        {
+            product.Images = product.Images
+                .Select(NormalizeStoredPath)
+                .Where(path => !string.IsNullOrWhiteSpace(path))
+                .Select(path => path!)
+                .ToList();
+        }
 
-        return await _imageHelper.GetImageBase64(image) ?? string.Empty;
+        var normalizedCover = NormalizeStoredPath(product.CoverImage)
+            ?? product.Images?.FirstOrDefault()
+            ?? string.Empty;
+        product.CoverImage = normalizedCover;
+        product.ThumbnailUrl = string.IsNullOrWhiteSpace(normalizedCover)
+            ? null
+            : _imageHelper.GetThumbnailUrl(normalizedCover) ?? normalizedCover;
+
+        if (product.ContentBlocks != null)
+        {
+            foreach (var block in product.ContentBlocks)
+            {
+                if (!string.IsNullOrWhiteSpace(block.Image))
+                {
+                    block.Image = NormalizeStoredPath(block.Image) ?? string.Empty;
+                }
+            }
+        }
     }
 
-    private async Task<List<string>> ConvertStoredImagesToBase64Async(List<string>? images)
+    private string? NormalizeStoredPath(string? value)
     {
-        var conversionTasks = (images ?? new List<string>())
-            .Where(image => !string.IsNullOrWhiteSpace(image))
-            .Select(image => _imageHelper.GetImageBase64(image))
-            .ToArray();
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
 
-        var converted = await Task.WhenAll(conversionTasks);
-        return converted.Where(image => !string.IsNullOrWhiteSpace(image)).ToList();
-    }
+        if (value.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            return null;
 
-    private async Task ConvertContentBlockImagesToBase64Async(IEnumerable<ProductContentBlockDto> blocks)
-    {
-        var conversionTasks = blocks
-            .Where(block => !string.IsNullOrWhiteSpace(block.Image))
-            .Select(async block => block.Image = await ConvertStoredImageToBase64Async(block.Image));
+        var helperNormalized = _imageHelper.NormalizeMediaPath(value);
+        if (!string.IsNullOrWhiteSpace(helperNormalized))
+            return helperNormalized;
 
-        await Task.WhenAll(conversionTasks);
+        return value.Trim().Replace('\\', '/').TrimStart('/');
     }
 
     private static void ApplyProductScalars(Product product, CreateProductRequest dto, (int? SpaceId, int? ZoneId, int? ShelfId, Shelf? Shelf) resolvedLocation)
@@ -497,17 +527,21 @@ public class ProductService : IProductService
         if (validImages.Count == 0)
             return;
 
+        var normalizedCover = NormalizeStoredPath(coverImage);
+
         var tasks = validImages.Select(async image =>
         {
-            var imageUrl = image.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+            var imageUrl = image.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)
                 ? await _imageHelper.SaveBase64Image(image, "images/products", "product")
-                : image;
+                : NormalizeStoredPath(image) ?? image.Trim().Replace('\\', '/').TrimStart('/');
 
             return new ProductImage
             {
                 ImageUrl = imageUrl,
                 IsPrimary = string.Equals(image, coverImage, StringComparison.OrdinalIgnoreCase) ||
-                            string.Equals(imageUrl, coverImage, StringComparison.OrdinalIgnoreCase)
+                            string.Equals(imageUrl, coverImage, StringComparison.OrdinalIgnoreCase) ||
+                            (!string.IsNullOrWhiteSpace(normalizedCover) &&
+                             string.Equals(imageUrl, normalizedCover, StringComparison.OrdinalIgnoreCase))
             };
         });
 
@@ -537,9 +571,9 @@ public class ProductService : IProductService
 
             var imageUrl = string.IsNullOrWhiteSpace(block.Image)
                 ? null
-                : block.Image.StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                : block.Image.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)
                     ? await _imageHelper.SaveBase64Image(block.Image, "images/products/introduction", "product-introduction")
-                    : block.Image;
+                    : NormalizeStoredPath(block.Image) ?? block.Image.Trim().Replace('\\', '/').TrimStart('/');
 
             return new ProductContentBlock
             {

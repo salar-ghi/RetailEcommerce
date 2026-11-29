@@ -1,4 +1,4 @@
-﻿using Domain;
+using Domain;
 using Domain.Models;
 using System.Text.Json.Serialization;
 
@@ -24,6 +24,7 @@ public class ProductDto
     public string SupplierName { get; set; }
     public List<string> Images { get; set; }
     public string CoverImage { get; set; }
+    public string? ThumbnailUrl { get; set; }
     public DimensionDto Dimensions { get; set; }
     public StockDto Stock { get; set; }
     public List<BatchDto> Prices { get; set; }
@@ -164,3 +165,19 @@ public class SalesUnitConfigDto
     public decimal? PackWeight { get; set; }
     public string? PackLabel { get; set; }
 }
+
+public sealed record HomeProductBatchPriceDto(
+    long Id,
+    decimal Amount,
+    decimal CostPrice,
+    DateTime EffectiveDate,
+    int Quantity,
+    int SoldQuantity);
+
+public sealed record HomeProductSummaryDto(
+    int Id,
+    string Name,
+    string CategoryName,
+    string? PrimaryImageUrl,
+    string? PricingStrategy,
+    IReadOnlyList<HomeProductBatchPriceDto> Prices);

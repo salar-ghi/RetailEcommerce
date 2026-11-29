@@ -31,7 +31,9 @@ public static class DependencyInjection
         });
 
 
+        services.AddMemoryCache();
         services.AddSingleton<IRedisCacheService, RedisCacheService>();
+        services.AddSingleton<IHomeCacheService, HomeCacheService>();
 
         var typeAdapterConfig = TypeAdapterConfig.GlobalSettings;
         typeAdapterConfig.Scan(typeof(BrandMappingProfile).Assembly);
@@ -129,6 +131,7 @@ public static class DependencyInjection
         services.AddScoped<IJwtTokenGenerator, JwtTokenGenerator>();
 
         services.AddScoped<DatabaseSeeder>();
+        services.AddScoped<MediaStorageMigrationService>();
 
         services.AddScoped<RedisCacheService>();
 

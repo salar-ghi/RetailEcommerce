@@ -25,26 +25,32 @@ public class BasketController : ControllerBase
     public async Task<ActionResult<BasketDto>> GetBasket(string userId)
     {
         var basket = await _basketService.GetBasketAsync(ResolveBasketOwner(userId));
-        await ConvertBasketImagesToBase64Async(basket);
+        NormalizeBasketImages(basket);
         return Ok(basket);
     }
 
     [HttpPost("{userId}/items")]
     public async Task<ActionResult<BasketDto>> AddItem(string userId, [FromBody] AddItemRequest request)
     {
-        return Ok(await _basketService.AddItemToBasketAsync(ResolveBasketOwner(userId), request.ProductId, request.Quantity));
+        var basket = await _basketService.AddItemToBasketAsync(ResolveBasketOwner(userId), request.ProductId, request.Quantity);
+        NormalizeBasketImages(basket);
+        return Ok(basket);
     }
 
     [HttpPut("{userId}/items")]
     public async Task<ActionResult<BasketDto>> UpdateItemQuantity(string userId, [FromBody] UpdateQuantityRequest request)
     {
-        return Ok(await _basketService.UpdateItemQuantityAsync(ResolveBasketOwner(userId), request.ProductId, request.Quantity));
+        var basket = await _basketService.UpdateItemQuantityAsync(ResolveBasketOwner(userId), request.ProductId, request.Quantity);
+        NormalizeBasketImages(basket);
+        return Ok(basket);
     }
 
     [HttpDelete("{userId}/items/{productId:long}")]
     public async Task<ActionResult<BasketDto>> RemoveItem(string userId, long productId)
     {
-        return Ok(await _basketService.RemoveItemFromBasketAsync(ResolveBasketOwner(userId), productId));
+        var basket = await _basketService.RemoveItemFromBasketAsync(ResolveBasketOwner(userId), productId);
+        NormalizeBasketImages(basket);
+        return Ok(basket);
     }
 
     [HttpDelete("{userId}")]
@@ -55,28 +61,33 @@ public class BasketController : ControllerBase
     }
 
     // Logged-in clients must always use the identity in their validated token,
-    // rather than a stale guest id supplied in the URL.  Guests continue to use
+    // rather than a stale guest id supplied in the URL. Guests continue to use
     // the route value as their anonymous basket key.
     private string ResolveBasketOwner(string routeUserId) =>
         string.IsNullOrWhiteSpace(_currentUserService.UserId) ? routeUserId : _currentUserService.UserId;
 
-    // Basket state stores image paths in Redis. Convert only the response values so
-    // the cache remains compact while storefront clients receive usable data URLs.
-    private async Task ConvertBasketImagesToBase64Async(BasketDto basket)
+    // Never return Base64 blobs in basket JSON; expose clean relative media/thumbnail paths.
+    private void NormalizeBasketImages(BasketDto basket)
     {
         foreach (var item in basket.Items)
         {
-            item.CoverImage = await ConvertImageToBase64Async(item.CoverImage);
-            item.imageUrl = await ConvertImageToBase64Async(item.imageUrl);
+            item.CoverImage = NormalizeImagePath(item.CoverImage);
+            item.imageUrl = NormalizeImagePath(item.imageUrl) ?? item.CoverImage;
         }
     }
 
-    private async Task<string?> ConvertImageToBase64Async(string? image)
+    private string? NormalizeImagePath(string? image)
     {
-        if (string.IsNullOrWhiteSpace(image) || image.StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-            return image;
+        if (string.IsNullOrWhiteSpace(image))
+            return null;
 
-        return await _imageHelper.GetImageBase64(image);
+        if (image.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            return null;
+
+        var normalized = _imageHelper.NormalizeMediaPath(image)
+            ?? image.Trim().Replace('\\', '/').TrimStart('/');
+
+        return _imageHelper.GetThumbnailUrl(normalized) ?? normalized;
     }
 }
 
