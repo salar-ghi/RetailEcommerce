@@ -1,4 +1,4 @@
-﻿namespace Domain.IRepositories;
+namespace Domain.IRepositories;
 
 public interface IProductRepository : IRepository<Product, long>
 {
@@ -10,6 +10,7 @@ public interface IProductRepository : IRepository<Product, long>
     Task<IEnumerable<Product>> GetProductsByTagAsync(int tagId);
     Task<IEnumerable<Product>> GetProductsByPriceRangeAsync(decimal minPrice, decimal maxPrice);
     Task<IEnumerable<ProductAttributeValue>> GetAttributeValuesByProductIdAsync(long productId);
+    Task<IReadOnlyList<ProductAttributeValue>> GetFilterableAttributeValuesForProductsAsync(IReadOnlyCollection<long> productIds);
     Task<Product?> GetProductWithAttributeValuesAsync(long productId);
     Task<Product?> GetProductDetailsByIdAsync(long productId);
     Task<Dictionary<int, int>> GetProductCountsGroupedByCategoryAsync();

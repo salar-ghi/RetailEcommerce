@@ -24,6 +24,8 @@ public class BannerConfiguration : IEntityTypeConfiguration<Banner>
             .HasMaxLength(30)
             .IsRequired();
 
+        builder.HasIndex(x => new { x.IsActive, x.Priority });
+
         // Many-to-many
         //builder.HasMany(x => x.Placements)
         //    .WithMany(x => x.Banners)

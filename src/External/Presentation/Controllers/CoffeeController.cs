@@ -12,9 +12,13 @@ public class CoffeeController : ControllerBase
     }
 
     [HttpGet("Index")]
-    public async Task<ActionResult<CategoryPageDataDto>> Index()
+    public async Task<ActionResult<CategoryPageDataDto>> Index(
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 24,
+        [FromQuery] string? search = null,
+        [FromQuery] string? sort = null)
     {
-        var result = await _categoryService.GetCategoryPageDataAsync("coffee");
+        var result = await _categoryService.GetCategoryPageDataAsync("coffee", page, pageSize, search, sort);
         return Ok(result);
     }
 }

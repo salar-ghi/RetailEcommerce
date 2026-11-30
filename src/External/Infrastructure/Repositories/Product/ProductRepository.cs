@@ -1,4 +1,4 @@
-﻿namespace Infrastructure.Repositories;
+namespace Infrastructure.Repositories;
 
 
 public class ProductRepository : Repository<Product, long>, IProductRepository
@@ -20,7 +20,8 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
     public async Task<Dictionary<int, int>> GetProductCountsGroupedByCategoryAsync()
     {
         return await _context.Products
-            .Where(p => p.IsActive)
+            .AsNoTracking()
+            .Where(p => p.IsActive && !p.IsDeleted)
             .GroupBy(p => p.CategoryId)
             .Select(g => new { CategoryId = g.Key, Count = g.Count() })
             .ToDictionaryAsync(x => x.CategoryId, x => x.Count);
@@ -101,7 +102,31 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
             .Include(value => value.AttributeDefinition).ThenInclude(definition => definition.Options)
             .Include(value => value.AttributeOption)
             .OrderBy(value => value.AttributeDefinition.SortOrder)
+            .AsSplitQuery()
             .AsNoTracking()
+            .ToListAsync();
+    }
+
+    public async Task<IReadOnlyList<ProductAttributeValue>> GetFilterableAttributeValuesForProductsAsync(IReadOnlyCollection<long> productIds)
+    {
+        if (productIds.Count == 0)
+        {
+            return Array.Empty<ProductAttributeValue>();
+        }
+
+        return await _context.ProductAttributeValues
+            .AsNoTracking()
+            .Where(value =>
+                productIds.Contains(value.ProductId) &&
+                !value.IsDeleted &&
+                value.AttributeDefinition != null &&
+                !value.AttributeDefinition.IsDeleted &&
+                value.AttributeDefinition.IsFilterable)
+            .Include(value => value.AttributeDefinition)
+                .ThenInclude(definition => definition.Options.Where(option => !option.IsDeleted))
+            .Include(value => value.AttributeOption)
+            .OrderBy(value => value.AttributeDefinition.SortOrder)
+            .AsSplitQuery()
             .ToListAsync();
     }
 

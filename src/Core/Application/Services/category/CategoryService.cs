@@ -23,104 +23,70 @@ public class CategoryService
         _categoryAttributeService = categoryAttributeService;
     }
 
-    public async Task<CategoryPageDataDto> GetCategoryPageDataAsync(string categorySearch)
+    public async Task<CategoryPageDataDto> GetCategoryPageDataAsync(
+        string categorySearch,
+        int page = ProductCardQueryHelper.DefaultPage,
+        int pageSize = ProductCardQueryHelper.DefaultPageSize,
+        string? search = null,
+        string? sort = null)
     {
-        var result = new CategoryPageDataDto();
+        var (normalizedPage, normalizedPageSize) = ProductCardQueryHelper.NormalizePagination(page, pageSize);
+        var result = new CategoryPageDataDto
+        {
+            Page = normalizedPage,
+            PageSize = normalizedPageSize
+        };
+
         if (string.IsNullOrWhiteSpace(categorySearch))
         {
             return result;
         }
 
-        var searchTrimmed = categorySearch.Trim();
-
         var allCategories = await _unitOfWork.Categories.GetAll(c => !c.IsDeleted)
             .AsNoTracking()
+            .Select(c => new CategoryLookupItem(
+                c.Id,
+                c.Name,
+                c.Description,
+                c.ParentId,
+                c.ImageUrl,
+                c.CreatedTime))
             .ToListAsync();
 
-        var matchedCategory = allCategories.FirstOrDefault(c =>
-            string.Equals(c.Name?.Trim(), searchTrimmed, StringComparison.OrdinalIgnoreCase))
-            ?? allCategories.FirstOrDefault(c =>
-                c.Name != null && (
-                    c.Name.Contains(searchTrimmed, StringComparison.OrdinalIgnoreCase) ||
-                    (searchTrimmed.Equals("coffee", StringComparison.OrdinalIgnoreCase) &&
-                     (c.Name.Contains("قهوه", StringComparison.OrdinalIgnoreCase) || c.Name.Contains("Coffee", StringComparison.OrdinalIgnoreCase))) ||
-                    (searchTrimmed.Contains("قهوه", StringComparison.OrdinalIgnoreCase) &&
-                     c.Name.Contains("coffee", StringComparison.OrdinalIgnoreCase))
-                ));
+        var (matchedCategory, categoryIds) = CategorySlugResolver.Resolve(allCategories, categorySearch);
 
-        var categoryIds = new HashSet<int>();
         if (matchedCategory != null)
         {
-            result.Category = _mapper.Map<CategoryDto>(matchedCategory);
-
-            categoryIds.Add(matchedCategory.Id);
-            var queue = new Queue<int>();
-            queue.Enqueue(matchedCategory.Id);
-
-            while (queue.Count > 0)
+            result.Category = new CategoryDto
             {
-                var parentId = queue.Dequeue();
-                foreach (var child in allCategories.Where(c => c.ParentId == parentId))
-                {
-                    if (categoryIds.Add(child.Id))
-                    {
-                        queue.Enqueue(child.Id);
-                    }
-                }
-            }
-        }
-        else if (searchTrimmed.Equals("coffee", StringComparison.OrdinalIgnoreCase) || searchTrimmed.Contains("قهوه"))
-        {
-            var coffeeCategories = allCategories.Where(c =>
-                c.Name != null && (c.Name.Contains("قهوه", StringComparison.OrdinalIgnoreCase) || c.Name.Contains("coffee", StringComparison.OrdinalIgnoreCase)))
-                .ToList();
-
-            foreach (var cat in coffeeCategories)
-            {
-                if (categoryIds.Add(cat.Id))
-                {
-                    var queue = new Queue<int>();
-                    queue.Enqueue(cat.Id);
-                    while (queue.Count > 0)
-                    {
-                        var parentId = queue.Dequeue();
-                        foreach (var child in allCategories.Where(c => c.ParentId == parentId))
-                        {
-                            if (categoryIds.Add(child.Id))
-                            {
-                                queue.Enqueue(child.Id);
-                            }
-                        }
-                    }
-                }
-            }
+                Id = matchedCategory.Id,
+                Name = matchedCategory.Name,
+                Description = matchedCategory.Description ?? string.Empty,
+                ParentId = matchedCategory.ParentId,
+                Image = NormalizeStoredPath(matchedCategory.ImageUrl) ?? string.Empty,
+                CreatedAt = matchedCategory.CreatedTime
+            };
         }
 
-        if (!categoryIds.Any())
+        if (categoryIds.Count == 0)
         {
             return result;
         }
 
         var productsQuery = _unitOfWork.Products.GetAll(p => !p.IsDeleted && p.IsActive)
-            .Where(p => categoryIds.Contains(p.CategoryId))
-            .Include(p => p.Category)
-            .Include(p => p.Brand)
-            .Include(p => p.Batches)
-            .Include(p => p.Stocks)
-            .Include(p => p.Images)
-            .Include(p => p.ContentBlocks)
-            .OrderByDescending(p => p.Id)
-            .AsNoTracking();
+            .AsNoTracking()
+            .Where(p => categoryIds.Contains(p.CategoryId));
 
-        var productsList = await productsQuery.ToListAsync();
-        var productDtos = _mapper.Map<List<ProductDto>>(productsList);
+        productsQuery = ProductCardQueryHelper.ApplySearchFilter(productsQuery, search);
+        result.TotalCount = await productsQuery.CountAsync();
 
-        NormalizeProductsMediaPaths(productDtos);
-        if (result.Category != null)
-        {
-            result.Category.Image = NormalizeStoredPath(result.Category.Image) ?? string.Empty;
-        }
-        result.Products = productDtos;
+        var pagedQuery = ProductCardQueryHelper.ApplySort(productsQuery, sort)
+            .Skip((normalizedPage - 1) * normalizedPageSize)
+            .Take(normalizedPageSize);
+
+        var productCards = await ProductCardQueryHelper.ProjectToProductCardsAsync(pagedQuery, _imageHelper);
+        await ProductCardQueryHelper.AttachFilterableSpecsAsync(productCards, _unitOfWork.Products);
+        result.Products = productCards;
 
         var categoryAttributeService = _categoryAttributeService ?? new CategoryAttributeService(_unitOfWork, _mapper);
         var defs = await categoryAttributeService.GetCategoryAttributeDefinitionsAsync(categoryIds);
@@ -142,39 +108,9 @@ public class CategoryService
         return result;
     }
 
-    private void NormalizeProductsMediaPaths(IEnumerable<ProductDto> products)
-    {
-        foreach (var product in products)
-        {
-            if (product.Images != null)
-            {
-                product.Images = product.Images
-                    .Select(NormalizeStoredPath)
-                    .Where(path => !string.IsNullOrWhiteSpace(path))
-                    .Select(path => path!)
-                    .ToList();
-            }
-
-            var cover = NormalizeStoredPath(product.CoverImage)
-                ?? product.Images?.FirstOrDefault()
-                ?? string.Empty;
-            product.CoverImage = cover;
-            product.ThumbnailUrl = string.IsNullOrWhiteSpace(cover)
-                ? null
-                : _imageHelper.GetThumbnailUrl(cover) ?? cover;
-        }
-    }
-
     private string? NormalizeStoredPath(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value) || value.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        var helperNormalized = _imageHelper.NormalizeMediaPath(value);
-        if (!string.IsNullOrWhiteSpace(helperNormalized))
-            return helperNormalized;
-
-        return value.Trim().Replace('\\', '/').TrimStart('/');
+        return ProductCardQueryHelper.NormalizeStoredPath(value, _imageHelper);
     }
 
     public async Task<IEnumerable<CategoryDto>> GetAllCategoriesAsync()
@@ -190,7 +126,7 @@ public class CategoryService
 
     public async Task<List<CategoryDetailsDto>> GetAllCategoriesWithDetailsAsync()
     {
-        var data = _unitOfWork.Categories.GetAll(z => z.IsDeleted == false);
+        var data = _unitOfWork.Categories.GetAll(z => z.IsDeleted == false).AsNoTracking();
         var categories = await data
             .ProjectToType<CategoryDetailsDto>(_mapper.Config)
             .OrderBy(z => z.Name)

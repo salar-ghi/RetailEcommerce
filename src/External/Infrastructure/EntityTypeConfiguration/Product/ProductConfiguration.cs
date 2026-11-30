@@ -62,6 +62,11 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
                .WithOne(v => v.Product)
                .HasForeignKey(v => v.ProductId)
                .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(p => p.BrandId);
+        builder.HasIndex(p => p.CategoryId);
+        builder.HasIndex(p => new { p.CategoryId, p.Status, p.CreatedTime })
+               .IsDescending(false, false, true);
     }
 }
 
@@ -149,6 +154,7 @@ public class ProductAttributeConfiguration : IEntityTypeConfiguration<ProductAtt
         builder.Property(pa => pa.Id).ValueGeneratedOnAdd();
         builder.Property(pa => pa.Key).IsRequired().HasMaxLength(50);
         builder.Property(pa => pa.Value).IsRequired().HasMaxLength(200);
+        builder.HasIndex(pa => pa.ProductId);
     }
 }
 
@@ -179,6 +185,8 @@ public class ProductImageConfiguration : IEntityTypeConfiguration<ProductImage>
         builder.Property(pi => pi.Id).ValueGeneratedOnAdd();
         builder.Property(pi => pi.ImageUrl).IsRequired().HasMaxLength(500);
         builder.Property(pi => pi.Description).IsRequired(false).HasMaxLength(5000);
+        builder.HasIndex(pi => pi.ProductId);
+        builder.HasIndex(pi => new { pi.ProductId, pi.IsPrimary });
     }
 }
 
@@ -190,6 +198,7 @@ public class ProductReviewConfiguration : IEntityTypeConfiguration<ProductReview
         builder.Property(pr => pr.Id).ValueGeneratedOnAdd();
         builder.Property(pr => pr.Comment).HasMaxLength(1000);
         builder.Property(pr => pr.Rating).IsRequired();
+        builder.HasIndex(pr => pr.ProductId);
     }
 }
 

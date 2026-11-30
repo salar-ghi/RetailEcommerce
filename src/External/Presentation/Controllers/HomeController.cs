@@ -41,10 +41,10 @@ public class HomeController : ControllerBase
         // if a second query starts before the previous query has completed.
         var topBanners = await _bannerService.GetByPlacementAsync(BannerPageCode.HOME_TOP);
         var bottomBanners = await _bannerService.GetByPlacementAsync(BannerPageCode.HOME_BOTTOM);
-        var digitalProducts = await _productService.GetHomeCategoryProductsAsync(DigitalCategoryName, SectionProductCount);
-        var mobileProducts = await _productService.GetHomeCategoryProductsAsync(MobileCategoryName, SectionProductCount, orderByNewest: true);
-        var discountedProducts = await _productService.GetHomeDiscountedProductsAsync(SectionProductCount);
-        var perfumeProducts = await _productService.GetHomeCategoryProductsAsync(PerfumeCategoryName, SectionProductCount);
+        var digitalProducts = await _productService.GetHomeCategoryProductCardsAsync(DigitalCategoryName, SectionProductCount);
+        var mobileProducts = await _productService.GetHomeCategoryProductCardsAsync(MobileCategoryName, SectionProductCount, orderByNewest: true);
+        var discountedProducts = await _productService.GetHomeDiscountedProductCardsAsync(SectionProductCount);
+        var perfumeProducts = await _productService.GetHomeCategoryProductCardsAsync(PerfumeCategoryName, SectionProductCount);
 
         var model = new HomeIndexDto(
             HeroBanners: SelectBannersForDevice(topBanners, normalizedDevice),
@@ -56,55 +56,30 @@ public class HomeController : ControllerBase
                     Title: "کالای دیجیتال",
                     ViewAllLink: CategoryLink(DigitalCategoryName),
                     Variant: "default",
-                    Products: digitalProducts
-                        .Take(SectionProductCount)
-                        .Select(product => ToHomeProduct(product))
-                        .ToList()),
+                    Products: digitalProducts),
                 new(
                     Id: 2,
                     Title: "موبایل",
                     ViewAllLink: CategoryLink(MobileCategoryName),
                     Variant: "default",
-                    Products: mobileProducts
-                        .OrderByDescending(product => product.Id)
-                        .Take(SectionProductCount)
-                        .Select(product => ToHomeProduct(product, isNew: true))
-                        .ToList()),
+                    Products: mobileProducts),
                 new(
                     Id: 3,
                     Title: "محصولات تخفیف‌دار",
                     ViewAllLink: "/offers",
                     Variant: "special",
-                    Products: discountedProducts
-                        .Select(product => new { Product = product, Discount = GetBestDiscount(product) })
-                        .Where(item => item.Discount is not null)
-                        .OrderByDescending(item => item.Discount!.Percentage)
-                        .Take(SectionProductCount)
-                        .Select(item => ToHomeProduct(item.Product, item.Discount))
-                        .ToList()),
-                CategoryCarousel(4, "عطر و ادکلن", PerfumeCategoryName, perfumeProducts),
+                    Products: discountedProducts),
+                new(
+                    Id: 4,
+                    Title: "عطر و ادکلن",
+                    ViewAllLink: CategoryLink(PerfumeCategoryName),
+                    Variant: "default",
+                    Products: perfumeProducts),
             });
 
         _homeCacheService.Set(normalizedDevice, model);
 
         return Ok(model);
-    }
-
-    private HomeProductCarouselDto CategoryCarousel(
-        int id,
-        string title,
-        string categoryName,
-        IEnumerable<HomeProductSummaryDto> allProducts)
-    {
-        return new HomeProductCarouselDto(
-            Id: id,
-            Title: title,
-            ViewAllLink: CategoryLink(categoryName),
-            Variant: "default",
-            Products: allProducts
-                .Take(SectionProductCount)
-                .Select(product => ToHomeProduct(product))
-                .ToList());
     }
 
     private IReadOnlyList<HomeBannerDto> SelectBannersForDevice(
@@ -142,44 +117,9 @@ public class HomeController : ControllerBase
         return result;
     }
 
-    private HomeProductDto ToHomeProduct(
-        HomeProductSummaryDto product,
-        ProductDiscountDto? discount = null,
-        bool isNew = false)
-    {
-        discount ??= GetBestDiscount(product);
-        var normalizedPrimary = SanitizeMediaPath(product.PrimaryImageUrl);
-        var imageUrl = string.IsNullOrWhiteSpace(normalizedPrimary)
-            ? null
-            : _imageHelper.GetThumbnailUrl(normalizedPrimary) ?? normalizedPrimary;
-
-        return new HomeProductDto(
-            Id: product.Id,
-            Name: product.Name,
-            Price: discount?.OriginalPrice ?? ResolveDisplayPrice(product),
-            DiscountPrice: discount?.DiscountPrice,
-            DiscountPercentage: discount?.Percentage,
-            ImageBase64: null,
-            ImageUrl: imageUrl,
-            MimeType: ResolveMimeType(imageUrl),
-            Rating: 0,
-            Category: product.CategoryName,
-            IsFavorite: false,
-            IsNew: isNew);
-    }
-
     private string? SanitizeMediaPath(string? value)
     {
-        if (string.IsNullOrWhiteSpace(value))
-            return null;
-
-        if (value.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
-            return null;
-
-        var normalized = _imageHelper.NormalizeMediaPath(value);
-        return !string.IsNullOrWhiteSpace(normalized)
-            ? normalized
-            : value.Trim().Replace('\\', '/').TrimStart('/');
+        return ProductCardQueryHelper.NormalizeStoredPath(value, _imageHelper);
     }
 
     private static string ResolveMimeType(string? path)
@@ -197,64 +137,6 @@ public class HomeController : ControllerBase
             ".gif" => "image/gif",
             _ => "image/webp"
         };
-    }
-
-    private static decimal ResolveDisplayPrice(HomeProductSummaryDto product)
-    {
-        if (product.Prices == null || product.Prices.Count == 0)
-            return 0;
-
-        var availableBatches = product.Prices
-            .Where(batch => batch.Quantity - batch.SoldQuantity > 0)
-            .ToList();
-        var batches = availableBatches.Count > 0 ? availableBatches : product.Prices.ToList();
-
-        return product.PricingStrategy?.Trim().ToLowerInvariant() switch
-        {
-            "latest" => batches
-                .OrderByDescending(batch => batch.EffectiveDate)
-                .ThenByDescending(batch => batch.Id)
-                .First()
-                .Amount,
-            "average" => ResolveWeightedAveragePrice(batches),
-            _ => batches
-                .OrderBy(batch => batch.EffectiveDate)
-                .ThenBy(batch => batch.Id)
-                .First()
-                .Amount
-        };
-    }
-
-    private static decimal ResolveWeightedAveragePrice(IReadOnlyList<HomeProductBatchPriceDto> batches)
-    {
-        var weightedBatches = batches
-            .Select(batch => new
-            {
-                batch.Amount,
-                Quantity = Math.Max(batch.Quantity - batch.SoldQuantity, 0)
-            })
-            .Where(batch => batch.Quantity > 0)
-            .ToList();
-
-        if (weightedBatches.Count == 0)
-            return batches.OrderByDescending(batch => batch.EffectiveDate).First().Amount;
-
-        var totalQuantity = weightedBatches.Sum(batch => batch.Quantity);
-        var totalPrice = weightedBatches.Sum(batch => batch.Amount * batch.Quantity);
-
-        return Math.Round(totalPrice / totalQuantity, 2, MidpointRounding.AwayFromZero);
-    }
-
-    private static ProductDiscountDto? GetBestDiscount(HomeProductSummaryDto product)
-    {
-        return product.Prices?
-            .Where(price => price.CostPrice > price.Amount && price.Amount > 0)
-            .Select(price => new ProductDiscountDto(
-                OriginalPrice: price.CostPrice,
-                DiscountPrice: price.Amount,
-                Percentage: (int)Math.Round((price.CostPrice - price.Amount) * 100 / price.CostPrice)))
-            .OrderByDescending(discount => discount.Percentage)
-            .FirstOrDefault();
     }
 
     private static string CategoryLink(string categoryName)
@@ -288,20 +170,4 @@ public record HomeProductCarouselDto(
     string Title,
     string ViewAllLink,
     string Variant,
-    IReadOnlyList<HomeProductDto> Products);
-
-public record HomeProductDto(
-    int Id,
-    string Name,
-    decimal Price,
-    decimal? DiscountPrice,
-    int? DiscountPercentage,
-    string? ImageBase64,
-    string? ImageUrl,
-    string MimeType,
-    decimal Rating,
-    string Category,
-    bool IsFavorite,
-    bool IsNew);
-
-public record ProductDiscountDto(decimal OriginalPrice, decimal DiscountPrice, int Percentage);
+    IReadOnlyList<ProductCardDto> Products);

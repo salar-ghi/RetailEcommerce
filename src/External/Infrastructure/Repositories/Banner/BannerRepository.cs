@@ -10,6 +10,7 @@ public class BannerRepository : Repository<Banner, int>, IBannerRepository
     {
         var now = DateTime.UtcNow;
         return await _context.Banners
+            .AsNoTracking()
             .Include(b => b.BannerPlacementMaps
                 .Where(map => !map.IsDeleted && !map.Placement.IsDeleted))
                 .ThenInclude(z => z.Placement)
@@ -26,6 +27,7 @@ public class BannerRepository : Repository<Banner, int>, IBannerRepository
     {
         var now = DateTime.UtcNow;
         return await _context.Banners
+            .AsNoTracking()
             .Include(b => b.BannerPlacementMaps
                 .Where(map => !map.IsDeleted && !map.Placement.IsDeleted))
                 .ThenInclude(x => x.Placement)
@@ -39,6 +41,7 @@ public class BannerRepository : Repository<Banner, int>, IBannerRepository
     public async Task<IEnumerable<Banner>> GetAllWithPlacementsAsync()
     {
         return await _context.Banners
+            .AsNoTracking()
             .Include(b => b.BannerPlacementMaps
                 .Where(map => !map.IsDeleted && !map.Placement.IsDeleted))
                 .ThenInclude(x => x.Placement)
@@ -78,6 +81,7 @@ public class BannerRepository : Repository<Banner, int>, IBannerRepository
     public async Task<IEnumerable<Banner>> SearchAsync(string? name, BannerType? type)
     {
         var query = _context.Banners
+            .AsNoTracking()
             .Include(b => b.BannerPlacementMaps
                 .Where(map => !map.IsDeleted && !map.Placement.IsDeleted))
                 .ThenInclude(z => z.Placement)

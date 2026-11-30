@@ -12,6 +12,7 @@ public class OrderRepository: Repository<Order, string>, IOrderRepository
             .Include(o => o.Payments)
             .Include(o => o.Items)
             .ThenInclude(i => i.Product)
+            .AsSplitQuery()
             .FirstOrDefaultAsync(o => o.CustomerId == userId && o.Id == orderId);
         return result;
     }
@@ -26,6 +27,7 @@ public class OrderRepository: Repository<Order, string>, IOrderRepository
             .Include(o => o.Items)
             .ThenInclude(i => i.Product)
             .OrderByDescending(o => o.CreatedTime)
+            .AsSplitQuery()
             .ToListAsync();
     }
 

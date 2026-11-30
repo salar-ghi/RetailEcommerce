@@ -22,6 +22,84 @@ public class ProductService : IProductService
         return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
     }
 
+    public async Task<IReadOnlyList<ProductCardDto>> GetAllProductCardsAsync()
+    {
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking()
+            .OrderByDescending(product => product.CreatedTime)
+            .ThenByDescending(product => product.Id);
+
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+    }
+
+    public async Task<PagedResultDto<ProductCardDto>> GetProductCardsPagedAsync(ProductCatalogQueryParams queryParams)
+    {
+        queryParams ??= new ProductCatalogQueryParams();
+        var (page, pageSize) = ProductCardQueryHelper.NormalizePagination(queryParams.Page, queryParams.PageSize);
+
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking();
+
+        HashSet<int>? allowedCategoryIds = null;
+
+        if (queryParams.CategoryId.HasValue || !string.IsNullOrWhiteSpace(queryParams.CategorySlug))
+        {
+            var allCategories = await LoadCategoryLookupAsync();
+
+            if (queryParams.CategoryId.HasValue)
+            {
+                allowedCategoryIds = CategorySlugResolver.CollectDescendantIds(allCategories, queryParams.CategoryId.Value);
+                if (allowedCategoryIds.Count == 0)
+                {
+                    allowedCategoryIds.Add(queryParams.CategoryId.Value);
+                }
+            }
+
+            if (!string.IsNullOrWhiteSpace(queryParams.CategorySlug))
+            {
+                var (_, slugCategoryIds) = CategorySlugResolver.Resolve(allCategories, queryParams.CategorySlug);
+                if (allowedCategoryIds == null)
+                {
+                    allowedCategoryIds = slugCategoryIds;
+                }
+                else
+                {
+                    allowedCategoryIds.IntersectWith(slugCategoryIds);
+                }
+            }
+
+            if (allowedCategoryIds is { Count: 0 })
+            {
+                return new PagedResultDto<ProductCardDto>
+                {
+                    Items = Array.Empty<ProductCardDto>(),
+                    TotalCount = 0,
+                    Page = page,
+                    PageSize = pageSize
+                };
+            }
+
+            query = query.Where(product => allowedCategoryIds!.Contains(product.CategoryId));
+        }
+
+        query = ProductCardQueryHelper.ApplySearchFilter(query, queryParams.Search);
+
+        var totalCount = await query.CountAsync();
+        var pagedQuery = ProductCardQueryHelper.ApplySort(query, queryParams.Sort)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize);
+
+        var items = await ProductCardQueryHelper.ProjectToProductCardsAsync(pagedQuery, _imageHelper);
+
+        return new PagedResultDto<ProductCardDto>
+        {
+            Items = items,
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
     public async Task<ProductDto> GetProductByIdAsync(int id)
     {
         var product = await BuildProductSummaryQuery()
@@ -68,9 +146,9 @@ public class ProductService : IProductService
     public async Task<IEnumerable<ProductDto>> GetDiscountedProductsAsync(int take = 10)
     {
         var products = await BuildProductSummaryQuery()
-            .Where(product => product.Batches.Any(batch => batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0))
+            .Where(product => product.Batches.Any(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0))
             .OrderByDescending(product => product.Batches
-                .Where(batch => batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
+                .Where(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
                 .Max(batch => (batch.CostPrice - batch.SellingPrice) / batch.CostPrice))
             .Take(take)
             .ToListAsync();
@@ -89,9 +167,12 @@ public class ProductService : IProductService
             return Array.Empty<HomeProductSummaryDto>();
 
         var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking()
             .Where(product => categoryIds.Contains(product.CategoryId));
 
-        query = query.OrderByDescending(product => product.Id);
+        query = orderByNewest
+            ? query.OrderByDescending(product => product.CreatedTime).ThenByDescending(product => product.Id)
+            : query.OrderByDescending(product => product.Id);
 
         var rows = await query
             .Take(clampedTake)
@@ -101,11 +182,13 @@ public class ProductService : IProductService
                 product.Name,
                 CategoryName = product.Category != null ? product.Category.Name : string.Empty,
                 PrimaryImageUrl = product.Images
+                    .Where(image => !image.IsDeleted)
                     .OrderByDescending(image => image.IsPrimary)
                     .Select(image => image.ImageUrl)
                     .FirstOrDefault(),
                 product.PricingStrategy,
                 Prices = product.Batches
+                    .Where(batch => !batch.IsDeleted)
                     .Select(batch => new HomeProductBatchPriceDto(
                         batch.Id,
                         batch.SellingPrice,
@@ -133,9 +216,10 @@ public class ProductService : IProductService
         var clampedTake = Math.Clamp(take, 1, 12);
 
         var rows = await _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
-            .Where(product => product.Batches.Any(batch => batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0))
+            .AsNoTracking()
+            .Where(product => product.Batches.Any(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0))
             .OrderByDescending(product => product.Batches
-                .Where(batch => batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
+                .Where(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
                 .Max(batch => (batch.CostPrice - batch.SellingPrice) / batch.CostPrice))
             .Take(clampedTake)
             .Select(product => new
@@ -144,11 +228,13 @@ public class ProductService : IProductService
                 product.Name,
                 CategoryName = product.Category != null ? product.Category.Name : string.Empty,
                 PrimaryImageUrl = product.Images
+                    .Where(image => !image.IsDeleted)
                     .OrderByDescending(image => image.IsPrimary)
                     .Select(image => image.ImageUrl)
                     .FirstOrDefault(),
                 product.PricingStrategy,
                 Prices = product.Batches
+                    .Where(batch => !batch.IsDeleted)
                     .Select(batch => new HomeProductBatchPriceDto(
                         batch.Id,
                         batch.SellingPrice,
@@ -169,6 +255,53 @@ public class ProductService : IProductService
                 PricingStrategy: row.PricingStrategy,
                 Prices: row.Prices))
             .ToList();
+    }
+
+    public async Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsAsync(
+        string categoryName,
+        int take = 10,
+        bool orderByNewest = false)
+    {
+        var clampedTake = Math.Clamp(take, 1, 12);
+        var categoryIds = await GetCategoryAndChildIdsByNameAsync(categoryName);
+        if (categoryIds.Count == 0)
+            return Array.Empty<ProductCardDto>();
+
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking()
+            .Where(product => categoryIds.Contains(product.CategoryId));
+
+        query = orderByNewest
+            ? query.OrderByDescending(product => product.CreatedTime).ThenByDescending(product => product.Id)
+            : query.OrderByDescending(product => product.Id);
+
+        var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(query.Take(clampedTake), _imageHelper);
+
+        if (orderByNewest)
+        {
+            foreach (var card in cards)
+            {
+                card.IsNew = true;
+            }
+        }
+
+        return cards;
+    }
+
+    public async Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsAsync(int take = 10)
+    {
+        var clampedTake = Math.Clamp(take, 1, 12);
+
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking()
+            .Where(product => product.Batches.Any(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0))
+            .OrderByDescending(product => product.Batches
+                .Where(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
+                .Max(batch => (batch.CostPrice - batch.SellingPrice) / batch.CostPrice))
+            .ThenByDescending(product => product.Id)
+            .Take(clampedTake);
+
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
     }
 
     public async Task<ProductDto> AddProductAsync(CreateProductRequest dto)
@@ -212,7 +345,8 @@ public class ProductService : IProductService
             .Include(p => p.Attributes)
             .Include(p => p.AttributeValues).ThenInclude(v => v.AttributeDefinition).ThenInclude(d => d.Options)
             .Include(p => p.AttributeValues).ThenInclude(v => v.AttributeOption)
-            .Include(p => p.VariantDefinitions).ThenInclude(v => v.Options));
+            .Include(p => p.VariantDefinitions).ThenInclude(v => v.Options)
+            .AsSplitQuery());
 
         if (product == null)
             throw new KeyNotFoundException($"Product with ID {id} not found.");
@@ -259,22 +393,89 @@ public class ProductService : IProductService
         return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
     }
 
-    public async Task<IEnumerable<ProductDto>> SearchProductsByNameAsync(string name, int page = 1, int pageSize = 10)
+    public async Task<IReadOnlyList<ProductCardDto>> SearchProductsByNameAsync(string name, int page = 1, int pageSize = 24)
     {
-        var products = await _unitOfWork.Products.SearchByNameAsync(name);
-        return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products.Skip((page - 1) * pageSize).Take(pageSize)));
+        var (normalizedPage, normalizedPageSize) = ProductCardQueryHelper.NormalizePagination(page, pageSize);
+
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking();
+
+        if (!string.IsNullOrWhiteSpace(name))
+        {
+            var term = name.Trim().ToLower();
+            query = query.Where(product => product.Name != null && product.Name.ToLower().Contains(term));
+        }
+
+        query = query
+            .OrderByDescending(product => product.CreatedTime)
+            .ThenByDescending(product => product.Id)
+            .Skip((normalizedPage - 1) * normalizedPageSize)
+            .Take(normalizedPageSize);
+
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
     }
 
-    public async Task<IEnumerable<ProductDto>> SearchProductsByPriceRangeAsync(decimal minPrice, decimal maxPrice)
+    public async Task<IReadOnlyList<ProductCardDto>> SearchProductsByPriceRangeAsync(decimal minPrice, decimal maxPrice, int page = 1, int pageSize = 24)
     {
-        var products = await _unitOfWork.Products.GetProductsByPriceRangeAsync(minPrice, maxPrice);
-        return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
+        var (normalizedPage, normalizedPageSize) = ProductCardQueryHelper.NormalizePagination(page, pageSize);
+
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking()
+            .Where(product =>
+                (product.Batches
+                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                    .OrderBy(b => b.EffectiveDate)
+                    .ThenBy(b => b.Id)
+                    .Select(b => (decimal?)b.SellingPrice)
+                    .FirstOrDefault()
+                 ?? product.Batches
+                    .Where(b => !b.IsDeleted)
+                    .OrderBy(b => b.EffectiveDate)
+                    .ThenBy(b => b.Id)
+                    .Select(b => (decimal?)b.SellingPrice)
+                    .FirstOrDefault()
+                 ?? 0m) >= minPrice
+                &&
+                (product.Batches
+                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                    .OrderBy(b => b.EffectiveDate)
+                    .ThenBy(b => b.Id)
+                    .Select(b => (decimal?)b.SellingPrice)
+                    .FirstOrDefault()
+                 ?? product.Batches
+                    .Where(b => !b.IsDeleted)
+                    .OrderBy(b => b.EffectiveDate)
+                    .ThenBy(b => b.Id)
+                    .Select(b => (decimal?)b.SellingPrice)
+                    .FirstOrDefault()
+                 ?? 0m) <= maxPrice)
+            .OrderByDescending(product => product.CreatedTime)
+            .ThenByDescending(product => product.Id)
+            .Skip((normalizedPage - 1) * normalizedPageSize)
+            .Take(normalizedPageSize);
+
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
     }
 
-    public async Task<IEnumerable<ProductDto>> SearchProductsByCategoryAsync(int categoryId)
+    public async Task<IReadOnlyList<ProductCardDto>> SearchProductsByCategoryAsync(int categoryId, int page = 1, int pageSize = 24)
     {
-        var products = await _unitOfWork.Products.GetProductsByCategoryAsync(categoryId);
-        return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
+        var (normalizedPage, normalizedPageSize) = ProductCardQueryHelper.NormalizePagination(page, pageSize);
+        var allCategories = await LoadCategoryLookupAsync();
+        var categoryIds = CategorySlugResolver.CollectDescendantIds(allCategories, categoryId);
+        if (categoryIds.Count == 0)
+        {
+            categoryIds.Add(categoryId);
+        }
+
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking()
+            .Where(product => categoryIds.Contains(product.CategoryId))
+            .OrderByDescending(product => product.CreatedTime)
+            .ThenByDescending(product => product.Id)
+            .Skip((normalizedPage - 1) * normalizedPageSize)
+            .Take(normalizedPageSize);
+
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
     }
 
     public async Task<IEnumerable<ProductAttributeValueDto>> GetProductAttributeValuesAsync(long productId)
@@ -295,45 +496,37 @@ public class ProductService : IProductService
     }
 
     private IQueryable<Product> BuildProductSummaryQuery() => _unitOfWork.Products.GetAll(product => !product.IsDeleted)
+        .AsNoTracking()
         .Where(product => product.IsActive)
         .Include(product => product.Category)
         .Include(product => product.Brand)
         .Include(product => product.Batches)
         .Include(product => product.Stocks)
         .Include(product => product.Images)
-        .Include(product => product.ContentBlocks);
+        .Include(product => product.ContentBlocks)
+        .AsSplitQuery();
+
+    private async Task<List<CategoryLookupItem>> LoadCategoryLookupAsync()
+    {
+        return await _unitOfWork.Categories.GetAll(category => !category.IsDeleted)
+            .AsNoTracking()
+            .Select(category => new CategoryLookupItem(
+                category.Id,
+                category.Name,
+                category.Description,
+                category.ParentId,
+                category.ImageUrl,
+                category.CreatedTime))
+            .ToListAsync();
+    }
 
     private async Task<HashSet<int>> GetCategoryAndChildIdsByNameAsync(string categoryName)
     {
         if (string.IsNullOrWhiteSpace(categoryName))
             return new HashSet<int>();
 
-        var categories = await _unitOfWork.Categories.GetAll(category => !category.IsDeleted)
-            .Select(category => new { category.Id, category.Name, category.ParentId })
-            .ToListAsync();
-
-        var rootCategory = categories.FirstOrDefault(category => string.Equals(
-            category.Name.Trim(),
-            categoryName.Trim(),
-            StringComparison.OrdinalIgnoreCase));
-
-        if (rootCategory == null)
-            return new HashSet<int>();
-
-        var categoryIds = new HashSet<int> { rootCategory.Id };
-        var queue = new Queue<int>();
-        queue.Enqueue(rootCategory.Id);
-
-        while (queue.Count > 0)
-        {
-            var parentId = queue.Dequeue();
-            foreach (var child in categories.Where(category => category.ParentId == parentId))
-            {
-                if (categoryIds.Add(child.Id))
-                    queue.Enqueue(child.Id);
-            }
-        }
-
+        var categories = await LoadCategoryLookupAsync();
+        var (_, categoryIds) = CategorySlugResolver.Resolve(categories, categoryName);
         return categoryIds;
     }
 

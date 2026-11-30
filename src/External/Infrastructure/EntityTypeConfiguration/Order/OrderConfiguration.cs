@@ -49,6 +49,8 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(o => o.CustomerId);
+        builder.HasIndex(o => new { o.CustomerId, o.CreatedTime })
+               .IsDescending(false, true);
     }
 }
 

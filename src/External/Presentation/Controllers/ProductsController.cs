@@ -51,9 +51,15 @@ public class ProductController : ControllerBase
 
     // Product CRUD Operations
     [HttpGet("products")]
-    public async Task<IActionResult> GetAllProducts()
+    public async Task<IActionResult> GetAllProducts([FromQuery] ProductCatalogQueryParams? query = null)
     {
-        var products = await _productService.GetAllProductsAsync();
+        if (query is { HasQueryParameters: true })
+        {
+            var pagedProducts = await _productService.GetProductCardsPagedAsync(query);
+            return Ok(pagedProducts);
+        }
+
+        var products = await _productService.GetAllProductCardsAsync();
         return Ok(products);
     }
 
@@ -113,24 +119,31 @@ public class ProductController : ControllerBase
     }
 
     // Product Search Operations
-    [HttpGet("products/search/name")]
-    public async Task<IActionResult> SearchProductsByName(string name)
+    [HttpGet("products/search")]
+    public async Task<ActionResult<PagedResultDto<ProductCardDto>>> SearchProducts([FromQuery] ProductCatalogQueryParams query)
     {
-        var products = await _productService.SearchProductsByNameAsync(name);
+        var result = await _productService.GetProductCardsPagedAsync(query);
+        return Ok(result);
+    }
+
+    [HttpGet("products/search/name")]
+    public async Task<IActionResult> SearchProductsByName(string name, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
+    {
+        var products = await _productService.SearchProductsByNameAsync(name, page, pageSize);
         return Ok(products);
     }
 
     [HttpGet("products/search/price")]
-    public async Task<IActionResult> SearchProductsByPriceRange(decimal minPrice, decimal maxPrice)
+    public async Task<IActionResult> SearchProductsByPriceRange(decimal minPrice, decimal maxPrice, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
-        var products = await _productService.SearchProductsByPriceRangeAsync(minPrice, maxPrice);
+        var products = await _productService.SearchProductsByPriceRangeAsync(minPrice, maxPrice, page, pageSize);
         return Ok(products);
     }
 
     [HttpGet("products/search/category")]
-    public async Task<IActionResult> SearchProductsByCategory(int categoryId)
+    public async Task<IActionResult> SearchProductsByCategory(int categoryId, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
-        var products = await _productService.SearchProductsByCategoryAsync(categoryId);
+        var products = await _productService.SearchProductsByCategoryAsync(categoryId, page, pageSize);
         return Ok(products);
     }
 

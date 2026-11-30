@@ -3,19 +3,23 @@ namespace Application.Interfaces;
 public interface IProductService
 {
     Task<IEnumerable<ProductDto>> GetAllProductsAsync();
+    Task<IReadOnlyList<ProductCardDto>> GetAllProductCardsAsync();
+    Task<PagedResultDto<ProductCardDto>> GetProductCardsPagedAsync(ProductCatalogQueryParams query);
     Task<ProductDto> GetProductByIdAsync(int id);
     Task<ProductDto> GetProductDetailByIdAsync(int id);
     Task<IEnumerable<ProductDto>> GetProductsByCategory(string categoryName);
     Task<IEnumerable<ProductDto>> GetDiscountedProductsAsync(int take = 10);
     Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeCategoryProductsAsync(string categoryName, int take = 10, bool orderByNewest = false);
     Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeDiscountedProductsAsync(int take = 10);
+    Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsAsync(string categoryName, int take = 10, bool orderByNewest = false);
+    Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsAsync(int take = 10);
 
     Task<ProductDto> AddProductAsync(CreateProductRequest dto);
     Task<ProductDto> UpdateProductAsync(int id, UpdateProductRequest dto);
     Task DeleteProductAsync(int id);
-    Task<IEnumerable<ProductDto>> SearchProductsByNameAsync(string name, int page = 1, int pageSize = 10);
-    Task<IEnumerable<ProductDto>> SearchProductsByPriceRangeAsync(decimal minPrice, decimal maxPrice);
-    Task<IEnumerable<ProductDto>> SearchProductsByCategoryAsync(int categoryId);
+    Task<IReadOnlyList<ProductCardDto>> SearchProductsByNameAsync(string name, int page = 1, int pageSize = 24);
+    Task<IReadOnlyList<ProductCardDto>> SearchProductsByPriceRangeAsync(decimal minPrice, decimal maxPrice, int page = 1, int pageSize = 24);
+    Task<IReadOnlyList<ProductCardDto>> SearchProductsByCategoryAsync(int categoryId, int page = 1, int pageSize = 24);
     Task<IEnumerable<ProductAttributeValueDto>> GetProductAttributeValuesAsync(long productId);
     Task SaveProductAttributeValuesAsync(long productId, List<ProductAttributeValueDto> values);
 }
