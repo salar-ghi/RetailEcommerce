@@ -13,6 +13,8 @@ public interface IProductRepository : IRepository<Product, long>
     Task<IReadOnlyList<ProductAttributeValue>> GetFilterableAttributeValuesForProductsAsync(IReadOnlyCollection<long> productIds);
     Task<Product?> GetProductWithAttributeValuesAsync(long productId);
     Task<Product?> GetProductDetailsByIdAsync(long productId);
+    Task<Product?> GetProductForUpdateByIdAsync(long productId);
+    IQueryable<Product> GetActiveProductsSummaryQuery();
     Task<Dictionary<int, int>> GetProductCountsGroupedByCategoryAsync();
 
 }

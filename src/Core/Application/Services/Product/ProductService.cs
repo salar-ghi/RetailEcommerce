@@ -334,19 +334,7 @@ public class ProductService : IProductService
 
     public async Task<ProductDto> UpdateProductAsync(int id, UpdateProductRequest dto)
     {
-        var product = await _unitOfWork.Products.GetByIdAsync(id, include: q => q
-            .Include(p => p.Dimensions)
-            .Include(p => p.Images)
-            .Include(p => p.ContentBlocks)
-            .Include(p => p.Tags)
-            .Include(p => p.Suppliers)
-            .Include(p => p.Batches)
-            .Include(p => p.Stocks)
-            .Include(p => p.Attributes)
-            .Include(p => p.AttributeValues).ThenInclude(v => v.AttributeDefinition).ThenInclude(d => d.Options)
-            .Include(p => p.AttributeValues).ThenInclude(v => v.AttributeOption)
-            .Include(p => p.VariantDefinitions).ThenInclude(v => v.Options)
-            .AsSplitQuery());
+        var product = await _unitOfWork.Products.GetProductForUpdateByIdAsync(id);
 
         if (product == null)
             throw new KeyNotFoundException($"Product with ID {id} not found.");
@@ -495,16 +483,7 @@ public class ProductService : IProductService
         await _unitOfWork.SaveChangesAsync();
     }
 
-    private IQueryable<Product> BuildProductSummaryQuery() => _unitOfWork.Products.GetAll(product => !product.IsDeleted)
-        .AsNoTracking()
-        .Where(product => product.IsActive)
-        .Include(product => product.Category)
-        .Include(product => product.Brand)
-        .Include(product => product.Batches)
-        .Include(product => product.Stocks)
-        .Include(product => product.Images)
-        .Include(product => product.ContentBlocks)
-        .AsSplitQuery();
+    private IQueryable<Product> BuildProductSummaryQuery() => _unitOfWork.Products.GetActiveProductsSummaryQuery();
 
     private async Task<List<CategoryLookupItem>> LoadCategoryLookupAsync()
     {
