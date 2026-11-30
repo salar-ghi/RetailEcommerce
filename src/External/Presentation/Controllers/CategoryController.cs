@@ -26,6 +26,19 @@ public class CategoryController : ControllerBase
         _homeCacheService = homeCacheService;
     }
 
+    [HttpGet("/api/{categorySlug}/Index", Order = 100)]
+    [HttpGet("{categorySlug}/Index")]
+    public async Task<ActionResult<CategoryPageDataDto>> GetCategoryIndex(
+        string categorySlug,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 24,
+        [FromQuery] string? search = null,
+        [FromQuery] string? sort = null)
+    {
+        var result = await _categoryService.GetCategoryPageDataAsync(categorySlug, page, pageSize, search, sort);
+        return Ok(result);
+    }
+
     [HttpGet("categories")]
     public async Task<IActionResult> GetAllCategories()
     {

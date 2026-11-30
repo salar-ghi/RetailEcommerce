@@ -1,0 +1,359 @@
+namespace Application.Common;
+
+public static class ProductCardQueryHelper
+{
+    public const int DefaultPage = 1;
+    public const int DefaultPageSize = 24;
+    public const int MaxPageSize = 100;
+    private const int NewProductDaysWindow = 14;
+
+    public static (int Page, int PageSize) NormalizePagination(int? page, int? pageSize)
+    {
+        var normalizedPage = page is > 0 ? page.Value : DefaultPage;
+        var normalizedPageSize = pageSize is > 0
+            ? Math.Clamp(pageSize.Value, 1, MaxPageSize)
+            : DefaultPageSize;
+
+        return (normalizedPage, normalizedPageSize);
+    }
+
+    public static IQueryable<Product> ApplySearchFilter(IQueryable<Product> query, string? search)
+    {
+        if (string.IsNullOrWhiteSpace(search))
+        {
+            return query;
+        }
+
+        var normalizedSearch = search.Trim().ToLower();
+        return query.Where(p =>
+            (p.Name != null && p.Name.ToLower().Contains(normalizedSearch)) ||
+            (p.Brand != null && p.Brand.Name != null && p.Brand.Name.ToLower().Contains(normalizedSearch)) ||
+            (p.Category != null && p.Category.Name != null && p.Category.Name.ToLower().Contains(normalizedSearch)));
+    }
+
+    public static IQueryable<Product> ApplySort(IQueryable<Product> query, string? sort)
+    {
+        var normalizedSort = sort?.Trim().ToLowerInvariant();
+
+        return normalizedSort switch
+        {
+            "price_asc" => query
+                .OrderBy(p => p.PricingStrategy == "latest"
+                    ? (p.Batches
+                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                        .OrderByDescending(b => b.EffectiveDate)
+                        .ThenByDescending(b => b.Id)
+                        .Select(b => (decimal?)b.SellingPrice)
+                        .FirstOrDefault()
+                      ?? p.Batches
+                        .Where(b => !b.IsDeleted)
+                        .OrderByDescending(b => b.EffectiveDate)
+                        .ThenByDescending(b => b.Id)
+                        .Select(b => (decimal?)b.SellingPrice)
+                        .FirstOrDefault()
+                      ?? 0m)
+                    : (p.Batches
+                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                        .OrderBy(b => b.EffectiveDate)
+                        .ThenBy(b => b.Id)
+                        .Select(b => (decimal?)b.SellingPrice)
+                        .FirstOrDefault()
+                      ?? p.Batches
+                        .Where(b => !b.IsDeleted)
+                        .OrderBy(b => b.EffectiveDate)
+                        .ThenBy(b => b.Id)
+                        .Select(b => (decimal?)b.SellingPrice)
+                        .FirstOrDefault()
+                      ?? 0m))
+                .ThenByDescending(p => p.Id),
+
+            "price_desc" => query
+                .OrderByDescending(p => p.PricingStrategy == "latest"
+                    ? (p.Batches
+                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                        .OrderByDescending(b => b.EffectiveDate)
+                        .ThenByDescending(b => b.Id)
+                        .Select(b => (decimal?)b.SellingPrice)
+                        .FirstOrDefault()
+                      ?? p.Batches
+                        .Where(b => !b.IsDeleted)
+                        .OrderByDescending(b => b.EffectiveDate)
+                        .ThenByDescending(b => b.Id)
+                        .Select(b => (decimal?)b.SellingPrice)
+                        .FirstOrDefault()
+                      ?? 0m)
+                    : (p.Batches
+                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                        .OrderBy(b => b.EffectiveDate)
+                        .ThenBy(b => b.Id)
+                        .Select(b => (decimal?)b.SellingPrice)
+                        .FirstOrDefault()
+                      ?? p.Batches
+                        .Where(b => !b.IsDeleted)
+                        .OrderBy(b => b.EffectiveDate)
+                        .ThenBy(b => b.Id)
+                        .Select(b => (decimal?)b.SellingPrice)
+                        .FirstOrDefault()
+                      ?? 0m))
+                .ThenByDescending(p => p.Id),
+
+            "rating" => query
+                .OrderByDescending(p => p.Reviews
+                    .Where(r => !r.IsDeleted)
+                    .Select(r => (double?)r.Rating)
+                    .Average() ?? 0.0)
+                .ThenByDescending(p => p.Reviews.Count(r => !r.IsDeleted))
+                .ThenByDescending(p => p.Id),
+
+            _ => query
+                .OrderByDescending(p => p.CreatedTime)
+                .ThenByDescending(p => p.Id)
+        };
+    }
+
+    public static async Task<List<ProductCardDto>> ProjectToProductCardsAsync(
+        IQueryable<Product> query,
+        IImageHelper imageHelper,
+        DateTime? utcNow = null)
+    {
+        var newCutoff = (utcNow ?? DateTime.UtcNow).AddDays(-NewProductDaysWindow);
+
+        var cards = await query
+            .AsNoTracking()
+            .Select(p => new ProductCardDto
+            {
+                Id = (int)p.Id,
+                Name = p.Name,
+                BrandName = p.Brand != null ? p.Brand.Name : null,
+                CategoryId = p.CategoryId,
+                CategoryName = p.Category != null ? p.Category.Name : string.Empty,
+                CoverImage = p.Images
+                    .Where(i => !i.IsDeleted)
+                    .OrderByDescending(i => i.IsPrimary)
+                    .ThenBy(i => i.Id)
+                    .Select(i => i.ImageUrl)
+                    .FirstOrDefault(),
+                Price = p.Batches
+                        .Where(b => !b.IsDeleted && b.CostPrice > b.SellingPrice && b.SellingPrice > 0)
+                        .OrderByDescending(b => (b.CostPrice - b.SellingPrice) / b.CostPrice)
+                        .ThenByDescending(b => b.Id)
+                        .Select(b => (decimal?)b.CostPrice)
+                        .FirstOrDefault()
+                    ?? (p.PricingStrategy == "latest"
+                        ? (p.Batches
+                            .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                            .OrderByDescending(b => b.EffectiveDate)
+                            .ThenByDescending(b => b.Id)
+                            .Select(b => (decimal?)b.SellingPrice)
+                            .FirstOrDefault()
+                          ?? p.Batches
+                            .Where(b => !b.IsDeleted)
+                            .OrderByDescending(b => b.EffectiveDate)
+                            .ThenByDescending(b => b.Id)
+                            .Select(b => (decimal?)b.SellingPrice)
+                            .FirstOrDefault()
+                          ?? 0m)
+                        : p.PricingStrategy == "average"
+                            ? ((p.Batches
+                                .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                                .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0) > 0
+                                ? (p.Batches
+                                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                                    .Sum(b => (decimal?)(b.SellingPrice * (b.Quantity - b.SoldQuantity))) ?? 0m)
+                                  / (p.Batches
+                                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                                    .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 1)
+                                : (p.Batches
+                                    .Where(b => !b.IsDeleted)
+                                    .OrderByDescending(b => b.EffectiveDate)
+                                    .ThenByDescending(b => b.Id)
+                                    .Select(b => (decimal?)b.SellingPrice)
+                                    .FirstOrDefault()
+                                  ?? 0m))
+                            : (p.Batches
+                                .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                                .OrderBy(b => b.EffectiveDate)
+                                .ThenBy(b => b.Id)
+                                .Select(b => (decimal?)b.SellingPrice)
+                                .FirstOrDefault()
+                              ?? p.Batches
+                                .Where(b => !b.IsDeleted)
+                                .OrderBy(b => b.EffectiveDate)
+                                .ThenBy(b => b.Id)
+                                .Select(b => (decimal?)b.SellingPrice)
+                                .FirstOrDefault()
+                              ?? 0m)),
+                DiscountPrice = p.Batches
+                    .Where(b => !b.IsDeleted && b.CostPrice > b.SellingPrice && b.SellingPrice > 0)
+                    .OrderByDescending(b => (b.CostPrice - b.SellingPrice) / b.CostPrice)
+                    .ThenByDescending(b => b.Id)
+                    .Select(b => (decimal?)b.SellingPrice)
+                    .FirstOrDefault(),
+                Rating = p.Reviews
+                    .Where(r => !r.IsDeleted)
+                    .Select(r => (decimal?)r.Rating)
+                    .Average() ?? 0m,
+                ReviewCount = p.Reviews.Count(r => !r.IsDeleted),
+                StockQuantity = p.Stocks.Any(st => !st.IsDeleted)
+                    ? (p.Stocks.Where(st => !st.IsDeleted).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
+                    : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
+                Availability = p.Availability == ProductAvailability.Available ? "available"
+                    : p.Availability == ProductAvailability.Unavailable ? "unavailable"
+                    : p.Availability == ProductAvailability.Discontinued ? "discontinued"
+                    : p.Availability == ProductAvailability.OutOfStock ? "outofstock"
+                    : "draft",
+                IsNew = p.CreatedTime >= newCutoff,
+                CreatedAt = p.CreatedTime
+            })
+            .ToListAsync();
+
+        foreach (var card in cards)
+        {
+            card.CoverImage = ResolveThumbnailUrl(card.CoverImage, imageHelper);
+            card.Price = Math.Round(card.Price, 2, MidpointRounding.AwayFromZero);
+            card.Rating = Math.Round(card.Rating, 2, MidpointRounding.AwayFromZero);
+
+            if (card.DiscountPrice.HasValue)
+            {
+                card.DiscountPrice = Math.Round(card.DiscountPrice.Value, 2, MidpointRounding.AwayFromZero);
+                card.DiscountPercentage = card.Price > 0
+                    ? (int)Math.Round((card.Price - card.DiscountPrice.Value) * 100m / card.Price, MidpointRounding.AwayFromZero)
+                    : null;
+            }
+        }
+
+        return cards;
+    }
+
+    public static async Task AttachFilterableSpecsAsync(
+        IReadOnlyList<ProductCardDto> cards,
+        IProductRepository productRepository)
+    {
+        if (cards.Count == 0)
+        {
+            return;
+        }
+
+        var productIds = cards.Select(c => (long)c.Id).ToList();
+        var attributeValues = await productRepository.GetFilterableAttributeValuesForProductsAsync(productIds);
+        if (attributeValues.Count == 0)
+        {
+            return;
+        }
+
+        var specsByProductId = attributeValues
+            .Where(v => v.AttributeDefinition != null)
+            .GroupBy(v => (int)v.ProductId)
+            .ToDictionary(
+                group => group.Key,
+                group => group
+                    .Select(v => new ProductFilterSpecDto
+                    {
+                        AttributeDefinitionId = v.AttributeDefinitionId,
+                        Code = string.IsNullOrWhiteSpace(v.AttributeDefinition.Code)
+                            ? v.AttributeDefinitionId.ToString()
+                            : v.AttributeDefinition.Code,
+                        Name = v.AttributeDefinition.Name,
+                        Value = ResolveAttributeDisplayValue(v) ?? string.Empty
+                    })
+                    .Where(spec => !string.IsNullOrWhiteSpace(spec.Value))
+                    .OrderBy(spec => spec.Name)
+                    .ThenBy(spec => spec.Code)
+                    .ToList());
+
+        foreach (var card in cards)
+        {
+            if (specsByProductId.TryGetValue(card.Id, out var specs) && specs.Count > 0)
+            {
+                card.FilterSpecs = specs;
+            }
+        }
+    }
+
+    public static string? ResolveThumbnailUrl(string? rawImagePath, IImageHelper imageHelper)
+    {
+        var normalized = NormalizeStoredPath(rawImagePath, imageHelper);
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return null;
+        }
+
+        return imageHelper.GetThumbnailUrl(normalized) ?? normalized;
+    }
+
+    public static string? NormalizeStoredPath(string? value, IImageHelper imageHelper)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+        {
+            return null;
+        }
+
+        if (value.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+        {
+            return null;
+        }
+
+        var helperNormalized = imageHelper.NormalizeMediaPath(value);
+        if (!string.IsNullOrWhiteSpace(helperNormalized))
+        {
+            return helperNormalized;
+        }
+
+        return value.Trim().Replace('\\', '/').TrimStart('/');
+    }
+
+    private static string? ResolveAttributeDisplayValue(ProductAttributeValue value)
+    {
+        return value.AttributeDefinition.DataType switch
+        {
+            AttributeDataType.Integer => value.IntValue?.ToString(),
+            AttributeDataType.Decimal => value.DecimalValue?.ToString(),
+            AttributeDataType.Boolean => value.BoolValue?.ToString().ToLowerInvariant(),
+            AttributeDataType.Date => value.DateValue?.ToString("yyyy-MM-dd"),
+            AttributeDataType.Select => ResolveSingleOptionValue(value),
+            AttributeDataType.MultiSelect => ResolveMultipleOptionValues(value),
+            _ => value.StringValue
+        };
+    }
+
+    private static string? ResolveSingleOptionValue(ProductAttributeValue value)
+    {
+        var option = value.AttributeOption
+            ?? value.AttributeDefinition.Options.FirstOrDefault(o => o.Id == value.AttributeOptionId);
+
+        return option?.Label ?? option?.Value ?? value.StringValue ?? value.AttributeOptionId?.ToString();
+    }
+
+    private static string? ResolveMultipleOptionValues(ProductAttributeValue value)
+    {
+        if (string.IsNullOrWhiteSpace(value.AttributeOptionIds))
+        {
+            return value.StringValue;
+        }
+
+        int[] optionIds;
+        try
+        {
+            optionIds = JsonSerializer.Deserialize<int[]>(value.AttributeOptionIds) ?? Array.Empty<int>();
+        }
+        catch (JsonException)
+        {
+            return value.StringValue;
+        }
+
+        if (optionIds.Length == 0)
+        {
+            return value.StringValue;
+        }
+
+        var labels = value.AttributeDefinition.Options
+            .Where(o => optionIds.Contains(o.Id))
+            .OrderBy(o => o.SortOrder)
+            .ThenBy(o => o.Label ?? o.Value)
+            .Select(o => o.Label ?? o.Value)
+            .Where(label => !string.IsNullOrWhiteSpace(label))
+            .ToList();
+
+        return labels.Count > 0 ? string.Join(", ", labels) : string.Join(", ", optionIds);
+    }
+}
