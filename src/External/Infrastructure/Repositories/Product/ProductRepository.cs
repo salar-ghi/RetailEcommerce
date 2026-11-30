@@ -162,4 +162,38 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
             .FirstOrDefaultAsync();
     }
 
+    public async Task<Product?> GetProductForUpdateByIdAsync(long productId)
+    {
+        return await _context.Products
+            .Where(product => product.Id == productId && !product.IsDeleted)
+            .Include(p => p.Dimensions)
+            .Include(p => p.Images)
+            .Include(p => p.ContentBlocks)
+            .Include(p => p.Tags)
+            .Include(p => p.Suppliers)
+            .Include(p => p.Batches)
+            .Include(p => p.Stocks)
+            .Include(p => p.Attributes)
+            .Include(p => p.AttributeValues).ThenInclude(v => v.AttributeDefinition).ThenInclude(d => d.Options)
+            .Include(p => p.AttributeValues).ThenInclude(v => v.AttributeOption)
+            .Include(p => p.VariantDefinitions).ThenInclude(v => v.Options)
+            .AsSplitQuery()
+            .AsNoTracking()
+            .FirstOrDefaultAsync();
+    }
+
+    public IQueryable<Product> GetActiveProductsSummaryQuery()
+    {
+        return _context.Products
+            .AsNoTracking()
+            .Where(product => !product.IsDeleted && product.IsActive)
+            .Include(product => product.Category)
+            .Include(product => product.Brand)
+            .Include(product => product.Batches)
+            .Include(product => product.Stocks)
+            .Include(product => product.Images)
+            .Include(product => product.ContentBlocks)
+            .AsSplitQuery();
+    }
+
 }
