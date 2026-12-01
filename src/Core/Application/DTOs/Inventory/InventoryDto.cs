@@ -151,6 +151,8 @@ public class StockInputDto
     public DateTime? ExpiryDate { get; set; }
     public string Notes { get; set; }
     public DateTime CreatedAt { get; set; }
+    public decimal CurrentProductPrice { get; set; }
+    public string? PricingStrategy { get; set; }
 }
 
 public class InventorySummaryDto

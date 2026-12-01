@@ -1,4 +1,4 @@
-﻿namespace Infrastructure.Repositories;
+namespace Infrastructure.Repositories;
 
 public class CategoryAttributeDefinitionRepository : Repository<CategoryAttributeDefinition, int>, ICategoryAttributeDefinitionRepository
 {
@@ -27,6 +27,7 @@ public class CategoryAttributeDefinitionRepository : Repository<CategoryAttribut
             .OrderBy(ca => ca.SortOrder)
             .ThenBy(ca => ca.AttributeDefinition.SortOrder)
             .ThenBy(ca => ca.AttributeDefinition.Name)
+            .AsSplitQuery()
             .ToListAsync();
     }
 

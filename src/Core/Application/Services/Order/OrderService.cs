@@ -561,7 +561,10 @@ public class OrderService : IOrderService
                 if (item.ShelfId.HasValue && s.ShelfId == item.ShelfId.Value) return 0;
                 if (item.SpaceId.HasValue && s.SpaceId == item.SpaceId.Value) return 1;
                 return 2;
-            }).ThenBy(s => s.CreatedTime);
+            })
+            .ThenBy(s => s.ProductInventoryBatch != null ? s.ProductInventoryBatch.EffectiveDate : s.CreatedTime)
+            .ThenBy(s => s.CreatedTime)
+            .ThenBy(s => s.Id);
 
             foreach (var stock in orderedStocks)
             {

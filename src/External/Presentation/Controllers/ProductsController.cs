@@ -51,9 +51,15 @@ public class ProductController : ControllerBase
 
     // Product CRUD Operations
     [HttpGet("products")]
-    public async Task<IActionResult> GetAllProducts()
+    public async Task<IActionResult> GetAllProducts([FromQuery] ProductCatalogQueryParams? query = null)
     {
-        var products = await _productService.GetAllProductsAsync();
+        if (query is { HasQueryParameters: true })
+        {
+            var pagedProducts = await _productService.GetProductCardsPagedAsync(query);
+            return Ok(pagedProducts);
+        }
+
+        var products = await _productService.GetAllProductCardsAsync();
         return Ok(products);
     }
 
@@ -112,25 +118,55 @@ public class ProductController : ControllerBase
         return NoContent();
     }
 
-    // Product Search Operations
-    [HttpGet("products/search/name")]
-    public async Task<IActionResult> SearchProductsByName(string name)
+    [HttpGet("products/{id:long}/content-blocks")]
+    public async Task<IActionResult> GetProductContentBlocks(long id)
     {
-        var products = await _productService.SearchProductsByNameAsync(name);
+        var blocks = await _productService.GetProductContentBlocksAsync(id);
+        return Ok(blocks);
+    }
+
+    [HttpPut("products/{id:long}/content-blocks")]
+    public async Task<IActionResult> SaveProductContentBlocks(long id, [FromBody] List<ProductContentBlockDto> contentBlocks)
+    {
+        var saved = await _productService.SaveProductContentBlocksAsync(id, contentBlocks);
+        _homeCacheService.Invalidate();
+        return Ok(saved);
+    }
+
+    [HttpPatch("products/{id:long}/pricing-strategy")]
+    public async Task<IActionResult> UpdatePricingStrategy(long id, [FromBody] UpdateProductPricingStrategyRequest request)
+    {
+        var updated = await _productService.UpdatePricingStrategyAsync(id, request.PricingStrategy);
+        _homeCacheService.Invalidate();
+        return Ok(updated);
+    }
+
+    // Product Search Operations
+    [HttpGet("products/search")]
+    public async Task<ActionResult<PagedResultDto<ProductCardDto>>> SearchProducts([FromQuery] ProductCatalogQueryParams query)
+    {
+        var result = await _productService.GetProductCardsPagedAsync(query);
+        return Ok(result);
+    }
+
+    [HttpGet("products/search/name")]
+    public async Task<IActionResult> SearchProductsByName(string name, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
+    {
+        var products = await _productService.SearchProductsByNameAsync(name, page, pageSize);
         return Ok(products);
     }
 
     [HttpGet("products/search/price")]
-    public async Task<IActionResult> SearchProductsByPriceRange(decimal minPrice, decimal maxPrice)
+    public async Task<IActionResult> SearchProductsByPriceRange(decimal minPrice, decimal maxPrice, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
-        var products = await _productService.SearchProductsByPriceRangeAsync(minPrice, maxPrice);
+        var products = await _productService.SearchProductsByPriceRangeAsync(minPrice, maxPrice, page, pageSize);
         return Ok(products);
     }
 
     [HttpGet("products/search/category")]
-    public async Task<IActionResult> SearchProductsByCategory(int categoryId)
+    public async Task<IActionResult> SearchProductsByCategory(int categoryId, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
-        var products = await _productService.SearchProductsByCategoryAsync(categoryId);
+        var products = await _productService.SearchProductsByCategoryAsync(categoryId, page, pageSize);
         return Ok(products);
     }
 

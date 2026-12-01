@@ -44,7 +44,7 @@ public sealed class BasketService : IBasketService
             .Include(p => p.Batches)
             .Include(p => p.Images))
             ?? throw new KeyNotFoundException($"Product with ID {productId} was not found.");
-        var unitPrice = product.Batches.FirstOrDefault()?.SellingPrice ?? 0;
+        var unitPrice = ProductPricingCalculator.ResolveDisplayPrice(product);
         var coverImage = product.Images
             .OrderByDescending(image => image.IsPrimary)
             .ThenBy(image => image.Id)
