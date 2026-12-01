@@ -14,15 +14,20 @@ public class ActivityController : ControllerBase
     public const int MaxSingleTrackBodyBytes = 16_384;
 
     private readonly IUserActivityService _activityService;
+    private readonly IActivityAnalyticsReadService _analyticsReadService;
     private readonly IActivityRollupService _rollupService;
 
     public ActivityController(
         IUserActivityService activityService,
+        IActivityAnalyticsReadService analyticsReadService,
         IActivityRollupService rollupService)
     {
         _activityService = activityService;
+        _analyticsReadService = analyticsReadService;
         _rollupService = rollupService;
     }
+
+    // ==================== CQRS WRITE PATH (NON-BLOCKING < 1ms) ====================
 
     /// <summary>
     /// Non-blocking batch ingestion endpoint (&lt; 1ms) matching bazaar-azad/src/lib/activity/transport.ts.
@@ -80,8 +85,98 @@ public class ActivityController : ControllerBase
         return Ok(result);
     }
 
+    // ==================== CQRS READ PATH (SUMMARY TABLES + 5-15m CACHE, < 20ms) ====================
+
     /// <summary>
-    /// Query tracked activities with filtering by platform, user (with stitched anonymous history),
+    /// Unified cached analytics dashboard payload for store-panel.
+    /// Reads exclusively from pre-aggregated summary tables (DailyFunnelMetrics, DailyProductMetrics,
+    /// DailySearchMetrics, DailyBannerMetrics, DailyWebVitals, DailyCampaignMetrics) — zero GROUP BY on raw UserActivities.
+    /// </summary>
+    [HttpGet("analytics/dashboard")]
+    public async Task<ActionResult<ActivityAnalyticsDashboardDto>> GetAnalyticsDashboard(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] int top = 20,
+        CancellationToken cancellationToken = default)
+    {
+        var dashboard = await _analyticsReadService.GetDashboardAsync(fromDate, toDate, top, cancellationToken);
+        return Ok(dashboard);
+    }
+
+    [HttpGet("analytics/funnel")]
+    [HttpGet("rollups/funnel")]
+    public async Task<ActionResult<IReadOnlyList<DailyFunnelMetricDto>>> GetFunnelMetrics(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await _analyticsReadService.GetFunnelMetricsAsync(fromDate, toDate, cancellationToken);
+        return Ok(rows);
+    }
+
+    [HttpGet("analytics/products")]
+    [HttpGet("rollups/products")]
+    public async Task<ActionResult<IReadOnlyList<DailyProductMetricDto>>> GetDailyProductMetrics(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await _analyticsReadService.GetProductMetricsAsync(fromDate, toDate, top, cancellationToken);
+        return Ok(rows);
+    }
+
+    [HttpGet("analytics/search")]
+    [HttpGet("rollups/search-terms")]
+    public async Task<ActionResult<IReadOnlyList<DailySearchMetricDto>>> GetDailySearchMetrics(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] int top = 50,
+        [FromQuery] bool zeroResultsOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await _analyticsReadService.GetSearchMetricsAsync(fromDate, toDate, top, zeroResultsOnly, cancellationToken);
+        return Ok(rows);
+    }
+
+    [HttpGet("analytics/banners")]
+    [HttpGet("rollups/banners")]
+    public async Task<ActionResult<IReadOnlyList<DailyBannerMetricDto>>> GetDailyBannerMetrics(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await _analyticsReadService.GetBannerMetricsAsync(fromDate, toDate, top, cancellationToken);
+        return Ok(rows);
+    }
+
+    [HttpGet("analytics/web-vitals")]
+    [HttpGet("rollups/web-vitals")]
+    public async Task<ActionResult<IReadOnlyList<DailyWebVitalDto>>> GetDailyWebVitals(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await _analyticsReadService.GetWebVitalsAsync(fromDate, toDate, cancellationToken);
+        return Ok(rows);
+    }
+
+    [HttpGet("analytics/campaigns")]
+    [HttpGet("rollups/campaigns")]
+    public async Task<ActionResult<IReadOnlyList<DailyCampaignMetricDto>>> GetDailyCampaignMetrics(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await _analyticsReadService.GetCampaignMetricsAsync(fromDate, toDate, cancellationToken);
+        return Ok(rows);
+    }
+
+    // ==================== RAW EXPLORER & ADMIN OPERATIONS ====================
+
+    /// <summary>
+    /// Query individual tracked activities with filtering by platform, user (with stitched anonymous history),
     /// anonymousId, session, eventType/action, entity, UTM campaign, and date range.
     /// </summary>
     [HttpGet]
@@ -92,7 +187,7 @@ public class ActivityController : ControllerBase
     }
 
     /// <summary>
-    /// Retrieve activity summary and behavioral aggregations (top viewed products, search keywords, action breakdown).
+    /// Legacy summary endpoint kept for backward compatibility (prefer GET /api/Activity/analytics/dashboard).
     /// </summary>
     [HttpGet("summary")]
     public async Task<ActionResult<UserActivitySummaryDto>> GetSummary(
@@ -106,48 +201,8 @@ public class ActivityController : ControllerBase
     }
 
     /// <summary>
-    /// Fast pre-aggregated daily product funnel metrics (impressions, clicks, views, cart adds, purchases, revenue).
-    /// </summary>
-    [HttpGet("rollups/products")]
-    public async Task<ActionResult<IReadOnlyList<DailyProductMetricDto>>> GetDailyProductMetrics(
-        [FromQuery] DateTime? fromDate,
-        [FromQuery] DateTime? toDate,
-        [FromQuery] int top = 50,
-        CancellationToken cancellationToken = default)
-    {
-        var rows = await _activityService.GetDailyProductMetricsAsync(fromDate, toDate, top, cancellationToken);
-        return Ok(rows);
-    }
-
-    /// <summary>
-    /// Fast pre-aggregated daily UTM campaign &amp; device attribution metrics.
-    /// </summary>
-    [HttpGet("rollups/campaigns")]
-    public async Task<ActionResult<IReadOnlyList<DailyCampaignMetricDto>>> GetDailyCampaignMetrics(
-        [FromQuery] DateTime? fromDate,
-        [FromQuery] DateTime? toDate,
-        CancellationToken cancellationToken = default)
-    {
-        var rows = await _activityService.GetDailyCampaignMetricsAsync(fromDate, toDate, cancellationToken);
-        return Ok(rows);
-    }
-
-    /// <summary>
-    /// Fast pre-aggregated daily search term demand and zero-result search metrics.
-    /// </summary>
-    [HttpGet("rollups/search-terms")]
-    public async Task<ActionResult<IReadOnlyList<DailySearchTermDto>>> GetDailySearchTerms(
-        [FromQuery] DateTime? fromDate,
-        [FromQuery] DateTime? toDate,
-        [FromQuery] int top = 50,
-        CancellationToken cancellationToken = default)
-    {
-        var rows = await _activityService.GetDailySearchTermsAsync(fromDate, toDate, top, cancellationToken);
-        return Ok(rows);
-    }
-
-    /// <summary>
-    /// On-demand trigger to recompute daily rollup tables for a given UTC date (defaults to today UTC).
+    /// On-demand trigger to recompute all summary tables for a given UTC date (defaults to today UTC)
+    /// and immediately invalidate cached dashboard responses.
     /// </summary>
     [HttpPost("rollups/run")]
     [Authorize(Roles = "Admin,Manager,Analytics,Developer")]

@@ -54,6 +54,22 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<DailyFunnelMetric>> GetDailyFunnelMetricsAsync(
+        DateTime fromDateUtc,
+        DateTime toDateUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var start = fromDateUtc.Date;
+        var end = toDateUtc.Date;
+
+        return await _context.Set<DailyFunnelMetric>()
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .OrderByDescending(x => x.MetricDateUtc)
+            .ThenByDescending(x => x.Sessions)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<DailyProductMetric>> GetDailyProductMetricsAsync(
         DateTime fromDateUtc,
         DateTime toDateUtc,
@@ -90,7 +106,7 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
             .ToListAsync(cancellationToken);
     }
 
-    public async Task<IReadOnlyList<DailySearchTerm>> GetDailySearchTermsAsync(
+    public async Task<IReadOnlyList<DailySearchMetric>> GetDailySearchMetricsAsync(
         DateTime fromDateUtc,
         DateTime toDateUtc,
         int top = 50,
@@ -99,12 +115,48 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
         var start = fromDateUtc.Date;
         var end = toDateUtc.Date;
 
-        return await _context.Set<DailySearchTerm>()
+        return await _context.Set<DailySearchMetric>()
             .AsNoTracking()
             .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
             .OrderByDescending(x => x.MetricDateUtc)
             .ThenByDescending(x => x.SearchCount)
             .Take(Math.Clamp(top, 1, 500))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DailyBannerMetric>> GetDailyBannerMetricsAsync(
+        DateTime fromDateUtc,
+        DateTime toDateUtc,
+        int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var start = fromDateUtc.Date;
+        var end = toDateUtc.Date;
+
+        return await _context.Set<DailyBannerMetric>()
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .OrderByDescending(x => x.MetricDateUtc)
+            .ThenByDescending(x => x.Clicks)
+            .ThenByDescending(x => x.Impressions)
+            .Take(Math.Clamp(top, 1, 500))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DailyWebVital>> GetDailyWebVitalsAsync(
+        DateTime fromDateUtc,
+        DateTime toDateUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var start = fromDateUtc.Date;
+        var end = toDateUtc.Date;
+
+        return await _context.Set<DailyWebVital>()
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .OrderByDescending(x => x.MetricDateUtc)
+            .ThenBy(x => x.MetricName)
+            .ThenBy(x => x.RouteGroup)
             .ToListAsync(cancellationToken);
     }
 

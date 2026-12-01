@@ -26,7 +26,10 @@ public interface IUserActivityRepository : IRepository<UserActivity, long>
     Task<int> GetActivitiesCountAsync(UserActivityQuery query, CancellationToken cancellationToken = default);
     Task<IReadOnlyDictionary<string, int>> GetActionCountsByPlatformAsync(string? platform, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<string>> GetLinkedAnonymousIdsAsync(string userId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DailyFunnelMetric>> GetDailyFunnelMetricsAsync(DateTime fromDateUtc, DateTime toDateUtc, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyProductMetric>> GetDailyProductMetricsAsync(DateTime fromDateUtc, DateTime toDateUtc, int top = 50, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyCampaignMetric>> GetDailyCampaignMetricsAsync(DateTime fromDateUtc, DateTime toDateUtc, CancellationToken cancellationToken = default);
-    Task<IReadOnlyList<DailySearchTerm>> GetDailySearchTermsAsync(DateTime fromDateUtc, DateTime toDateUtc, int top = 50, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DailySearchMetric>> GetDailySearchMetricsAsync(DateTime fromDateUtc, DateTime toDateUtc, int top = 50, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DailyBannerMetric>> GetDailyBannerMetricsAsync(DateTime fromDateUtc, DateTime toDateUtc, int top = 50, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DailyWebVital>> GetDailyWebVitalsAsync(DateTime fromDateUtc, DateTime toDateUtc, CancellationToken cancellationToken = default);
 }

@@ -398,6 +398,17 @@ public class UserActivityService : IUserActivityService
         };
     }
 
+    public async Task<IReadOnlyList<DailyFunnelMetricDto>> GetDailyFunnelMetricsAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        CancellationToken cancellationToken = default)
+    {
+        var end = (toDate ?? DateTime.UtcNow).Date;
+        var start = (fromDate ?? end.AddDays(-29)).Date;
+        var rows = await _unitOfWork.UserActivities.GetDailyFunnelMetricsAsync(start, end, cancellationToken);
+        return _mapper.Map<IReadOnlyList<DailyFunnelMetricDto>>(rows);
+    }
+
     public async Task<IReadOnlyList<DailyProductMetricDto>> GetDailyProductMetricsAsync(
         DateTime? fromDate = null,
         DateTime? toDate = null,
@@ -421,7 +432,7 @@ public class UserActivityService : IUserActivityService
         return _mapper.Map<IReadOnlyList<DailyCampaignMetricDto>>(rows);
     }
 
-    public async Task<IReadOnlyList<DailySearchTermDto>> GetDailySearchTermsAsync(
+    public async Task<IReadOnlyList<DailySearchMetricDto>> GetDailySearchMetricsAsync(
         DateTime? fromDate = null,
         DateTime? toDate = null,
         int top = 50,
@@ -429,7 +440,30 @@ public class UserActivityService : IUserActivityService
     {
         var end = (toDate ?? DateTime.UtcNow).Date;
         var start = (fromDate ?? end.AddDays(-29)).Date;
-        var rows = await _unitOfWork.UserActivities.GetDailySearchTermsAsync(start, end, Math.Clamp(top, 1, 200), cancellationToken);
-        return _mapper.Map<IReadOnlyList<DailySearchTermDto>>(rows);
+        var rows = await _unitOfWork.UserActivities.GetDailySearchMetricsAsync(start, end, Math.Clamp(top, 1, 200), cancellationToken);
+        return _mapper.Map<IReadOnlyList<DailySearchMetricDto>>(rows);
+    }
+
+    public async Task<IReadOnlyList<DailyBannerMetricDto>> GetDailyBannerMetricsAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var end = (toDate ?? DateTime.UtcNow).Date;
+        var start = (fromDate ?? end.AddDays(-29)).Date;
+        var rows = await _unitOfWork.UserActivities.GetDailyBannerMetricsAsync(start, end, Math.Clamp(top, 1, 200), cancellationToken);
+        return _mapper.Map<IReadOnlyList<DailyBannerMetricDto>>(rows);
+    }
+
+    public async Task<IReadOnlyList<DailyWebVitalDto>> GetDailyWebVitalsAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        CancellationToken cancellationToken = default)
+    {
+        var end = (toDate ?? DateTime.UtcNow).Date;
+        var start = (fromDate ?? end.AddDays(-29)).Date;
+        var rows = await _unitOfWork.UserActivities.GetDailyWebVitalsAsync(start, end, cancellationToken);
+        return _mapper.Map<IReadOnlyList<DailyWebVitalDto>>(rows);
     }
 }

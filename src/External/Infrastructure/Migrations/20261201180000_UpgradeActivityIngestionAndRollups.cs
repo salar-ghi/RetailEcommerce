@@ -224,6 +224,32 @@ public partial class _20261201180000_UpgradeActivityIngestionAndRollups : Migrat
             });
 
         migrationBuilder.CreateTable(
+            name: "DailyFunnelMetrics",
+            columns: table => new
+            {
+                Id = table.Column<long>(type: "bigint", nullable: false)
+                    .Annotation("SqlServer:Identity", "1, 1"),
+                MetricDateUtc = table.Column<DateTime>(type: "date", nullable: false),
+                DeviceType = table.Column<string>(type: "nvarchar(20)", maxLength: 20, nullable: false),
+                UtmSource = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
+                Sessions = table.Column<int>(type: "int", nullable: false),
+                PageViews = table.Column<int>(type: "int", nullable: false),
+                ProductViews = table.Column<int>(type: "int", nullable: false),
+                AddToCartSessions = table.Column<int>(type: "int", nullable: false),
+                AddToCartEvents = table.Column<int>(type: "int", nullable: false),
+                CheckoutStepSessions = table.Column<int>(type: "int", nullable: false),
+                CheckoutSteps = table.Column<int>(type: "int", nullable: false),
+                PurchaseSessions = table.Column<int>(type: "int", nullable: false),
+                PurchaseCount = table.Column<int>(type: "int", nullable: false),
+                PurchaseRevenue = table.Column<decimal>(type: "decimal(18,2)", precision: 18, scale: 2, nullable: false),
+                UpdatedAtUtc = table.Column<DateTime>(type: "datetime2", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_DailyFunnelMetrics", x => x.Id);
+            });
+
+        migrationBuilder.CreateTable(
             name: "DailyProductMetrics",
             columns: table => new
             {
@@ -250,6 +276,70 @@ public partial class _20261201180000_UpgradeActivityIngestionAndRollups : Migrat
             });
 
         migrationBuilder.CreateTable(
+            name: "DailySearchMetrics",
+            columns: table => new
+            {
+                Id = table.Column<long>(type: "bigint", nullable: false)
+                    .Annotation("SqlServer:Identity", "1, 1"),
+                MetricDateUtc = table.Column<DateTime>(type: "date", nullable: false),
+                SearchTerm = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: false),
+                SearchCount = table.Column<int>(type: "int", nullable: false),
+                ZeroResultCount = table.Column<int>(type: "int", nullable: false),
+                ClickThroughCount = table.Column<int>(type: "int", nullable: false),
+                UniqueSessions = table.Column<int>(type: "int", nullable: false),
+                UpdatedAtUtc = table.Column<DateTime>(type: "datetime2", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_DailySearchMetrics", x => x.Id);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "DailyBannerMetrics",
+            columns: table => new
+            {
+                Id = table.Column<long>(type: "bigint", nullable: false)
+                    .Annotation("SqlServer:Identity", "1, 1"),
+                MetricDateUtc = table.Column<DateTime>(type: "date", nullable: false),
+                BannerId = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
+                Placement = table.Column<string>(type: "nvarchar(100)", maxLength: 100, nullable: false),
+                DeviceType = table.Column<string>(type: "nvarchar(20)", maxLength: 20, nullable: false),
+                Impressions = table.Column<int>(type: "int", nullable: false),
+                Clicks = table.Column<int>(type: "int", nullable: false),
+                UniqueSessions = table.Column<int>(type: "int", nullable: false),
+                UpdatedAtUtc = table.Column<DateTime>(type: "datetime2", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_DailyBannerMetrics", x => x.Id);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "DailyWebVitals",
+            columns: table => new
+            {
+                Id = table.Column<long>(type: "bigint", nullable: false)
+                    .Annotation("SqlServer:Identity", "1, 1"),
+                MetricDateUtc = table.Column<DateTime>(type: "date", nullable: false),
+                MetricName = table.Column<string>(type: "nvarchar(32)", maxLength: 32, nullable: false),
+                RouteGroup = table.Column<string>(type: "nvarchar(64)", maxLength: 64, nullable: false),
+                DeviceType = table.Column<string>(type: "nvarchar(20)", maxLength: 20, nullable: false),
+                SampleCount = table.Column<int>(type: "int", nullable: false),
+                AvgValue = table.Column<double>(type: "float", nullable: false),
+                P50Value = table.Column<double>(type: "float", nullable: false),
+                P75Value = table.Column<double>(type: "float", nullable: false),
+                P95Value = table.Column<double>(type: "float", nullable: false),
+                GoodCount = table.Column<int>(type: "int", nullable: false),
+                NeedsImprovementCount = table.Column<int>(type: "int", nullable: false),
+                PoorCount = table.Column<int>(type: "int", nullable: false),
+                UpdatedAtUtc = table.Column<DateTime>(type: "datetime2", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_DailyWebVitals", x => x.Id);
+            });
+
+        migrationBuilder.CreateTable(
             name: "DailyCampaignMetrics",
             columns: table => new
             {
@@ -273,25 +363,6 @@ public partial class _20261201180000_UpgradeActivityIngestionAndRollups : Migrat
                 table.PrimaryKey("PK_DailyCampaignMetrics", x => x.Id);
             });
 
-        migrationBuilder.CreateTable(
-            name: "DailySearchTerms",
-            columns: table => new
-            {
-                Id = table.Column<long>(type: "bigint", nullable: false)
-                    .Annotation("SqlServer:Identity", "1, 1"),
-                MetricDateUtc = table.Column<DateTime>(type: "date", nullable: false),
-                SearchTerm = table.Column<string>(type: "nvarchar(200)", maxLength: 200, nullable: false),
-                SearchCount = table.Column<int>(type: "int", nullable: false),
-                ZeroResultCount = table.Column<int>(type: "int", nullable: false),
-                ClickThroughCount = table.Column<int>(type: "int", nullable: false),
-                UniqueSessions = table.Column<int>(type: "int", nullable: false),
-                UpdatedAtUtc = table.Column<DateTime>(type: "datetime2", nullable: false)
-            },
-            constraints: table =>
-            {
-                table.PrimaryKey("PK_DailySearchTerms", x => x.Id);
-            });
-
         migrationBuilder.CreateIndex(
             name: "IX_UserAnonymousLinks_UserId",
             table: "UserAnonymousLinks",
@@ -301,6 +372,12 @@ public partial class _20261201180000_UpgradeActivityIngestionAndRollups : Migrat
             name: "UX_UserAnonymousLinks_AnonymousId_UserId",
             table: "UserAnonymousLinks",
             columns: new[] { "AnonymousId", "UserId" },
+            unique: true);
+
+        migrationBuilder.CreateIndex(
+            name: "UX_DailyFunnelMetrics_Date_Device_Source",
+            table: "DailyFunnelMetrics",
+            columns: new[] { "MetricDateUtc", "DeviceType", "UtmSource" },
             unique: true);
 
         migrationBuilder.CreateIndex(
@@ -315,24 +392,39 @@ public partial class _20261201180000_UpgradeActivityIngestionAndRollups : Migrat
             unique: true);
 
         migrationBuilder.CreateIndex(
-            name: "UX_DailyCampaignMetrics_Date_Utm_Device",
-            table: "DailyCampaignMetrics",
-            columns: new[] { "MetricDateUtc", "UtmSource", "UtmMedium", "UtmCampaign", "DeviceType" },
+            name: "UX_DailySearchMetrics_Date_Term",
+            table: "DailySearchMetrics",
+            columns: new[] { "MetricDateUtc", "SearchTerm" },
             unique: true);
 
         migrationBuilder.CreateIndex(
-            name: "UX_DailySearchTerms_Date_Term",
-            table: "DailySearchTerms",
-            columns: new[] { "MetricDateUtc", "SearchTerm" },
+            name: "UX_DailyBannerMetrics_Date_Banner_Placement_Device",
+            table: "DailyBannerMetrics",
+            columns: new[] { "MetricDateUtc", "BannerId", "Placement", "DeviceType" },
+            unique: true);
+
+        migrationBuilder.CreateIndex(
+            name: "UX_DailyWebVitals_Date_Metric_Route_Device",
+            table: "DailyWebVitals",
+            columns: new[] { "MetricDateUtc", "MetricName", "RouteGroup", "DeviceType" },
+            unique: true);
+
+        migrationBuilder.CreateIndex(
+            name: "UX_DailyCampaignMetrics_Date_Utm_Device",
+            table: "DailyCampaignMetrics",
+            columns: new[] { "MetricDateUtc", "UtmSource", "UtmMedium", "UtmCampaign", "DeviceType" },
             unique: true);
     }
 
     /// <inheritdoc />
     protected override void Down(MigrationBuilder migrationBuilder)
     {
+        migrationBuilder.DropTable(name: "DailyBannerMetrics");
         migrationBuilder.DropTable(name: "DailyCampaignMetrics");
+        migrationBuilder.DropTable(name: "DailyFunnelMetrics");
         migrationBuilder.DropTable(name: "DailyProductMetrics");
-        migrationBuilder.DropTable(name: "DailySearchTerms");
+        migrationBuilder.DropTable(name: "DailySearchMetrics");
+        migrationBuilder.DropTable(name: "DailyWebVitals");
         migrationBuilder.DropTable(name: "UserAnonymousLinks");
 
         migrationBuilder.DropIndex(name: "UX_UserActivities_EventId", table: "UserActivities");

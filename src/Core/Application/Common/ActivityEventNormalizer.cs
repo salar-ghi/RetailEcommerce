@@ -42,6 +42,8 @@ public static class ActivityEventNormalizer
         "promo_code_attempt",
         "purchase",
         "user_identify",
+        "web_vital",
+        "web_vitals",
         // Legacy / store-panel actions preserved for backward compatibility
         "search",
         "filter_category",
@@ -76,7 +78,9 @@ public static class ActivityEventNormalizer
         "cart",
         "checkout",
         "user",
-        "brand"
+        "brand",
+        "web_vital",
+        "page"
     };
 
     private static readonly HashSet<string> AllowedDeviceTypes = new(StringComparer.Ordinal)

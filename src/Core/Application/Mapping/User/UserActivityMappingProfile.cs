@@ -6,8 +6,11 @@ public class UserActivityMappingProfile : IRegister
     {
         config.NewConfig<UserActivity, UserActivityDto>();
         config.NewConfig<TrackUserActivityDto, UserActivity>();
+        config.NewConfig<DailyFunnelMetric, DailyFunnelMetricDto>();
         config.NewConfig<DailyProductMetric, DailyProductMetricDto>();
         config.NewConfig<DailyCampaignMetric, DailyCampaignMetricDto>();
-        config.NewConfig<DailySearchTerm, DailySearchTermDto>();
+        config.NewConfig<DailySearchMetric, DailySearchMetricDto>();
+        config.NewConfig<DailyBannerMetric, DailyBannerMetricDto>();
+        config.NewConfig<DailyWebVital, DailyWebVitalDto>();
     }
 }

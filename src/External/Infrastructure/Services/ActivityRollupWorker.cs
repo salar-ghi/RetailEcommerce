@@ -6,16 +6,25 @@ using Microsoft.Extensions.Logging;
 namespace Infrastructure.Services;
 
 /// <summary>
-/// Nightly scheduled BackgroundService that rolls up the previous UTC day's raw
-/// UserActivities into DailyProductMetrics, DailyCampaignMetrics, and DailySearchTerms
-/// and enforces >90-day raw event retention.
+/// Periodic CQRS rollup worker running every 15-60 minutes (default 30 min) so
+/// store-panel analytics dashboards read fresh pre-aggregated summary tables
+/// without ever running GROUP BY over raw UserActivities. Also runs daily
+/// raw-event retention cleanup (60-90 days) once per UTC day.
 /// </summary>
 public sealed class ActivityRollupWorker : BackgroundService
 {
+    public const int DefaultRollupIntervalMinutes = 30;
+    public const int MinRollupIntervalMinutes = 15;
+    public const int MaxRollupIntervalMinutes = 60;
+    public const int DefaultRetentionDays = 90;
+
     private readonly IActivityRollupService _rollupService;
     private readonly ILogger<ActivityRollupWorker> _logger;
     private readonly bool _enabled;
+    private readonly TimeSpan _rollupInterval;
     private readonly int _retentionDays;
+    private DateTime? _lastPurgeDateUtc;
+    private bool _hasRolledYesterdayOnce;
 
     public ActivityRollupWorker(
         IActivityRollupService rollupService,
@@ -24,9 +33,18 @@ public sealed class ActivityRollupWorker : BackgroundService
     {
         _rollupService = rollupService;
         _logger = logger;
-        _enabled = configuration?.GetValue<bool?>("ActivityTracking:EnableNightlyRollup") ?? true;
-        _retentionDays = configuration?.GetValue<int?>("ActivityTracking:RetentionDays") ?? 90;
+        _enabled = configuration?.GetValue<bool?>("ActivityTracking:EnableRollups")
+            ?? configuration?.GetValue<bool?>("ActivityTracking:EnableNightlyRollup")
+            ?? true;
+
+        var configuredMinutes = configuration?.GetValue<int?>("ActivityTracking:RollupIntervalMinutes") ?? DefaultRollupIntervalMinutes;
+        _rollupInterval = TimeSpan.FromMinutes(Math.Clamp(configuredMinutes, MinRollupIntervalMinutes, MaxRollupIntervalMinutes));
+
+        var configuredRetention = configuration?.GetValue<int?>("ActivityTracking:RetentionDays") ?? DefaultRetentionDays;
+        _retentionDays = configuredRetention <= 0 ? 0 : Math.Clamp(configuredRetention, 60, 365);
     }
+
+    public TimeSpan RollupInterval => _rollupInterval;
 
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -36,50 +54,60 @@ public sealed class ActivityRollupWorker : BackgroundService
             return;
         }
 
-        while (!stoppingToken.IsCancellationRequested)
+        // Wait briefly after startup so DB seeding/migrations finish cleanly before first rollup.
+        try
         {
-            var delay = ComputeDelayUntilNextRunUtc(DateTime.UtcNow);
-            try
-            {
-                await Task.Delay(delay, stoppingToken);
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-
-            try
-            {
-                var yesterdayUtc = DateTime.UtcNow.Date.AddDays(-1);
-                await _rollupService.AggregateDateAsync(yesterdayUtc, stoppingToken);
-
-                if (_retentionDays > 0)
-                {
-                    var purged = await _rollupService.PurgeExpiredRawEventsAsync(_retentionDays, 5000, stoppingToken);
-                    if (purged > 0)
-                    {
-                        _logger.LogInformation("Purged {Count} raw UserActivities older than {Days} days.", purged, _retentionDays);
-                    }
-                }
-            }
-            catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
-            {
-                break;
-            }
-            catch (Exception ex)
-            {
-                _logger.LogError(ex, "Nightly ActivityRollupWorker execution failed.");
-            }
+            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
         }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            return;
+        }
+
+        using var timer = new PeriodicTimer(_rollupInterval);
+
+        do
+        {
+            await RunCycleSafeAsync(stoppingToken);
+        }
+        while (!stoppingToken.IsCancellationRequested && await timer.WaitForNextTickAsync(stoppingToken));
     }
 
-    /// <summary>
-    /// Targets 02:15 UTC daily so yesterday's late-arriving clock-clamped events have settled.
-    /// </summary>
-    internal static TimeSpan ComputeDelayUntilNextRunUtc(DateTime utcNow)
+    private async Task RunCycleSafeAsync(CancellationToken stoppingToken)
     {
-        var targetToday = utcNow.Date.AddHours(2).AddMinutes(15);
-        var nextRun = utcNow < targetToday ? targetToday : targetToday.AddDays(1);
-        return nextRun - utcNow;
+        try
+        {
+            var nowUtc = DateTime.UtcNow;
+            var todayUtc = nowUtc.Date;
+
+            // Always roll up today's UTC summary tables every 15-60 minutes.
+            await _rollupService.AggregateDateAsync(todayUtc, stoppingToken);
+
+            // Finalize yesterday's summary tables on first cycle after startup or during the first 90 minutes of a new UTC day.
+            if (!_hasRolledYesterdayOnce || nowUtc.TimeOfDay <= TimeSpan.FromMinutes(90))
+            {
+                await _rollupService.AggregateDateAsync(todayUtc.AddDays(-1), stoppingToken);
+                _hasRolledYesterdayOnce = true;
+            }
+
+            // Run raw retention cleanup once per UTC day.
+            if (_retentionDays > 0 && _lastPurgeDateUtc != todayUtc)
+            {
+                var purged = await _rollupService.PurgeExpiredRawEventsAsync(_retentionDays, 5000, stoppingToken);
+                _lastPurgeDateUtc = todayUtc;
+                if (purged > 0)
+                {
+                    _logger.LogInformation("Purged {Count} raw UserActivities older than {Days} days.", purged, _retentionDays);
+                }
+            }
+        }
+        catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
+        {
+            // Normal shutdown
+        }
+        catch (Exception ex)
+        {
+            _logger.LogError(ex, "Scheduled ActivityRollupWorker cycle failed.");
+        }
     }
 }

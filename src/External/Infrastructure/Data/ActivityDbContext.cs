@@ -6,16 +6,19 @@ namespace Infrastructure.Data;
 
 /// <summary>
 /// Dedicated lightweight DbContext pooled separately from AppDbContext so
-/// high-throughput background activity writes and nightly rollups never
-/// contend with request-scoped Order/Basket transactions or AuditInterceptor.
+/// high-throughput background activity writes, periodic rollups, and analytics reads
+/// never contend with request-scoped Order/Basket transactions or AuditInterceptor.
 /// </summary>
 public class ActivityDbContext : DbContext
 {
     public DbSet<UserActivity> UserActivities { get; set; } = null!;
     public DbSet<UserAnonymousLink> UserAnonymousLinks { get; set; } = null!;
+    public DbSet<DailyFunnelMetric> DailyFunnelMetrics { get; set; } = null!;
     public DbSet<DailyProductMetric> DailyProductMetrics { get; set; } = null!;
+    public DbSet<DailySearchMetric> DailySearchMetrics { get; set; } = null!;
+    public DbSet<DailyBannerMetric> DailyBannerMetrics { get; set; } = null!;
+    public DbSet<DailyWebVital> DailyWebVitals { get; set; } = null!;
     public DbSet<DailyCampaignMetric> DailyCampaignMetrics { get; set; } = null!;
-    public DbSet<DailySearchTerm> DailySearchTerms { get; set; } = null!;
 
     public ActivityDbContext(DbContextOptions<ActivityDbContext> options) : base(options) { }
 
@@ -23,8 +26,11 @@ public class ActivityDbContext : DbContext
     {
         modelBuilder.ApplyConfiguration(new UserActivityConfiguration());
         modelBuilder.ApplyConfiguration(new UserAnonymousLinkConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyFunnelMetricConfiguration());
         modelBuilder.ApplyConfiguration(new DailyProductMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailySearchMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyBannerMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyWebVitalConfiguration());
         modelBuilder.ApplyConfiguration(new DailyCampaignMetricConfiguration());
-        modelBuilder.ApplyConfiguration(new DailySearchTermConfiguration());
     }
 }

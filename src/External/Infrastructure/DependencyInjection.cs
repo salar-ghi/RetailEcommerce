@@ -153,8 +153,10 @@ public static class DependencyInjection
         services.AddScoped<IImageHelper, ImageHelper>();
         services.AddSingleton<IActivityIngestionQueue>(_ =>
             new ActivityIngestionQueue(configuration.GetValue<int?>("ActivityTracking:QueueCapacity") ?? ActivityIngestionQueue.DefaultCapacity));
+        services.AddSingleton<IActivityAnalyticsCache, ActivityAnalyticsCache>();
         services.AddSingleton<IActivityBatchWriter, ActivityBatchWriter>();
         services.AddSingleton<IActivityRollupService, ActivityRollupService>();
+        services.AddSingleton<IActivityAnalyticsReadService, ActivityAnalyticsReadService>();
         services.AddHostedService<DatabaseSeederHostedService>();
         services.AddHostedService<ActivityIngestionWorker>();
         services.AddHostedService<ActivityRollupWorker>();
