@@ -71,6 +71,52 @@ builder.Services.Configure<Microsoft.AspNetCore.ResponseCompression.GzipCompress
     options.Level = System.IO.Compression.CompressionLevel.Fastest;
 });
 
+// Per-IP / per-session sliding-window rate limiter protecting non-blocking activity batch ingestion
+builder.Services.AddRateLimiter(options =>
+{
+    options.RejectionStatusCode = StatusCodes.Status429TooManyRequests;
+    options.OnRejected = async (context, cancellationToken) =>
+    {
+        context.HttpContext.Response.StatusCode = StatusCodes.Status429TooManyRequests;
+        context.HttpContext.Response.Headers.RetryAfter = "60";
+        context.HttpContext.Response.ContentType = "application/json";
+
+        var response = new ApiErrorResponse
+        {
+            StatusCode = StatusCodes.Status429TooManyRequests,
+            ErrorCode = ErrorCodes.BadRequest,
+            Message = "Too many activity batch requests. Please retry shortly.",
+            TraceId = context.HttpContext.TraceIdentifier,
+            Path = context.HttpContext.Request.Path
+        };
+
+        await context.HttpContext.Response.WriteAsync(
+            JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web)),
+            cancellationToken);
+    };
+
+    options.AddPolicy("ActivityBatchPolicy", httpContext =>
+    {
+        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var sessionHeader = httpContext.Request.Headers["X-Activity-Session"].FirstOrDefault();
+        var partitionKey = string.IsNullOrWhiteSpace(sessionHeader)
+            ? remoteIp
+            : $"{remoteIp}:{sessionHeader}";
+
+        return System.Threading.RateLimiting.RateLimitPartition.GetSlidingWindowLimiter(
+            partitionKey,
+            _ => new System.Threading.RateLimiting.SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = builder.Configuration.GetValue<int?>("ActivityTracking:RateLimitPerMinute") ?? 30,
+                Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6,
+                QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
+});
+
 // Add CORS configuration supporting both bazarazad.shop and bzarazad.shop domains
 builder.Services.AddCors(options =>
 {
@@ -278,6 +324,7 @@ app.UseResponseCompression();
 
 app.UseRouting();
 app.UseCors("AllowSpecificOrigins");
+app.UseRateLimiter();
 app.UseAuthentication();
 app.UseAuthorization();
 app.MapControllers();

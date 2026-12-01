@@ -19,6 +19,10 @@ public class AppDbContext : DbContext
     public DbSet<UserRole> UserRoles { get; set; }
     public DbSet<UserAddress> UserAddresses { get; set; }
     public DbSet<UserActivity> UserActivities { get; set; }
+    public DbSet<UserAnonymousLink> UserAnonymousLinks { get; set; }
+    public DbSet<DailyProductMetric> DailyProductMetrics { get; set; }
+    public DbSet<DailyCampaignMetric> DailyCampaignMetrics { get; set; }
+    public DbSet<DailySearchTerm> DailySearchTerms { get; set; }
 
     public DbSet<Product> Products { get; set; }
     public DbSet<ProductAttribute> ProductAttributes { get; set; }
@@ -84,6 +88,10 @@ public class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new RoleConfiguration());
         modelBuilder.ApplyConfiguration(new UserAddressConfiguration());
         modelBuilder.ApplyConfiguration(new UserActivityConfiguration());
+        modelBuilder.ApplyConfiguration(new UserAnonymousLinkConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyProductMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyCampaignMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailySearchTermConfiguration());
         modelBuilder.ApplyConfiguration(new OrderConfiguration());
         modelBuilder.ApplyConfiguration(new OrderItemConfiguration());
         modelBuilder.ApplyConfiguration(new ProductAttributeConfiguration());

@@ -9,7 +9,8 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
         var dbQuery = BuildFilterQuery(query);
 
         return await dbQuery
-            .OrderByDescending(x => x.CreatedTime)
+            .OrderByDescending(x => x.OccurredAtUtc)
+            .ThenByDescending(x => x.CreatedTime)
             .Skip((query.Page - 1) * query.PageSize)
             .Take(query.PageSize)
             .AsNoTracking()
@@ -23,16 +24,16 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
 
     public async Task<IReadOnlyDictionary<string, int>> GetActionCountsByPlatformAsync(string? platform, DateTime? fromDate, DateTime? toDate, CancellationToken cancellationToken = default)
     {
-        var dbQuery = _context.Set<UserActivity>().AsQueryable();
+        var dbQuery = _context.Set<UserActivity>().AsNoTracking().Where(x => !x.IsDeleted);
 
         if (!string.IsNullOrWhiteSpace(platform))
             dbQuery = dbQuery.Where(x => x.Platform == platform);
 
         if (fromDate.HasValue)
-            dbQuery = dbQuery.Where(x => x.CreatedTime >= fromDate.Value);
+            dbQuery = dbQuery.Where(x => x.OccurredAtUtc >= fromDate.Value || x.CreatedTime >= fromDate.Value);
 
         if (toDate.HasValue)
-            dbQuery = dbQuery.Where(x => x.CreatedTime <= toDate.Value);
+            dbQuery = dbQuery.Where(x => x.OccurredAtUtc <= toDate.Value || x.CreatedTime <= toDate.Value);
 
         return await dbQuery
             .GroupBy(x => x.Action)
@@ -40,21 +41,107 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
             .ToDictionaryAsync(x => x.Action, x => x.Count, cancellationToken);
     }
 
+    public async Task<IReadOnlyList<string>> GetLinkedAnonymousIdsAsync(string userId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId))
+            return Array.Empty<string>();
+
+        return await _context.Set<UserAnonymousLink>()
+            .AsNoTracking()
+            .Where(l => l.UserId == userId)
+            .Select(l => l.AnonymousId)
+            .Distinct()
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DailyProductMetric>> GetDailyProductMetricsAsync(
+        DateTime fromDateUtc,
+        DateTime toDateUtc,
+        int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var start = fromDateUtc.Date;
+        var end = toDateUtc.Date;
+
+        return await _context.Set<DailyProductMetric>()
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .OrderByDescending(x => x.MetricDateUtc)
+            .ThenByDescending(x => x.PurchaseRevenue)
+            .ThenByDescending(x => x.Views)
+            .Take(Math.Clamp(top, 1, 500))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DailyCampaignMetric>> GetDailyCampaignMetricsAsync(
+        DateTime fromDateUtc,
+        DateTime toDateUtc,
+        CancellationToken cancellationToken = default)
+    {
+        var start = fromDateUtc.Date;
+        var end = toDateUtc.Date;
+
+        return await _context.Set<DailyCampaignMetric>()
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .OrderByDescending(x => x.MetricDateUtc)
+            .ThenByDescending(x => x.PurchaseRevenue)
+            .ThenByDescending(x => x.Sessions)
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<DailySearchTerm>> GetDailySearchTermsAsync(
+        DateTime fromDateUtc,
+        DateTime toDateUtc,
+        int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var start = fromDateUtc.Date;
+        var end = toDateUtc.Date;
+
+        return await _context.Set<DailySearchTerm>()
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .OrderByDescending(x => x.MetricDateUtc)
+            .ThenByDescending(x => x.SearchCount)
+            .Take(Math.Clamp(top, 1, 500))
+            .ToListAsync(cancellationToken);
+    }
+
     private IQueryable<UserActivity> BuildFilterQuery(UserActivityQuery query)
     {
-        var dbQuery = _context.Set<UserActivity>().AsQueryable();
+        var dbQuery = _context.Set<UserActivity>().AsNoTracking().Where(x => !x.IsDeleted);
 
         if (!string.IsNullOrWhiteSpace(query.Platform))
             dbQuery = dbQuery.Where(x => x.Platform == query.Platform);
 
         if (!string.IsNullOrWhiteSpace(query.UserId))
-            dbQuery = dbQuery.Where(x => x.UserId == query.UserId);
+        {
+            if (query.IncludeStitchedAnonymous)
+            {
+                var linkedAnonymousIds = _context.Set<UserAnonymousLink>()
+                    .Where(l => l.UserId == query.UserId)
+                    .Select(l => l.AnonymousId);
+
+                dbQuery = dbQuery.Where(x =>
+                    x.UserId == query.UserId ||
+                    (x.AnonymousId != null && linkedAnonymousIds.Contains(x.AnonymousId)));
+            }
+            else
+            {
+                dbQuery = dbQuery.Where(x => x.UserId == query.UserId);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.AnonymousId))
+            dbQuery = dbQuery.Where(x => x.AnonymousId == query.AnonymousId);
 
         if (!string.IsNullOrWhiteSpace(query.SessionId))
             dbQuery = dbQuery.Where(x => x.SessionId == query.SessionId);
 
-        if (!string.IsNullOrWhiteSpace(query.Action))
-            dbQuery = dbQuery.Where(x => x.Action == query.Action);
+        var eventTypeFilter = !string.IsNullOrWhiteSpace(query.EventType) ? query.EventType : query.Action;
+        if (!string.IsNullOrWhiteSpace(eventTypeFilter))
+            dbQuery = dbQuery.Where(x => x.EventType == eventTypeFilter || x.Action == eventTypeFilter);
 
         if (!string.IsNullOrWhiteSpace(query.EntityType))
             dbQuery = dbQuery.Where(x => x.EntityType == query.EntityType);
@@ -62,11 +149,20 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
         if (!string.IsNullOrWhiteSpace(query.EntityId))
             dbQuery = dbQuery.Where(x => x.EntityId == query.EntityId);
 
+        if (!string.IsNullOrWhiteSpace(query.DeviceType))
+            dbQuery = dbQuery.Where(x => x.DeviceType == query.DeviceType);
+
+        if (!string.IsNullOrWhiteSpace(query.UtmSource))
+            dbQuery = dbQuery.Where(x => x.UtmSource == query.UtmSource);
+
+        if (!string.IsNullOrWhiteSpace(query.UtmCampaign))
+            dbQuery = dbQuery.Where(x => x.UtmCampaign == query.UtmCampaign);
+
         if (query.FromDate.HasValue)
-            dbQuery = dbQuery.Where(x => x.CreatedTime >= query.FromDate.Value);
+            dbQuery = dbQuery.Where(x => x.OccurredAtUtc >= query.FromDate.Value);
 
         if (query.ToDate.HasValue)
-            dbQuery = dbQuery.Where(x => x.CreatedTime <= query.ToDate.Value);
+            dbQuery = dbQuery.Where(x => x.OccurredAtUtc <= query.ToDate.Value);
 
         return dbQuery;
     }

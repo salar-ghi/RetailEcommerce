@@ -24,6 +24,21 @@ public static class DependencyInjection
             options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
         });
 
+        // Dedicated pooled DbContextFactory for non-blocking activity batch writes & rollups
+        // (isolated from request-scoped Order/Basket transactions and AuditInterceptor).
+        services.AddPooledDbContextFactory<ActivityDbContext>(options =>
+        {
+            options.UseSqlServer(connectionString,
+                sqlServerOptionsAction: sqlOptions =>
+                {
+                    sqlOptions.EnableRetryOnFailure(
+                        maxRetryCount: 3,
+                        maxRetryDelay: TimeSpan.FromMilliseconds(50),
+                        errorNumbersToAdd: null);
+                });
+            options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
+        });
+
         // Redis Distributed Cache - Singleton (shared across app lifetime)
         services.AddStackExchangeRedisCache(options =>
         {
@@ -136,7 +151,13 @@ public static class DependencyInjection
         services.AddScoped<RedisCacheService>();
 
         services.AddScoped<IImageHelper, ImageHelper>();
+        services.AddSingleton<IActivityIngestionQueue>(_ =>
+            new ActivityIngestionQueue(configuration.GetValue<int?>("ActivityTracking:QueueCapacity") ?? ActivityIngestionQueue.DefaultCapacity));
+        services.AddSingleton<IActivityBatchWriter, ActivityBatchWriter>();
+        services.AddSingleton<IActivityRollupService, ActivityRollupService>();
         services.AddHostedService<DatabaseSeederHostedService>();
+        services.AddHostedService<ActivityIngestionWorker>();
+        services.AddHostedService<ActivityRollupWorker>();
         return services;
     }
 }
