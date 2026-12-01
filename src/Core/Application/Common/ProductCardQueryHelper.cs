@@ -38,63 +38,139 @@ public static class ProductCardQueryHelper
         return normalizedSort switch
         {
             "price_asc" => query
-                .OrderBy(p => p.PricingStrategy == "latest"
+                .OrderBy(p => p.PricingStrategy == "latest" || p.PricingStrategy == "lifo"
                     ? (p.Batches
-                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
                         .OrderByDescending(b => b.EffectiveDate)
+                        .ThenByDescending(b => b.CreatedTime)
                         .ThenByDescending(b => b.Id)
                         .Select(b => (decimal?)b.SellingPrice)
                         .FirstOrDefault()
                       ?? p.Batches
                         .Where(b => !b.IsDeleted)
                         .OrderByDescending(b => b.EffectiveDate)
+                        .ThenByDescending(b => b.CreatedTime)
                         .ThenByDescending(b => b.Id)
                         .Select(b => (decimal?)b.SellingPrice)
                         .FirstOrDefault()
                       ?? 0m)
-                    : (p.Batches
-                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                        .OrderBy(b => b.EffectiveDate)
-                        .ThenBy(b => b.Id)
-                        .Select(b => (decimal?)b.SellingPrice)
-                        .FirstOrDefault()
-                      ?? p.Batches
-                        .Where(b => !b.IsDeleted)
-                        .OrderBy(b => b.EffectiveDate)
-                        .ThenBy(b => b.Id)
-                        .Select(b => (decimal?)b.SellingPrice)
-                        .FirstOrDefault()
-                      ?? 0m))
+                    : p.PricingStrategy == "highest"
+                        ? (p.Batches
+                            .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                            .Select(b => (decimal?)b.SellingPrice)
+                            .Max()
+                          ?? p.Batches
+                            .Where(b => !b.IsDeleted)
+                            .Select(b => (decimal?)b.SellingPrice)
+                            .Max()
+                          ?? 0m)
+                        : p.PricingStrategy == "lowest"
+                            ? (p.Batches
+                                .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                .Select(b => (decimal?)b.SellingPrice)
+                                .Min()
+                              ?? p.Batches
+                                .Where(b => !b.IsDeleted)
+                                .Select(b => (decimal?)b.SellingPrice)
+                                .Min()
+                              ?? 0m)
+                            : p.PricingStrategy == "average"
+                                ? ((p.Batches
+                                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                    .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0) > 0
+                                    ? (p.Batches
+                                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                        .Sum(b => (decimal?)(b.SellingPrice * (b.Quantity - b.SoldQuantity))) ?? 0m)
+                                      / (p.Batches
+                                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                        .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 1)
+                                    : (p.Batches
+                                        .Where(b => !b.IsDeleted)
+                                        .Select(b => (decimal?)b.SellingPrice)
+                                        .Average() ?? 0m))
+                                : (p.Batches
+                                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                    .OrderBy(b => b.EffectiveDate)
+                                    .ThenBy(b => b.CreatedTime)
+                                    .ThenBy(b => b.Id)
+                                    .Select(b => (decimal?)b.SellingPrice)
+                                    .FirstOrDefault()
+                                  ?? p.Batches
+                                    .Where(b => !b.IsDeleted)
+                                    .OrderBy(b => b.EffectiveDate)
+                                    .ThenBy(b => b.CreatedTime)
+                                    .ThenBy(b => b.Id)
+                                    .Select(b => (decimal?)b.SellingPrice)
+                                    .FirstOrDefault()
+                                  ?? 0m))
                 .ThenByDescending(p => p.Id),
 
             "price_desc" => query
-                .OrderByDescending(p => p.PricingStrategy == "latest"
+                .OrderByDescending(p => p.PricingStrategy == "latest" || p.PricingStrategy == "lifo"
                     ? (p.Batches
-                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
+                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
                         .OrderByDescending(b => b.EffectiveDate)
+                        .ThenByDescending(b => b.CreatedTime)
                         .ThenByDescending(b => b.Id)
                         .Select(b => (decimal?)b.SellingPrice)
                         .FirstOrDefault()
                       ?? p.Batches
                         .Where(b => !b.IsDeleted)
                         .OrderByDescending(b => b.EffectiveDate)
+                        .ThenByDescending(b => b.CreatedTime)
                         .ThenByDescending(b => b.Id)
                         .Select(b => (decimal?)b.SellingPrice)
                         .FirstOrDefault()
                       ?? 0m)
-                    : (p.Batches
-                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                        .OrderBy(b => b.EffectiveDate)
-                        .ThenBy(b => b.Id)
-                        .Select(b => (decimal?)b.SellingPrice)
-                        .FirstOrDefault()
-                      ?? p.Batches
-                        .Where(b => !b.IsDeleted)
-                        .OrderBy(b => b.EffectiveDate)
-                        .ThenBy(b => b.Id)
-                        .Select(b => (decimal?)b.SellingPrice)
-                        .FirstOrDefault()
-                      ?? 0m))
+                    : p.PricingStrategy == "highest"
+                        ? (p.Batches
+                            .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                            .Select(b => (decimal?)b.SellingPrice)
+                            .Max()
+                          ?? p.Batches
+                            .Where(b => !b.IsDeleted)
+                            .Select(b => (decimal?)b.SellingPrice)
+                            .Max()
+                          ?? 0m)
+                        : p.PricingStrategy == "lowest"
+                            ? (p.Batches
+                                .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                .Select(b => (decimal?)b.SellingPrice)
+                                .Min()
+                              ?? p.Batches
+                                .Where(b => !b.IsDeleted)
+                                .Select(b => (decimal?)b.SellingPrice)
+                                .Min()
+                              ?? 0m)
+                            : p.PricingStrategy == "average"
+                                ? ((p.Batches
+                                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                    .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0) > 0
+                                    ? (p.Batches
+                                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                        .Sum(b => (decimal?)(b.SellingPrice * (b.Quantity - b.SoldQuantity))) ?? 0m)
+                                      / (p.Batches
+                                        .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                        .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 1)
+                                    : (p.Batches
+                                        .Where(b => !b.IsDeleted)
+                                        .Select(b => (decimal?)b.SellingPrice)
+                                        .Average() ?? 0m))
+                                : (p.Batches
+                                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                                    .OrderBy(b => b.EffectiveDate)
+                                    .ThenBy(b => b.CreatedTime)
+                                    .ThenBy(b => b.Id)
+                                    .Select(b => (decimal?)b.SellingPrice)
+                                    .FirstOrDefault()
+                                  ?? p.Batches
+                                    .Where(b => !b.IsDeleted)
+                                    .OrderBy(b => b.EffectiveDate)
+                                    .ThenBy(b => b.CreatedTime)
+                                    .ThenBy(b => b.Id)
+                                    .Select(b => (decimal?)b.SellingPrice)
+                                    .FirstOrDefault()
+                                  ?? 0m))
                 .ThenByDescending(p => p.Id),
 
             "rating" => query
@@ -118,14 +194,14 @@ public static class ProductCardQueryHelper
     {
         var newCutoff = (utcNow ?? DateTime.UtcNow).AddDays(-NewProductDaysWindow);
 
-        var cards = await query
+        var rows = await query
             .AsNoTracking()
-            .Select(p => new ProductCardDto
+            .Select(p => new
             {
                 Id = (int)p.Id,
-                Name = p.Name,
+                p.Name,
                 BrandName = p.Brand != null ? p.Brand.Name : null,
-                CategoryId = p.CategoryId,
+                p.CategoryId,
                 CategoryName = p.Category != null ? p.Category.Name : string.Empty,
                 CoverImage = p.Images
                     .Where(i => !i.IsDeleted)
@@ -133,62 +209,34 @@ public static class ProductCardQueryHelper
                     .ThenBy(i => i.Id)
                     .Select(i => i.ImageUrl)
                     .FirstOrDefault(),
-                Price = p.Batches
-                        .Where(b => !b.IsDeleted && b.CostPrice > b.SellingPrice && b.SellingPrice > 0)
-                        .OrderByDescending(b => (b.CostPrice - b.SellingPrice) / b.CostPrice)
-                        .ThenByDescending(b => b.Id)
-                        .Select(b => (decimal?)b.CostPrice)
-                        .FirstOrDefault()
-                    ?? (p.PricingStrategy == "latest"
-                        ? (p.Batches
-                            .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                            .OrderByDescending(b => b.EffectiveDate)
-                            .ThenByDescending(b => b.Id)
-                            .Select(b => (decimal?)b.SellingPrice)
-                            .FirstOrDefault()
-                          ?? p.Batches
-                            .Where(b => !b.IsDeleted)
-                            .OrderByDescending(b => b.EffectiveDate)
-                            .ThenByDescending(b => b.Id)
-                            .Select(b => (decimal?)b.SellingPrice)
-                            .FirstOrDefault()
-                          ?? 0m)
-                        : p.PricingStrategy == "average"
-                            ? ((p.Batches
-                                .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                                .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0) > 0
-                                ? (p.Batches
-                                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                                    .Sum(b => (decimal?)(b.SellingPrice * (b.Quantity - b.SoldQuantity))) ?? 0m)
-                                  / (p.Batches
-                                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                                    .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 1)
-                                : (p.Batches
-                                    .Where(b => !b.IsDeleted)
-                                    .OrderByDescending(b => b.EffectiveDate)
-                                    .ThenByDescending(b => b.Id)
-                                    .Select(b => (decimal?)b.SellingPrice)
-                                    .FirstOrDefault()
-                                  ?? 0m))
-                            : (p.Batches
-                                .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                                .OrderBy(b => b.EffectiveDate)
-                                .ThenBy(b => b.Id)
-                                .Select(b => (decimal?)b.SellingPrice)
-                                .FirstOrDefault()
-                              ?? p.Batches
-                                .Where(b => !b.IsDeleted)
-                                .OrderBy(b => b.EffectiveDate)
-                                .ThenBy(b => b.Id)
-                                .Select(b => (decimal?)b.SellingPrice)
-                                .FirstOrDefault()
-                              ?? 0m)),
-                DiscountPrice = p.Batches
-                    .Where(b => !b.IsDeleted && b.CostPrice > b.SellingPrice && b.SellingPrice > 0)
-                    .OrderByDescending(b => (b.CostPrice - b.SellingPrice) / b.CostPrice)
-                    .ThenByDescending(b => b.Id)
-                    .Select(b => (decimal?)b.SellingPrice)
-                    .FirstOrDefault(),
+                p.PricingStrategy,
+                Batches = p.Batches
+                    .Where(b => !b.IsDeleted)
+                    .Select(b => new ProductBatchPriceSnapshot(
+                        b.Id,
+                        b.SellingPrice,
+                        b.CostPrice,
+                        b.EffectiveDate,
+                        b.CreatedTime,
+                        b.Quantity,
+                        b.SoldQuantity,
+                        b.IsDeleted))
+                    .ToList(),
+                ContentBlocks = p.ContentBlocks
+                    .Where(block => !block.IsDeleted)
+                    .OrderBy(block => block.SortOrder)
+                    .ThenBy(block => block.Id)
+                    .Select(block => new
+                    {
+                        block.Id,
+                        block.ClientId,
+                        block.Type,
+                        block.Text,
+                        block.ImageUrl,
+                        block.Caption,
+                        block.SortOrder
+                    })
+                    .ToList(),
                 Rating = p.Reviews
                     .Where(r => !r.IsDeleted)
                     .Select(r => (decimal?)r.Rating)
@@ -207,19 +255,70 @@ public static class ProductCardQueryHelper
             })
             .ToListAsync();
 
-        foreach (var card in cards)
+        var cards = new List<ProductCardDto>(rows.Count);
+        foreach (var row in rows)
         {
-            card.CoverImage = ResolveThumbnailUrl(card.CoverImage, imageHelper);
-            card.Price = Math.Round(card.Price, 2, MidpointRounding.AwayFromZero);
-            card.Rating = Math.Round(card.Rating, 2, MidpointRounding.AwayFromZero);
+            var normalizedStrategy = ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy);
+            var resolvedDiscount = ProductPricingCalculator.ResolveDiscount(normalizedStrategy, row.Batches);
+            var resolvedPrice = ProductPricingCalculator.ResolveDisplayPrice(normalizedStrategy, row.Batches);
 
-            if (card.DiscountPrice.HasValue)
+            decimal price;
+            decimal? discountPrice = null;
+            int? discountPercentage = null;
+
+            if (resolvedDiscount is not null)
             {
-                card.DiscountPrice = Math.Round(card.DiscountPrice.Value, 2, MidpointRounding.AwayFromZero);
-                card.DiscountPercentage = card.Price > 0
-                    ? (int)Math.Round((card.Price - card.DiscountPrice.Value) * 100m / card.Price, MidpointRounding.AwayFromZero)
-                    : null;
+                price = Math.Round(resolvedDiscount.OriginalPrice, 2, MidpointRounding.AwayFromZero);
+                discountPrice = Math.Round(resolvedDiscount.DiscountPrice, 2, MidpointRounding.AwayFromZero);
+                discountPercentage = resolvedDiscount.Percentage;
             }
+            else
+            {
+                price = Math.Round(resolvedPrice, 2, MidpointRounding.AwayFromZero);
+            }
+
+            List<ProductContentBlockDto>? blocks = null;
+            string? introSummary = null;
+            if (row.ContentBlocks.Count > 0)
+            {
+                blocks = row.ContentBlocks
+                    .Select(block => new ProductContentBlockDto
+                    {
+                        Id = string.IsNullOrWhiteSpace(block.ClientId) ? block.Id.ToString() : block.ClientId,
+                        Type = block.Type,
+                        Text = block.Text,
+                        Image = NormalizeStoredPath(block.ImageUrl, imageHelper),
+                        Caption = block.Caption,
+                        SortOrder = block.SortOrder
+                    })
+                    .ToList();
+
+                introSummary = ProductContentBlockHelper.BuildIntroSummaryFromTexts(
+                    blocks.Select(block => block.Text));
+            }
+
+            cards.Add(new ProductCardDto
+            {
+                Id = row.Id,
+                Name = row.Name,
+                BrandName = row.BrandName,
+                CategoryId = row.CategoryId,
+                CategoryName = row.CategoryName,
+                CoverImage = ResolveThumbnailUrl(row.CoverImage, imageHelper),
+                Price = price,
+                DiscountPrice = discountPrice,
+                DiscountPercentage = discountPercentage,
+                PricingStrategy = normalizedStrategy,
+                Rating = Math.Round(row.Rating, 2, MidpointRounding.AwayFromZero),
+                ReviewCount = row.ReviewCount,
+                StockQuantity = row.StockQuantity,
+                Availability = row.Availability,
+                IsNew = row.IsNew,
+                CreatedAt = row.CreatedAt,
+                HasIntroduction = blocks is { Count: > 0 },
+                IntroSummary = introSummary,
+                ContentBlocks = blocks
+            });
         }
 
         return cards;

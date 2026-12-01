@@ -22,4 +22,7 @@ public interface IProductService
     Task<IReadOnlyList<ProductCardDto>> SearchProductsByCategoryAsync(int categoryId, int page = 1, int pageSize = 24);
     Task<IEnumerable<ProductAttributeValueDto>> GetProductAttributeValuesAsync(long productId);
     Task SaveProductAttributeValuesAsync(long productId, List<ProductAttributeValueDto> values);
+    Task<IReadOnlyList<ProductContentBlockDto>> GetProductContentBlocksAsync(long productId);
+    Task<IReadOnlyList<ProductContentBlockDto>> SaveProductContentBlocksAsync(long productId, List<ProductContentBlockDto> contentBlocks);
+    Task<ProductDto> UpdatePricingStrategyAsync(long productId, string pricingStrategy);
 }

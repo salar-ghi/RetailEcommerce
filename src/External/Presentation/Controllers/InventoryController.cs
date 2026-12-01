@@ -5,10 +5,14 @@ namespace Presentation.Controllers;
 public class InventoryController : ControllerBase
 {
     private readonly IInventoryService _inventoryService;
+    private readonly IHomeCacheService _homeCacheService;
 
-    public InventoryController(IInventoryService inventoryService)
+    public InventoryController(
+        IInventoryService inventoryService,
+        IHomeCacheService homeCacheService)
     {
         _inventoryService = inventoryService;
+        _homeCacheService = homeCacheService;
     }
 
     [HttpGet("summary")]
@@ -137,6 +141,7 @@ public class InventoryController : ControllerBase
     public async Task<IActionResult> RegisterInput(InventoryInputDto dto)
     {
         var created = await _inventoryService.RegisterInputAsync(dto);
+        _homeCacheService.Invalidate();
         return Ok(created);
     }
 
@@ -144,6 +149,7 @@ public class InventoryController : ControllerBase
     public async Task<IActionResult> Reserve(long stockId, [FromQuery] int quantity)
     {
         await _inventoryService.ReserveAsync(stockId, quantity);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -151,6 +157,7 @@ public class InventoryController : ControllerBase
     public async Task<IActionResult> ReleaseReservation(long stockId, [FromQuery] int quantity)
     {
         await _inventoryService.ReleaseReservationAsync(stockId, quantity);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 }

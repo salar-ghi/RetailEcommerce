@@ -180,6 +180,7 @@ public class ProductService : IProductService
             {
                 Id = (int)product.Id,
                 product.Name,
+                product.Description,
                 CategoryName = product.Category != null ? product.Category.Name : string.Empty,
                 PrimaryImageUrl = product.Images
                     .Where(image => !image.IsDeleted)
@@ -195,7 +196,16 @@ public class ProductService : IProductService
                         batch.CostPrice,
                         batch.EffectiveDate,
                         batch.Quantity,
-                        batch.SoldQuantity))
+                        batch.SoldQuantity,
+                        batch.CreatedTime))
+                    .ToList(),
+                HasIntroduction = product.ContentBlocks.Any(block => !block.IsDeleted),
+                IntroTexts = product.ContentBlocks
+                    .Where(block => !block.IsDeleted && block.Text != null && block.Text != "")
+                    .OrderBy(block => block.SortOrder)
+                    .ThenBy(block => block.Id)
+                    .Select(block => block.Text)
+                    .Take(2)
                     .ToList()
             })
             .ToListAsync();
@@ -206,8 +216,10 @@ public class ProductService : IProductService
                 Name: row.Name,
                 CategoryName: row.CategoryName ?? string.Empty,
                 PrimaryImageUrl: NormalizeStoredPath(row.PrimaryImageUrl),
-                PricingStrategy: row.PricingStrategy,
-                Prices: row.Prices))
+                PricingStrategy: ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy),
+                Prices: row.Prices,
+                IntroSummary: ProductContentBlockHelper.BuildIntroSummaryFromTexts(row.IntroTexts, row.Description),
+                HasIntroduction: row.HasIntroduction))
             .ToList();
     }
 
@@ -221,11 +233,12 @@ public class ProductService : IProductService
             .OrderByDescending(product => product.Batches
                 .Where(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
                 .Max(batch => (batch.CostPrice - batch.SellingPrice) / batch.CostPrice))
-            .Take(clampedTake)
+            .Take(clampedTake * 2)
             .Select(product => new
             {
                 Id = (int)product.Id,
                 product.Name,
+                product.Description,
                 CategoryName = product.Category != null ? product.Category.Name : string.Empty,
                 PrimaryImageUrl = product.Images
                     .Where(image => !image.IsDeleted)
@@ -241,7 +254,16 @@ public class ProductService : IProductService
                         batch.CostPrice,
                         batch.EffectiveDate,
                         batch.Quantity,
-                        batch.SoldQuantity))
+                        batch.SoldQuantity,
+                        batch.CreatedTime))
+                    .ToList(),
+                HasIntroduction = product.ContentBlocks.Any(block => !block.IsDeleted),
+                IntroTexts = product.ContentBlocks
+                    .Where(block => !block.IsDeleted && block.Text != null && block.Text != "")
+                    .OrderBy(block => block.SortOrder)
+                    .ThenBy(block => block.Id)
+                    .Select(block => block.Text)
+                    .Take(2)
                     .ToList()
             })
             .ToListAsync();
@@ -252,8 +274,13 @@ public class ProductService : IProductService
                 Name: row.Name,
                 CategoryName: row.CategoryName ?? string.Empty,
                 PrimaryImageUrl: NormalizeStoredPath(row.PrimaryImageUrl),
-                PricingStrategy: row.PricingStrategy,
-                Prices: row.Prices))
+                PricingStrategy: ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy),
+                Prices: row.Prices,
+                IntroSummary: ProductContentBlockHelper.BuildIntroSummaryFromTexts(row.IntroTexts, row.Description),
+                HasIntroduction: row.HasIntroduction))
+            .Where(summary => ProductPricingCalculator.ResolveDiscount(summary.PricingStrategy, summary.Prices) is not null)
+            .OrderByDescending(summary => ProductPricingCalculator.ResolveDiscount(summary.PricingStrategy, summary.Prices)!.Percentage)
+            .Take(clampedTake)
             .ToList();
     }
 
@@ -299,9 +326,16 @@ public class ProductService : IProductService
                 .Where(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
                 .Max(batch => (batch.CostPrice - batch.SellingPrice) / batch.CostPrice))
             .ThenByDescending(product => product.Id)
-            .Take(clampedTake);
+            .Take(clampedTake * 2);
 
-        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+        var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+
+        return cards
+            .Where(card => card.DiscountPrice.HasValue && card.DiscountPercentage is > 0)
+            .OrderByDescending(card => card.DiscountPercentage)
+            .ThenByDescending(card => card.Id)
+            .Take(clampedTake)
+            .ToList();
     }
 
     public async Task<ProductDto> AddProductAsync(CreateProductRequest dto)
@@ -313,8 +347,7 @@ public class ProductService : IProductService
         ApplyDimensions(product, dto.Dimensions);
         ReplaceTags(product, dto.Tags);
         ReplaceSupplier(product, dto.SupplierId);
-        ReplaceBatches(product, dto.Prices, dto.Stock);
-        ReplaceStock(product, dto.Stock, resolvedLocation);
+        ReplaceBatchesAndStock(product, dto.Prices, dto.Stock, resolvedLocation);
         ReplaceAttributes(product, dto.Attributes);
         ReplaceAttributeValues(product, dto.AttributeValues);
         ReplaceVariants(product, dto.Variants);
@@ -323,7 +356,9 @@ public class ProductService : IProductService
             ReplaceImagesAsync(product, dto.Images, dto.CoverImage),
             ReplaceContentBlocksAsync(product, dto.ContentBlocks));
 
-        await ApplyStorageUsageAsync(dto.Stock?.Quantity ?? 0, resolvedLocation);
+        var effectiveQuantity = dto.Stock?.Quantity
+            ?? product.Batches.Sum(batch => Math.Max(batch.Quantity - batch.SoldQuantity, 0));
+        await ApplyStorageUsageAsync(effectiveQuantity, resolvedLocation);
         await _unitOfWork.Products.AddAsync(product);
         await _unitOfWork.SaveChangesAsync();
 
@@ -339,15 +374,21 @@ public class ProductService : IProductService
         if (product == null)
             throw new KeyNotFoundException($"Product with ID {id} not found.");
 
-        var oldStockQuantity = product.Stocks.Sum(s => s.Quantity);
+        var oldStockQuantity = product.Stocks.Where(s => !s.IsDeleted).Sum(s => s.Quantity);
         var resolvedLocation = await ResolveStockLocationAsync(dto.Stock);
 
         ApplyProductScalars(product, dto, resolvedLocation);
         ApplyDimensions(product, dto.Dimensions);
         ReplaceTags(product, dto.Tags);
         ReplaceSupplier(product, dto.SupplierId);
-        ReplaceBatches(product, dto.Prices, dto.Stock);
-        ReplaceStock(product, dto.Stock, resolvedLocation);
+        if (dto.Prices != null)
+        {
+            ReplaceBatchesAndStock(product, dto.Prices, dto.Stock, resolvedLocation);
+        }
+        else if (dto.Stock != null)
+        {
+            ReplaceStock(product, dto.Stock, resolvedLocation);
+        }
         ReplaceAttributes(product, dto.Attributes);
         ReplaceAttributeValues(product, dto.AttributeValues);
         ReplaceVariants(product, dto.Variants);
@@ -356,8 +397,9 @@ public class ProductService : IProductService
             ReplaceImagesAsync(product, dto.Images, dto.CoverImage),
             ReplaceContentBlocksAsync(product, dto.ContentBlocks));
 
-        await ApplyStorageUsageAsync((dto.Stock?.Quantity ?? 0) - oldStockQuantity, resolvedLocation);
-        await _unitOfWork.Products.UpdateAsync(product);
+        var newStockQuantity = dto.Stock?.Quantity
+            ?? product.Stocks.Where(s => !s.IsDeleted).Sum(s => s.Quantity);
+        await ApplyStorageUsageAsync(newStockQuantity - oldStockQuantity, resolvedLocation);
         await _unitOfWork.SaveChangesAsync();
 
         var productDto = _mapper.Map<ProductDto>(product);
@@ -407,42 +449,27 @@ public class ProductService : IProductService
     {
         var (normalizedPage, normalizedPageSize) = ProductCardQueryHelper.NormalizePagination(page, pageSize);
 
+        // SQL pre-filter: any strategy-resolved price (fifo, latest, lifo, average, highest, lowest)
+        // lies between a product's minimum and maximum batch selling prices.
         var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
             .AsNoTracking()
             .Where(product =>
-                (product.Batches
-                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                    .OrderBy(b => b.EffectiveDate)
-                    .ThenBy(b => b.Id)
-                    .Select(b => (decimal?)b.SellingPrice)
-                    .FirstOrDefault()
-                 ?? product.Batches
-                    .Where(b => !b.IsDeleted)
-                    .OrderBy(b => b.EffectiveDate)
-                    .ThenBy(b => b.Id)
-                    .Select(b => (decimal?)b.SellingPrice)
-                    .FirstOrDefault()
-                 ?? 0m) >= minPrice
-                &&
-                (product.Batches
-                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0)
-                    .OrderBy(b => b.EffectiveDate)
-                    .ThenBy(b => b.Id)
-                    .Select(b => (decimal?)b.SellingPrice)
-                    .FirstOrDefault()
-                 ?? product.Batches
-                    .Where(b => !b.IsDeleted)
-                    .OrderBy(b => b.EffectiveDate)
-                    .ThenBy(b => b.Id)
-                    .Select(b => (decimal?)b.SellingPrice)
-                    .FirstOrDefault()
-                 ?? 0m) <= maxPrice)
+                product.Batches.Any(b => !b.IsDeleted && b.SellingPrice >= minPrice) &&
+                product.Batches.Any(b => !b.IsDeleted && b.SellingPrice <= maxPrice))
             .OrderByDescending(product => product.CreatedTime)
-            .ThenByDescending(product => product.Id)
-            .Skip((normalizedPage - 1) * normalizedPageSize)
-            .Take(normalizedPageSize);
+            .ThenByDescending(product => product.Id);
 
-        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+        var candidateCards = await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+
+        return candidateCards
+            .Where(card =>
+            {
+                var effectivePrice = card.DiscountPrice ?? card.Price;
+                return effectivePrice >= minPrice && effectivePrice <= maxPrice;
+            })
+            .Skip((normalizedPage - 1) * normalizedPageSize)
+            .Take(normalizedPageSize)
+            .ToList();
     }
 
     public async Task<IReadOnlyList<ProductCardDto>> SearchProductsByCategoryAsync(int categoryId, int page = 1, int pageSize = 24)
@@ -481,6 +508,77 @@ public class ProductService : IProductService
         ReplaceAttributeValues(product, values);
         await _unitOfWork.Products.UpdateAsync(product);
         await _unitOfWork.SaveChangesAsync();
+    }
+
+    public async Task<IReadOnlyList<ProductContentBlockDto>> GetProductContentBlocksAsync(long productId)
+    {
+        var product = await _unitOfWork.Products.GetAll(p => p.Id == productId && !p.IsDeleted)
+            .Include(p => p.ContentBlocks)
+            .FirstOrDefaultAsync();
+
+        if (product == null)
+            throw new KeyNotFoundException($"Product with ID {productId} not found.");
+
+        var blocks = _mapper.Map<List<ProductContentBlockDto>>(
+            product.ContentBlocks
+                .Where(b => !b.IsDeleted)
+                .OrderBy(b => b.SortOrder)
+                .ThenBy(b => b.Id));
+
+        foreach (var block in blocks)
+        {
+            if (!string.IsNullOrWhiteSpace(block.Image))
+            {
+                block.Image = NormalizeStoredPath(block.Image) ?? string.Empty;
+            }
+        }
+
+        return blocks;
+    }
+
+    public async Task<IReadOnlyList<ProductContentBlockDto>> SaveProductContentBlocksAsync(
+        long productId,
+        List<ProductContentBlockDto> contentBlocks)
+    {
+        var product = await _unitOfWork.Products.GetProductForUpdateByIdAsync(productId);
+        if (product == null)
+            throw new KeyNotFoundException($"Product with ID {productId} not found.");
+
+        await ReplaceContentBlocksAsync(product, contentBlocks);
+        product.ModifiedTime = DateTime.UtcNow;
+        await _unitOfWork.SaveChangesAsync();
+
+        var saved = _mapper.Map<List<ProductContentBlockDto>>(
+            product.ContentBlocks
+                .Where(b => !b.IsDeleted)
+                .OrderBy(b => b.SortOrder)
+                .ThenBy(b => b.Id));
+
+        foreach (var block in saved)
+        {
+            if (!string.IsNullOrWhiteSpace(block.Image))
+            {
+                block.Image = NormalizeStoredPath(block.Image) ?? string.Empty;
+            }
+        }
+
+        return saved;
+    }
+
+    public async Task<ProductDto> UpdatePricingStrategyAsync(long productId, string pricingStrategy)
+    {
+        var product = await _unitOfWork.Products.GetProductForUpdateByIdAsync(productId);
+        if (product == null)
+            throw new KeyNotFoundException($"Product with ID {productId} not found.");
+
+        product.PricingStrategy = ProductPricingCalculator.NormalizeStrategy(pricingStrategy);
+        product.ModifiedTime = DateTime.UtcNow;
+        await _unitOfWork.SaveChangesAsync();
+
+        var refreshed = await _unitOfWork.Products.GetProductDetailsByIdAsync(productId) ?? product;
+        var dto = _mapper.Map<ProductDto>(refreshed);
+        NormalizeProductMediaPaths(dto);
+        return dto;
     }
 
     private IQueryable<Product> BuildProductSummaryQuery() => _unitOfWork.Products.GetActiveProductsSummaryQuery();
@@ -647,7 +745,7 @@ public class ProductService : IProductService
         product.CategoryId = dto.CategoryId;
         product.BrandId = dto.BrandId;
         product.IsActive = !string.Equals(dto.Status, "inactive", StringComparison.OrdinalIgnoreCase);
-        product.PricingStrategy = NormalizePricingStrategy(dto.PricingStrategy);
+        product.PricingStrategy = ProductPricingCalculator.NormalizeStrategy(dto.PricingStrategy ?? product.PricingStrategy);
         product.SalesUnitMode = dto.SalesUnit?.Mode;
         product.SalesUnitWeightUnit = dto.SalesUnit?.WeightUnit;
         product.SalesUnitPricePerWeightUnit = dto.SalesUnit?.PricePerWeightUnit;
@@ -655,21 +753,10 @@ public class ProductService : IProductService
         product.SalesUnitPackLabel = dto.SalesUnit?.PackLabel;
         product.Status = Enum.TryParse<ProductStatus>(dto.Status, true, out var status) ? status : ProductStatus.Active;
         product.Availability = Enum.TryParse<ProductAvailability>(dto.Availability, true, out var availability) ? availability : ProductAvailability.Draft;
-        product.StorageLocationNote = dto.Location ?? dto.Stock?.Location;
+        product.StorageLocationNote = dto.Location ?? dto.Stock?.Location ?? product.StorageLocationNote ?? string.Empty;
         product.SpaceId = resolvedLocation.SpaceId;
         product.ZoneId = resolvedLocation.ZoneId;
         product.ShelfId = resolvedLocation.ShelfId;
-    }
-
-
-    private static string NormalizePricingStrategy(string? pricingStrategy)
-    {
-        return pricingStrategy?.Trim().ToLowerInvariant() switch
-        {
-            "latest" => "latest",
-            "average" => "average",
-            _ => "fifo"
-        };
     }
 
     private static void ApplyDimensions(Product product, DimensionDto? dimensions)
@@ -727,33 +814,33 @@ public class ProductService : IProductService
     private async Task ReplaceContentBlocksAsync(Product product, List<ProductContentBlockDto>? contentBlocks)
     {
         product.ContentBlocks.Clear();
-        if (contentBlocks == null)
+        if (contentBlocks == null || contentBlocks.Count == 0)
             return;
 
-        foreach (var block in contentBlocks)
+        var normalizedTypes = new string[contentBlocks.Count];
+        for (var i = 0; i < contentBlocks.Count; i++)
         {
-            var type = block.Type?.Trim().ToLowerInvariant();
-            if (type is not ("heading" or "paragraph" or "image"))
-                throw new InvalidOperationException("Product content block type must be heading, paragraph, or image.");
+            normalizedTypes[i] = ProductContentBlockHelper.NormalizeBlockType(contentBlocks[i].Type);
         }
 
         var tasks = contentBlocks.Select(async (block, index) =>
         {
-            var type = block.Type?.Trim().ToLowerInvariant();
+            var type = normalizedTypes[index];
+            var rawImage = !string.IsNullOrWhiteSpace(block.Image) ? block.Image : block.ImageUrl;
 
-            var imageUrl = string.IsNullOrWhiteSpace(block.Image)
+            var imageUrl = string.IsNullOrWhiteSpace(rawImage)
                 ? null
-                : block.Image.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)
-                    ? await _imageHelper.SaveBase64Image(block.Image, "images/products/introduction", "product-introduction")
-                    : NormalizeStoredPath(block.Image) ?? block.Image.Trim().Replace('\\', '/').TrimStart('/');
+                : rawImage.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase)
+                    ? await _imageHelper.SaveBase64Image(rawImage, "images/products/introduction", "product-introduction")
+                    : NormalizeStoredPath(rawImage) ?? rawImage.Trim().Replace('\\', '/').TrimStart('/');
 
             return new ProductContentBlock
             {
-                ClientId = string.IsNullOrWhiteSpace(block.Id) ? Guid.NewGuid().ToString("N") : block.Id,
+                ClientId = string.IsNullOrWhiteSpace(block.Id) ? Guid.NewGuid().ToString("N") : block.Id.Trim(),
                 Type = type,
-                Text = block.Text,
+                Text = block.Text?.Trim(),
                 ImageUrl = imageUrl,
-                Caption = block.Caption,
+                Caption = block.Caption?.Trim(),
                 SortOrder = block.SortOrder ?? index
             };
         });
@@ -784,31 +871,77 @@ public class ProductService : IProductService
         product.Suppliers.Add(new ProductSupplier { SupplierId = supplierId });
     }
 
-    private static void ReplaceBatches(Product product, List<PriceDto>? prices, StockDto? stock)
+    private static void ReplaceBatchesAndStock(
+        Product product,
+        List<PriceDto>? prices,
+        StockDto? stock,
+        (int? SpaceId, int? ZoneId, int? ShelfId, Shelf? Shelf) resolvedLocation)
     {
+        // Detach FK references from dependent stocks before clearing batches (DeleteBehavior.NoAction)
+        foreach (var existingStock in product.Stocks)
+        {
+            existingStock.ProductInventoryBatchId = null;
+            existingStock.ProductInventoryBatch = null;
+        }
+        product.Stocks.Clear();
         product.Batches.Clear();
+
         if (prices?.Any() == true)
         {
+            var now = DateTime.UtcNow;
+            var batchIndex = 0;
             foreach (var price in prices)
             {
-                product.Batches.Add(new ProductInventoryBatch
+                var batch = new ProductInventoryBatch
                 {
-                    BatchNumber = price.BatchNumber,
+                    BatchNumber = string.IsNullOrWhiteSpace(price.BatchNumber)
+                        ? $"BATCH-{now:yyyyMMddHHmmss}-{++batchIndex}"
+                        : price.BatchNumber.Trim(),
                     CostPrice = price.CostPrice,
                     SellingPrice = price.Amount,
-                    Currency = price.Currency,
-                    PricingTier = price.PricingTier,
-                    EffectiveDate = price.EffectiveDate,
+                    Currency = string.IsNullOrWhiteSpace(price.Currency) ? "IRR" : price.Currency.Trim(),
+                    PricingTier = string.IsNullOrWhiteSpace(price.PricingTier) ? "retail" : price.PricingTier.Trim(),
+                    EffectiveDate = price.EffectiveDate == default ? now : price.EffectiveDate,
                     ExpiryDate = price.ExpiryDate,
                     Quantity = price.Quantity,
                     SoldQuantity = price.SoldQuantity ?? 0,
-                    Notes = price.Notes
-                });
+                    Notes = price.Notes?.Trim() ?? string.Empty
+                };
+
+                product.Batches.Add(batch);
+
+                var remainingQuantity = Math.Max(batch.Quantity - batch.SoldQuantity, 0);
+                if (remainingQuantity > 0)
+                {
+                    product.Stocks.Add(new ProductStock
+                    {
+                        ProductInventoryBatch = batch,
+                        Quantity = remainingQuantity,
+                        ReservedQuantity = 0,
+                        ReorderThreshold = stock?.ReorderThreshold ?? 0,
+                        MinimumStockLevel = stock?.ReorderThreshold ?? 0,
+                        WarehouseId = stock?.WarehouseId,
+                        SpaceId = resolvedLocation.SpaceId,
+                        ZoneId = resolvedLocation.ZoneId,
+                        ShelfId = resolvedLocation.ShelfId,
+                        LocationNote = stock?.Location ?? product.StorageLocationNote ?? string.Empty
+                    });
+                }
+            }
+
+            if (product.Stocks.Count == 0 && stock?.Quantity is > 0)
+            {
+                var primaryBatch = product.Batches.FirstOrDefault();
+                if (primaryBatch != null && primaryBatch.Quantity == 0)
+                {
+                    primaryBatch.Quantity = stock.Quantity.Value;
+                }
+                AddInitialStock(product, stock, resolvedLocation, primaryBatch);
             }
         }
-        else if (stock?.Quantity > 0)
+        else if (stock?.Quantity is > 0)
         {
-            product.Batches.Add(new ProductInventoryBatch
+            var batch = new ProductInventoryBatch
             {
                 BatchNumber = $"BATCH-{DateTime.UtcNow:yyyyMMddHHmmss}",
                 CostPrice = 0,
@@ -817,13 +950,21 @@ public class ProductService : IProductService
                 PricingTier = "retail",
                 EffectiveDate = DateTime.UtcNow,
                 Quantity = stock.Quantity.Value,
-                SoldQuantity = 0
-            });
+                SoldQuantity = 0,
+                Notes = string.Empty
+            };
+            product.Batches.Add(batch);
+            AddInitialStock(product, stock, resolvedLocation, batch);
         }
     }
 
     private static void ReplaceStock(Product product, StockDto? stock, (int? SpaceId, int? ZoneId, int? ShelfId, Shelf? Shelf) resolvedLocation)
     {
+        foreach (var existingStock in product.Stocks)
+        {
+            existingStock.ProductInventoryBatchId = null;
+            existingStock.ProductInventoryBatch = null;
+        }
         product.Stocks.Clear();
         AddInitialStock(product, stock, resolvedLocation);
     }
@@ -942,13 +1083,18 @@ public class ProductService : IProductService
         return (resolvedSpaceId, resolvedZoneId, stock.ShelfId, shelf);
     }
 
-    private static void AddInitialStock(Product product, StockDto? stock, (int? SpaceId, int? ZoneId, int? ShelfId, Shelf? Shelf) resolvedLocation)
+    private static void AddInitialStock(
+        Product product,
+        StockDto? stock,
+        (int? SpaceId, int? ZoneId, int? ShelfId, Shelf? Shelf) resolvedLocation,
+        ProductInventoryBatch? batch = null)
     {
         if (stock?.Quantity is not > 0)
             return;
 
         product.Stocks.Add(new ProductStock
         {
+            ProductInventoryBatch = batch,
             Quantity = stock.Quantity.Value,
             ReservedQuantity = 0,
             ReorderThreshold = stock.ReorderThreshold ?? 0,
@@ -957,7 +1103,7 @@ public class ProductService : IProductService
             SpaceId = resolvedLocation.SpaceId,
             ZoneId = resolvedLocation.ZoneId,
             ShelfId = resolvedLocation.ShelfId,
-            LocationNote = stock.Location
+            LocationNote = stock.Location ?? product.StorageLocationNote ?? string.Empty
         });
     }
 

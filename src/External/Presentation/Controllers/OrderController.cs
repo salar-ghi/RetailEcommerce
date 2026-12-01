@@ -7,10 +7,14 @@ namespace Presentation.Controllers;
 public class OrderController : ControllerBase
 {
     private readonly IOrderService _orderService;
+    private readonly IHomeCacheService _homeCacheService;
 
-    public OrderController(IOrderService orderService)
+    public OrderController(
+        IOrderService orderService,
+        IHomeCacheService homeCacheService)
     {
         _orderService = orderService;
+        _homeCacheService = homeCacheService;
     }
 
     [HttpGet("admin/orders")]
@@ -24,6 +28,7 @@ public class OrderController : ControllerBase
     public async Task<ActionResult<OrderDto>> CreateManualOrder([FromBody] CreateManualOrderRequest request)
     {
         var order = await _orderService.CreateManualOrderAsync(request);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetOrderById), new { orderId = order.Id }, order);
     }
 
@@ -40,6 +45,7 @@ public class OrderController : ControllerBase
     {
         request.OrderId = orderId;
         await _orderService.CreateReturnAsync(request);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -63,6 +69,7 @@ public class OrderController : ControllerBase
     public async Task<ActionResult<OrderDto>> CreateOrder([FromBody] CreateStorefrontOrderRequest request)
     {
         var order = await _orderService.CreateStorefrontOrderAsync(request);
+        _homeCacheService.Invalidate();
         return CreatedAtAction(nameof(GetOrder), new { userId = request.UserId, orderId = order.Id }, order);
     }
 
@@ -91,6 +98,7 @@ public class OrderController : ControllerBase
     public async Task<IActionResult> UpdateOrderStatus(string orderId, [FromBody] UpdateOrderStatusRequest request)
     {
         await _orderService.UpdateOrderStatusAsync(orderId, request.Status);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 
@@ -98,6 +106,7 @@ public class OrderController : ControllerBase
     public async Task<IActionResult> CancelOrder(string orderId)
     {
         await _orderService.CancelOrderAsync(orderId);
+        _homeCacheService.Invalidate();
         return NoContent();
     }
 }

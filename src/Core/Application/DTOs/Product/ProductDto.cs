@@ -34,6 +34,7 @@ public class ProductDto
     public List<string> Tags { get; set; }
     public string? PricingStrategy { get; set; }
     public SalesUnitConfigDto? SalesUnit { get; set; }
+    public string? IntroSummary { get; set; }
     public List<ProductContentBlockDto> ContentBlocks { get; set; } = new();
 }
 
@@ -172,7 +173,8 @@ public sealed record HomeProductBatchPriceDto(
     decimal CostPrice,
     DateTime EffectiveDate,
     int Quantity,
-    int SoldQuantity);
+    int SoldQuantity,
+    DateTime CreatedTime = default);
 
 public sealed record HomeProductSummaryDto(
     int Id,
@@ -180,4 +182,11 @@ public sealed record HomeProductSummaryDto(
     string CategoryName,
     string? PrimaryImageUrl,
     string? PricingStrategy,
-    IReadOnlyList<HomeProductBatchPriceDto> Prices);
+    IReadOnlyList<HomeProductBatchPriceDto> Prices,
+    string? IntroSummary = null,
+    bool HasIntroduction = false);
+
+public sealed class UpdateProductPricingStrategyRequest
+{
+    public string PricingStrategy { get; set; } = "fifo";
+}

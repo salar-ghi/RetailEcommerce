@@ -118,6 +118,29 @@ public class ProductController : ControllerBase
         return NoContent();
     }
 
+    [HttpGet("products/{id:long}/content-blocks")]
+    public async Task<IActionResult> GetProductContentBlocks(long id)
+    {
+        var blocks = await _productService.GetProductContentBlocksAsync(id);
+        return Ok(blocks);
+    }
+
+    [HttpPut("products/{id:long}/content-blocks")]
+    public async Task<IActionResult> SaveProductContentBlocks(long id, [FromBody] List<ProductContentBlockDto> contentBlocks)
+    {
+        var saved = await _productService.SaveProductContentBlocksAsync(id, contentBlocks);
+        _homeCacheService.Invalidate();
+        return Ok(saved);
+    }
+
+    [HttpPatch("products/{id:long}/pricing-strategy")]
+    public async Task<IActionResult> UpdatePricingStrategy(long id, [FromBody] UpdateProductPricingStrategyRequest request)
+    {
+        var updated = await _productService.UpdatePricingStrategyAsync(id, request.PricingStrategy);
+        _homeCacheService.Invalidate();
+        return Ok(updated);
+    }
+
     // Product Search Operations
     [HttpGet("products/search")]
     public async Task<ActionResult<PagedResultDto<ProductCardDto>>> SearchProducts([FromQuery] ProductCatalogQueryParams query)

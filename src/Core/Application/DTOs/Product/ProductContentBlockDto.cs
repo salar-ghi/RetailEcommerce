@@ -9,6 +9,22 @@ public class ProductContentBlockDto
     public string Type { get; set; } = null!;
     public string? Text { get; set; }
     public string? Image { get; set; }
+
+    /// <summary>
+    /// Compatibility alias for clients expecting `imageUrl` instead of `image`.
+    /// </summary>
+    public string? ImageUrl
+    {
+        get => Image;
+        set
+        {
+            if (!string.IsNullOrWhiteSpace(value))
+            {
+                Image = value;
+            }
+        }
+    }
+
     public string? Caption { get; set; }
     public int? SortOrder { get; set; }
 }

@@ -13,12 +13,20 @@ public sealed class ProductCardDto
     public decimal Price { get; set; }
     public decimal? DiscountPrice { get; set; }
     public int? DiscountPercentage { get; set; }
+    public string PricingStrategy { get; set; } = ProductPricingCalculator.StrategyFifo;
     public decimal Rating { get; set; }
     public int ReviewCount { get; set; }
     public int StockQuantity { get; set; }
     public string Availability { get; set; } = string.Empty;
     public bool IsNew { get; set; }
     public DateTime CreatedAt { get; set; }
+    public bool HasIntroduction { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? IntroSummary { get; set; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public List<ProductContentBlockDto>? ContentBlocks { get; set; }
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public List<ProductFilterSpecDto>? FilterSpecs { get; set; }

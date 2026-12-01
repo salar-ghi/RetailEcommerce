@@ -9,22 +9,32 @@ public class ProductMappingProfile : IRegister
             .Map(d => d.Status, s => s.Status.HasValue ? s.Status.Value.ToString().ToLower() : null)
             .Map(d => d.Availability, s => s.Availability.ToString().ToLower())
             .Map(d => d.LegacyStatus, s => s.Availability == ProductAvailability.Discontinued ? "discontinued" : s.IsActive ? "active" : null)
-            .Map(d => d.Price, s => ResolveDisplayPrice(s))
-            .Map(d => d.PricingStrategy, s => NormalizePricingStrategy(s.PricingStrategy))
-            .Map(d => d.StockQuantity, s => s.Stocks.Any() ? s.Stocks.Sum(st => st.Quantity - st.ReservedQuantity) : s.Batches.Sum(b => b.Quantity - b.SoldQuantity))
+            .Map(d => d.Price, s => ProductPricingCalculator.ResolveDisplayPrice(s))
+            .Map(d => d.PricingStrategy, s => ProductPricingCalculator.NormalizeStrategy(s.PricingStrategy))
+            .Map(d => d.StockQuantity, s => s.Stocks.Any(st => !st.IsDeleted)
+                ? s.Stocks.Where(st => !st.IsDeleted).Sum(st => st.Quantity - st.ReservedQuantity)
+                : s.Batches.Where(b => !b.IsDeleted).Sum(b => b.Quantity - b.SoldQuantity))
             .Map(d => d.CategoryName, s => s.Category != null ? s.Category.Name : null)
             .Map(d => d.BrandName, s => s.Brand != null ? s.Brand.Name : null)
             .Map(d => d.SupplierId, s => s.Suppliers.Any() ? s.Suppliers.First().SupplierId : 0)
             .Map(d => d.SupplierName, s => s.Suppliers.Any() && s.Suppliers.First().Supplier != null ? s.Suppliers.First().Supplier.Name : null)
-            .Map(d => d.Images, s => s.Images.Select(i => i.ImageUrl).ToList())
-            .Map(d => d.CoverImage, s => s.Images.OrderByDescending(i => i.IsPrimary).Select(i => i.ImageUrl).FirstOrDefault())
+            .Map(d => d.Images, s => s.Images.Where(i => !i.IsDeleted).Select(i => i.ImageUrl).ToList())
+            .Map(d => d.CoverImage, s => s.Images.Where(i => !i.IsDeleted).OrderByDescending(i => i.IsPrimary).Select(i => i.ImageUrl).FirstOrDefault())
             .Map(d => d.Location, s => s.StorageLocationNote)
-            .Map(d => d.ReorderLevel, s => s.Stocks.Any() ? (int?)s.Stocks.First().ReorderThreshold : null)
-            .Map(d => d.Stock, s => s.Stocks.FirstOrDefault())
-            .Map(d => d.Prices, s => s.Batches)
+            .Map(d => d.ReorderLevel, s => s.Stocks.Any(st => !st.IsDeleted) ? (int?)s.Stocks.First(st => !st.IsDeleted).ReorderThreshold : null)
+            .Map(d => d.Stock, s => s.Stocks.FirstOrDefault(st => !st.IsDeleted))
+            .Map(d => d.Prices, s => s.Batches
+                .Where(b => !b.IsDeleted)
+                .OrderBy(b => b.EffectiveDate)
+                .ThenBy(b => b.CreatedTime)
+                .ThenBy(b => b.Id))
             .Map(d => d.AttributeValues, s => s.AttributeValues)
             .Map(d => d.Variants, s => s.VariantDefinitions)
-            .Map(d => d.ContentBlocks, s => s.ContentBlocks.OrderBy(block => block.SortOrder))
+            .Map(d => d.IntroSummary, s => ProductContentBlockHelper.BuildIntroSummary(s.ContentBlocks, s.Description))
+            .Map(d => d.ContentBlocks, s => s.ContentBlocks
+                .Where(block => !block.IsDeleted)
+                .OrderBy(block => block.SortOrder)
+                .ThenBy(block => block.Id))
             .Map(d => d.SalesUnit, s => string.IsNullOrWhiteSpace(s.SalesUnitMode) ? null : new SalesUnitConfigDto
             {
                 Mode = s.SalesUnitMode!,
@@ -65,65 +75,13 @@ public class ProductMappingProfile : IRegister
         config.NewConfig<ProductContentBlock, ProductContentBlockDto>()
             .Map(d => d.Id, s => s.ClientId ?? s.Id.ToString())
             .Map(d => d.Image, s => s.ImageUrl)
-            .TwoWays();
+            .Ignore(d => d.ImageUrl);
+        config.NewConfig<ProductContentBlockDto, ProductContentBlock>()
+            .Map(d => d.ClientId, s => s.Id)
+            .Map(d => d.ImageUrl, s => s.Image)
+            .Ignore(d => d.Id);
         config.NewConfig<ProductSupplier, ProductSupplierDto>().TwoWays();
         config.NewConfig<ProductTag, ProductTagDto>().TwoWays();
         config.NewConfig<ProductUnitPrice, ProductUnitPriceDto>().TwoWays();
-    }
-
-    private static string NormalizePricingStrategy(string? pricingStrategy)
-    {
-        return pricingStrategy?.Trim().ToLowerInvariant() switch
-        {
-            "latest" => "latest",
-            "average" => "average",
-            _ => "fifo"
-        };
-    }
-
-    private static decimal ResolveDisplayPrice(Product product)
-    {
-        if (!product.Batches.Any())
-            return 0;
-
-        var availableBatches = product.Batches
-            .Where(batch => batch.Quantity - batch.SoldQuantity > 0)
-            .ToList();
-        var batches = availableBatches.Any() ? availableBatches : product.Batches.ToList();
-
-        return NormalizePricingStrategy(product.PricingStrategy) switch
-        {
-            "latest" => batches
-                .OrderByDescending(batch => batch.EffectiveDate)
-                .ThenByDescending(batch => batch.Id)
-                .First()
-                .SellingPrice,
-            "average" => ResolveWeightedAveragePrice(batches),
-            _ => batches
-                .OrderBy(batch => batch.EffectiveDate)
-                .ThenBy(batch => batch.Id)
-                .First()
-                .SellingPrice
-        };
-    }
-
-    private static decimal ResolveWeightedAveragePrice(IEnumerable<ProductInventoryBatch> batches)
-    {
-        var weightedBatches = batches
-            .Select(batch => new
-            {
-                batch.SellingPrice,
-                Quantity = Math.Max(batch.Quantity - batch.SoldQuantity, 0)
-            })
-            .Where(batch => batch.Quantity > 0)
-            .ToList();
-
-        if (!weightedBatches.Any())
-            return batches.OrderByDescending(batch => batch.EffectiveDate).First().SellingPrice;
-
-        var totalQuantity = weightedBatches.Sum(batch => batch.Quantity);
-        var totalPrice = weightedBatches.Sum(batch => batch.SellingPrice * batch.Quantity);
-
-        return Math.Round(totalPrice / totalQuantity, 2, MidpointRounding.AwayFromZero);
     }
 }

@@ -241,19 +241,29 @@ public class InventoryService : IInventoryService
                 throw new KeyNotFoundException($"Supplier with ID {dto.SupplierId.Value} not found.");
         }
 
+        var existingBatches = await _unitOfWork.Products.GetAll(p => p.Id == dto.ProductId)
+            .SelectMany(p => p.Batches.Where(b => !b.IsDeleted))
+            .OrderByDescending(b => b.EffectiveDate)
+            .ThenByDescending(b => b.CreatedTime)
+            .ThenByDescending(b => b.Id)
+            .ToListAsync();
+        var fallbackCurrency = existingBatches.FirstOrDefault()?.Currency;
+
         var batch = new ProductInventoryBatch
         {
             ProductId = dto.ProductId,
-            BatchNumber = string.IsNullOrWhiteSpace(dto.BatchNumber) ? $"B-{dto.ProductId}-{receivedDate:yyyyMMddHHmmss}" : dto.BatchNumber,
+            BatchNumber = string.IsNullOrWhiteSpace(dto.BatchNumber) ? $"B-{dto.ProductId}-{receivedDate:yyyyMMddHHmmss}" : dto.BatchNumber.Trim(),
             CostPrice = dto.CostPrice ?? 0m,
             SellingPrice = salePrice,
-            Currency = string.IsNullOrWhiteSpace(dto.Currency) ? "IRR" : dto.Currency,
+            Currency = string.IsNullOrWhiteSpace(dto.Currency)
+                ? (string.IsNullOrWhiteSpace(fallbackCurrency) ? "IRR" : fallbackCurrency)
+                : dto.Currency.Trim(),
             PricingTier = pricingTier,
             EffectiveDate = receivedDate,
             ExpiryDate = dto.ExpiryDate,
             Quantity = dto.Quantity,
             SoldQuantity = 0,
-            Notes = dto.Notes,
+            Notes = dto.Notes?.Trim() ?? string.Empty,
             SupplierId = dto.SupplierId
         };
 
@@ -270,14 +280,14 @@ public class InventoryService : IInventoryService
             SpaceId = resolvedSpaceId,
             ZoneId = resolvedZoneId,
             ShelfId = dto.ShelfId,
-            LocationNote = dto.LocationNote ?? dto.Notes
+            LocationNote = dto.LocationNote ?? dto.Notes ?? string.Empty
         };
 
         await _unitOfWork.ProductStocks.AddAsync(stock);
         product.SpaceId = resolvedSpaceId;
         product.ZoneId = resolvedZoneId;
         product.ShelfId = dto.ShelfId;
-        product.StorageLocationNote = dto.LocationNote ?? product.StorageLocationNote;
+        product.StorageLocationNote = dto.LocationNote ?? product.StorageLocationNote ?? string.Empty;
         await _unitOfWork.Products.UpdateAsync(product);
 
         StorageSpace space = null;
@@ -309,7 +319,12 @@ public class InventoryService : IInventoryService
 
         await _unitOfWork.SaveChangesAsync();
         stock.Product = product;
-        return MapInput(stock);
+
+        var allBatches = existingBatches.Append(batch).ToList();
+        var mapped = MapInput(stock);
+        mapped.PricingStrategy = ProductPricingCalculator.NormalizeStrategy(product.PricingStrategy);
+        mapped.CurrentProductPrice = ProductPricingCalculator.ResolveDisplayPrice(product.PricingStrategy, allBatches);
+        return mapped;
     }
 
     public async Task<IEnumerable<StockInputDto>> GetInputsAsync(long? productId = null, int? supplierId = null, DateTime? from = null, DateTime? to = null)
