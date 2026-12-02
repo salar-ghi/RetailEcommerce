@@ -749,7 +749,7 @@ public class ActivityIngestionPipelineTests : IDisposable
                 new() { EventId = Guid.NewGuid().ToString(), EventType = "checkout_friction", OccurredAt = targetDay.AddHours(1).AddMinutes(7), EntityType = "checkout", EntityId = "phone", Path = "/checkout", Metadata = Json("{\"step\":1,\"stepLabel\":\"اطلاعات ارسال\",\"field\":\"phone\",\"reason\":\"invalid_format\"}") },
                 new() { EventId = Guid.NewGuid().ToString(), EventType = "search_performed", OccurredAt = targetDay.AddHours(1).AddMinutes(8), EntityType = "search", EntityId = "شامپو خاص", Path = "/search", Metadata = Json("{\"isZeroResult\":true}") },
                 new() { EventId = Guid.NewGuid().ToString(), EventType = "filter_applied", OccurredAt = targetDay.AddHours(1).AddMinutes(9), EntityType = "category", EntityId = "perfume", Path = "/category/perfume", Metadata = Json("{\"brands\":[\"Dior\"],\"attrKeys\":[\"volume\"],\"isZeroResult\":true,\"inStock\":true}") },
-                new() { EventId = Guid.NewGuid().ToString(), EventType = "promo_apply", OccurredAt = targetDay.AddHours(1).AddMinutes(10), EntityType = "promo", EntityId = "YALDA20", Metadata = Json("{\"success\":false,\"reason\":\"expired\"}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "promo_code_attempt", OccurredAt = targetDay.AddHours(1).AddMinutes(10), EntityType = "checkout", EntityId = "YALDA20", Metadata = Json("{\"code\":\"YALDA20\",\"applied\":false,\"failReason\":\"expired\"}") },
                 new() { EventId = Guid.NewGuid().ToString(), EventType = "web_vitals", OccurredAt = targetDay.AddHours(1).AddMinutes(11), EntityType = "performance", EntityId = null, Path = "/product/101", Metadata = Json("{\"lcpMs\":2100,\"ttfbMs\":420,\"cls\":0.08}") }
             }
         };
@@ -767,17 +767,18 @@ public class ActivityIngestionPipelineTests : IDisposable
             Events = new List<ActivityEventDto>
             {
                 new() { EventId = Guid.NewGuid().ToString(), EventType = "checkout_step", OccurredAt = targetDay.AddHours(2), EntityType = "checkout", EntityId = "3", Value = 1700000m, Path = "/checkout", Metadata = Json("{\"step\":3,\"stepName\":\"review\"}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "purchase", OccurredAt = targetDay.AddHours(3), EntityType = "order", EntityId = "ord-100", Value = 1700000m, Quantity = 2, Path = "/order-complete", Metadata = Json("{\"orderId\":\"ord-100\",\"productIds\":[\"101\"]}") },
                 new() { EventId = Guid.NewGuid().ToString(), EventType = "purchase", OccurredAt = targetDay.AddHours(3), EntityType = "order", EntityId = "ord-meta-only", Value = 300000m, Quantity = 1, Path = "/order-complete", Metadata = Json("{\"orderId\":\"ord-meta-only\",\"productIds\":[\"102\"]}") }
             }
         };
 
         var enqueue2 = activityService.EnqueueBatch(batch2, new ActivityRequestContext("cust-1", "198.51.100.1", "Mobile Safari", targetDay.AddHours(3).AddMinutes(1)));
-        Assert.Equal(2, enqueue2.Accepted);
+        Assert.Equal(3, enqueue2.Accepted);
 
         var drained = new List<ActivityRecord>();
         while (queue.Reader.TryRead(out var item))
             drained.Add(item);
-        Assert.Equal(14, drained.Count);
+        Assert.Equal(15, drained.Count);
 
         await batchWriter.WriteBatchAsync(drained);
 
@@ -971,7 +972,10 @@ public class ActivityIngestionPipelineTests : IDisposable
 
         Assert.False(string.IsNullOrWhiteSpace(createdTeam.Id));
 
-        var allGoals = await service.GetGoalsAsync();
+        var teamGoals = await service.GetGoalsAsync();
+        Assert.Single(teamGoals);
+
+        var allGoals = await service.GetGoalsAsync(includeAll: true);
         Assert.Equal(2, allGoals.Count);
 
         var mgrGoals = await service.GetGoalsAsync(userId: "mgr-2");
