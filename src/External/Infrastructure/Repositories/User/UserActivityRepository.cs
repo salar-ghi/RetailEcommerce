@@ -160,6 +160,24 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<DailyFilterGapMetric>> GetDailyFilterGapMetricsAsync(
+        DateTime fromDateUtc,
+        DateTime toDateUtc,
+        int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var start = fromDateUtc.Date;
+        var end = toDateUtc.Date;
+
+        return await _context.Set<DailyFilterGapMetric>()
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .OrderByDescending(x => x.ZeroResultCount)
+            .ThenByDescending(x => x.FilterCount)
+            .Take(Math.Clamp(top, 1, 500))
+            .ToListAsync(cancellationToken);
+    }
+
     private IQueryable<UserActivity> BuildFilterQuery(UserActivityQuery query)
     {
         var dbQuery = _context.Set<UserActivity>().AsNoTracking().Where(x => !x.IsDeleted);

@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261201180000_UpgradeActivityIngestionAndRollups";
+    public override string LastMigrationId => "20261202120000_AddBehaviorRollupExtensionsAndGoals";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -3292,6 +3292,69 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("Users");
             });
 
+        modelBuilder.Entity("Domain.Entities.BehaviorGoal", b =>
+            {
+                b.Property<string>("Id")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<DateTime>("CreatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("CreatedByUserId")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.Property<string>("Direction")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)");
+
+                b.Property<string>("MetricKey")
+                    .IsRequired()
+                    .HasMaxLength(80)
+                    .HasColumnType("nvarchar(80)");
+
+                b.Property<string>("Notes")
+                    .HasMaxLength(500)
+                    .HasColumnType("nvarchar(500)");
+
+                b.Property<string>("Range")
+                    .IsRequired()
+                    .HasMaxLength(10)
+                    .HasColumnType("nvarchar(10)");
+
+                b.Property<decimal>("TargetValue")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<string>("TeamOwner")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)");
+
+                b.Property<string>("Title")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<string>("Unit")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)");
+
+                b.Property<string>("UserId")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("UserId", "CreatedAtUtc")
+                    .HasDatabaseName("IX_BehaviorGoals_UserId_CreatedAt");
+
+                b.ToTable("BehaviorGoals", (string)null);
+            });
+
         modelBuilder.Entity("Domain.Entities.DailyBannerMetric", b =>
             {
                 var id = b.Property<long>("Id")
@@ -3300,10 +3363,21 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
 
+                b.Property<int>("AttributedOrders")
+                    .HasColumnType("int");
+
+                b.Property<decimal>("AttributedRevenue")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
+
                 b.Property<string>("BannerId")
                     .IsRequired()
                     .HasMaxLength(100)
                     .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("BannerName")
+                    .HasMaxLength(300)
+                    .HasColumnType("nvarchar(300)");
 
                 b.Property<int>("Clicks")
                     .HasColumnType("int");
@@ -3401,6 +3475,158 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("DailyCampaignMetrics", (string)null);
             });
 
+        modelBuilder.Entity("Domain.Entities.DailyCheckoutFrictionMetric", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<int>("AffectedSessions")
+                    .HasColumnType("int");
+
+                b.Property<string>("DeviceType")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)");
+
+                b.Property<int>("ErrorCount")
+                    .HasColumnType("int");
+
+                b.Property<string>("InvalidField")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<DateTime>("MetricDateUtc")
+                    .HasColumnType("date");
+
+                b.Property<int>("Step")
+                    .HasColumnType("int");
+
+                b.Property<string>("StepLabel")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("TopReason")
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.HasKey("Id");
+
+                b.HasIndex("MetricDateUtc", "Step", "InvalidField", "DeviceType")
+                    .IsUnique()
+                    .HasDatabaseName("UX_DailyCheckoutFrictionMetrics_Date_Step_Field_Device");
+
+                b.ToTable("DailyCheckoutFrictionMetrics", (string)null);
+            });
+
+        modelBuilder.Entity("Domain.Entities.DailyCheckoutStepMetric", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<string>("DeviceType")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)");
+
+                b.Property<int>("DistinctSessions")
+                    .HasColumnType("int");
+
+                b.Property<int>("EventCount")
+                    .HasColumnType("int");
+
+                b.Property<DateTime>("MetricDateUtc")
+                    .HasColumnType("date");
+
+                b.Property<int>("Step")
+                    .HasColumnType("int");
+
+                b.Property<string>("StepName")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<decimal>("TotalValue")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.HasKey("Id");
+
+                b.HasIndex("MetricDateUtc", "Step", "DeviceType")
+                    .IsUnique()
+                    .HasDatabaseName("UX_DailyCheckoutStepMetrics_Date_Step_Device");
+
+                b.ToTable("DailyCheckoutStepMetrics", (string)null);
+            });
+
+        modelBuilder.Entity("Domain.Entities.DailyFilterGapMetric", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<string>("AttrKeys")
+                    .IsRequired()
+                    .HasMaxLength(300)
+                    .HasColumnType("nvarchar(300)");
+
+                b.Property<string>("Brands")
+                    .IsRequired()
+                    .HasMaxLength(300)
+                    .HasColumnType("nvarchar(300)");
+
+                b.Property<string>("CategorySlug")
+                    .IsRequired()
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.Property<int>("FilterCount")
+                    .HasColumnType("int");
+
+                b.Property<string>("FilterSignature")
+                    .IsRequired()
+                    .HasMaxLength(500)
+                    .HasColumnType("nvarchar(500)");
+
+                b.Property<DateTime>("LastSeenAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime>("MetricDateUtc")
+                    .HasColumnType("date");
+
+                b.Property<int>("UniqueSessions")
+                    .HasColumnType("int");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<int>("ZeroResultCount")
+                    .HasColumnType("int");
+
+                b.HasKey("Id");
+
+                b.HasIndex("MetricDateUtc", "CategorySlug", "Brands", "AttrKeys")
+                    .IsUnique()
+                    .HasDatabaseName("UX_DailyFilterGapMetrics_Date_Category_Brands_Attrs");
+
+                b.ToTable("DailyFilterGapMetrics", (string)null);
+            });
+
         modelBuilder.Entity("Domain.Entities.DailyFunnelMetric", b =>
             {
                 var id = b.Property<long>("Id")
@@ -3426,6 +3652,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(20)
                     .HasColumnType("nvarchar(20)");
 
+                b.Property<int>("FrictionEvents")
+                    .HasColumnType("int");
+
                 b.Property<DateTime>("MetricDateUtc")
                     .HasColumnType("date");
 
@@ -3448,6 +3677,18 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<int>("Sessions")
                     .HasColumnType("int");
 
+                b.Property<int>("Step0Sessions")
+                    .HasColumnType("int");
+
+                b.Property<int>("Step1Sessions")
+                    .HasColumnType("int");
+
+                b.Property<int>("Step2Sessions")
+                    .HasColumnType("int");
+
+                b.Property<int>("Step3Sessions")
+                    .HasColumnType("int");
+
                 b.Property<DateTime>("UpdatedAtUtc")
                     .HasColumnType("datetime2");
 
@@ -3465,6 +3706,47 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("DailyFunnelMetrics", (string)null);
             });
 
+        modelBuilder.Entity("Domain.Entities.DailyPricingStrategyMetric", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<int>("AddToCartCount")
+                    .HasColumnType("int");
+
+                b.Property<DateTime>("MetricDateUtc")
+                    .HasColumnType("date");
+
+                b.Property<string>("PricingStrategy")
+                    .IsRequired()
+                    .HasMaxLength(30)
+                    .HasColumnType("nvarchar(30)");
+
+                b.Property<int>("PurchaseCount")
+                    .HasColumnType("int");
+
+                b.Property<decimal>("PurchaseRevenue")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<int>("Views")
+                    .HasColumnType("int");
+
+                b.HasKey("Id");
+
+                b.HasIndex("MetricDateUtc", "PricingStrategy")
+                    .IsUnique()
+                    .HasDatabaseName("UX_DailyPricingStrategyMetrics_Date_Strategy");
+
+                b.ToTable("DailyPricingStrategyMetrics", (string)null);
+            });
+
         modelBuilder.Entity("Domain.Entities.DailyProductMetric", b =>
             {
                 var id = b.Property<long>("Id")
@@ -3476,19 +3758,44 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<int>("AddToCartCount")
                     .HasColumnType("int");
 
+                b.Property<string>("CategoryName")
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
                 b.Property<int>("Clicks")
                     .HasColumnType("int");
+
+                b.Property<string>("CoverImage")
+                    .HasMaxLength(500)
+                    .HasColumnType("nvarchar(500)");
+
+                b.Property<bool>("HasIntroduction")
+                    .HasColumnType("bit");
 
                 b.Property<int>("Impressions")
                     .HasColumnType("int");
 
+                b.Property<bool>("InStock")
+                    .HasColumnType("bit");
+
                 b.Property<DateTime>("MetricDateUtc")
                     .HasColumnType("date");
+
+                b.Property<int>("OosVariantSelectCount")
+                    .HasColumnType("int");
+
+                b.Property<string>("PricingStrategy")
+                    .HasMaxLength(30)
+                    .HasColumnType("nvarchar(30)");
 
                 b.Property<string>("ProductId")
                     .IsRequired()
                     .HasMaxLength(100)
                     .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("ProductName")
+                    .HasMaxLength(300)
+                    .HasColumnType("nvarchar(300)");
 
                 b.Property<int>("PurchaseCount")
                     .HasColumnType("int");
@@ -3505,6 +3812,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<int>("RemoveFromCartCount")
                     .HasColumnType("int");
+
+                b.Property<decimal?>("UnitPrice")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
 
                 b.Property<int>("UniqueSessions")
                     .HasColumnType("int");
@@ -3528,6 +3839,51 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("UX_DailyProductMetrics_Date_ProductId");
 
                 b.ToTable("DailyProductMetrics", (string)null);
+            });
+
+        modelBuilder.Entity("Domain.Entities.DailyPromoMetric", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<int>("Attempts")
+                    .HasColumnType("int");
+
+                b.Property<decimal>("AttributedRevenue")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<string>("Code")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<int>("FailCount")
+                    .HasColumnType("int");
+
+                b.Property<DateTime>("MetricDateUtc")
+                    .HasColumnType("date");
+
+                b.Property<int>("SuccessCount")
+                    .HasColumnType("int");
+
+                b.Property<string>("TopFailReason")
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.HasKey("Id");
+
+                b.HasIndex("MetricDateUtc", "Code")
+                    .IsUnique()
+                    .HasDatabaseName("UX_DailyPromoMetrics_Date_Code");
+
+                b.ToTable("DailyPromoMetrics", (string)null);
             });
 
         modelBuilder.Entity("Domain.Entities.DailySearchMetric", b =>
@@ -3568,6 +3924,107 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("UX_DailySearchMetrics_Date_Term");
 
                 b.ToTable("DailySearchMetrics", (string)null);
+            });
+
+        modelBuilder.Entity("Domain.Entities.DailyUserMetric", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<int>("AddToCartCount")
+                    .HasColumnType("int");
+
+                b.Property<string>("AnonymousId")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<int>("CheckoutFrictionCount")
+                    .HasColumnType("int");
+
+                b.Property<int>("CheckoutStartCount")
+                    .HasColumnType("int");
+
+                b.Property<bool>("IsAnonymous")
+                    .HasColumnType("bit");
+
+                b.Property<DateTime>("LastActiveAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("LastUtmCampaign")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.Property<string>("LastUtmSource")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<int>("LcpSampleCount")
+                    .HasColumnType("int");
+
+                b.Property<double>("LcpSumMs")
+                    .HasColumnType("float");
+
+                b.Property<DateTime>("MetricDateUtc")
+                    .HasColumnType("date");
+
+                b.Property<string>("PrimaryDevice")
+                    .IsRequired()
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)");
+
+                b.Property<int>("ProductImpressions")
+                    .HasColumnType("int");
+
+                b.Property<int>("ProductViews")
+                    .HasColumnType("int");
+
+                b.Property<int>("PromoAttempts")
+                    .HasColumnType("int");
+
+                b.Property<int>("PurchaseCount")
+                    .HasColumnType("int");
+
+                b.Property<int>("SessionCount")
+                    .HasColumnType("int");
+
+                b.Property<int>("TotalEvents")
+                    .HasColumnType("int");
+
+                b.Property<decimal>("TotalRevenue")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("UserId")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.Property<string>("VisitorKey")
+                    .IsRequired()
+                    .HasMaxLength(160)
+                    .HasColumnType("nvarchar(160)");
+
+                b.Property<int>("ZeroResultSearches")
+                    .HasColumnType("int");
+
+                b.HasKey("Id");
+
+                b.HasIndex("UserId", "MetricDateUtc")
+                    .HasDatabaseName("IX_DailyUserMetrics_UserId_Date");
+
+                b.HasIndex("MetricDateUtc", "IsAnonymous", "LastActiveAtUtc")
+                    .HasDatabaseName("IX_DailyUserMetrics_Date_Anon_LastActive");
+
+                b.HasIndex("MetricDateUtc", "VisitorKey")
+                    .IsUnique()
+                    .HasDatabaseName("UX_DailyUserMetrics_Date_VisitorKey");
+
+                b.ToTable("DailyUserMetrics", (string)null);
             });
 
         modelBuilder.Entity("Domain.Entities.DailyWebVital", b =>

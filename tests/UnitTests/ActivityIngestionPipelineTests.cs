@@ -1,10 +1,13 @@
+using System.Reflection;
 using System.Text.Json;
 using Application.Common;
 using Application.DTOs;
 using Application.Interfaces;
 using Application.Mapping;
 using Application.Services;
+using Domain;
 using Domain.Entities;
+using Domain.Enums;
 using Infrastructure.Caching;
 using Infrastructure.Data;
 using Infrastructure.Persistence;
@@ -12,13 +15,17 @@ using Infrastructure.Repositories;
 using Infrastructure.Services;
 using Mapster;
 using MapsterMapper;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.Mvc.Routing;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging.Abstractions;
 using Moq;
+using Presentation.Controllers;
 using Xunit;
 
 namespace UnitTests;
@@ -26,6 +33,7 @@ namespace UnitTests;
 public class ActivityIngestionPipelineTests : IDisposable
 {
     private readonly SqliteConnection _connection;
+    private readonly DbContextOptions<AppDbContext> _appOptions;
     private readonly AppDbContext _appDbContext;
     private readonly TestActivityDbContextFactory _activityDbFactory;
     private readonly UnitOfWork _unitOfWork;
@@ -94,12 +102,12 @@ public class ActivityIngestionPipelineTests : IDisposable
         _connection = new SqliteConnection("DataSource=:memory:");
         _connection.Open();
 
-        var appOptions = new DbContextOptionsBuilder<AppDbContext>()
+        _appOptions = new DbContextOptionsBuilder<AppDbContext>()
             .UseSqlite(_connection)
             .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
             .Options;
 
-        _appDbContext = new SqliteAppDbContext(appOptions);
+        _appDbContext = new SqliteAppDbContext(_appOptions);
         _appDbContext.Database.EnsureCreated();
 
         _activityDbFactory = new TestActivityDbContextFactory(_connection);
@@ -522,6 +530,483 @@ public class ActivityIngestionPipelineTests : IDisposable
         var purged = await rollupService.PurgeExpiredRawEventsAsync(retentionDays: 90);
         Assert.Equal(1, purged);
         Assert.Equal(16, await _appDbContext.UserActivities.CountAsync());
+    }
+
+    [Fact]
+    public void ActivityController_EnforcesAdminAuthorizeOnReadEndpoints_AndAllowAnonymousStrictlyOnIngest()
+    {
+        var controllerType = typeof(ActivityController);
+        var classAuth = controllerType.GetCustomAttribute<AuthorizeAttribute>(inherit: true);
+        Assert.NotNull(classAuth);
+        Assert.Equal("Admin,Manager,Analytics,Developer", classAuth!.Roles);
+
+        var actionMethods = controllerType
+            .GetMethods(BindingFlags.Instance | BindingFlags.Public | BindingFlags.DeclaredOnly)
+            .Where(m => m.GetCustomAttributes<HttpMethodAttribute>(inherit: true).Any())
+            .ToList();
+
+        Assert.NotEmpty(actionMethods);
+
+        var anonymousActions = actionMethods
+            .Where(m => m.GetCustomAttribute<AllowAnonymousAttribute>(inherit: true) != null)
+            .Select(m => m.Name)
+            .OrderBy(n => n)
+            .ToArray();
+
+        Assert.Equal(new[] { nameof(ActivityController.Track), nameof(ActivityController.TrackBatch) }, anonymousActions);
+
+        // Every GET/admin endpoint must NOT allow anonymous access
+        foreach (var method in actionMethods)
+        {
+            if (method.Name is nameof(ActivityController.Track) or nameof(ActivityController.TrackBatch))
+                continue;
+
+            Assert.Null(method.GetCustomAttribute<AllowAnonymousAttribute>(inherit: true));
+        }
+    }
+
+    [Fact]
+    public async Task Pipeline_FixesCheckoutFrictionBundledWebVitalsOrderProductAttribution_AndNewScaleRollups()
+    {
+        // Arrange: Seed transactional catalog, banners, users, and orders in SQLite AppDbContext
+        var targetDay = new DateTime(2026, 12, 2, 0, 0, 0, DateTimeKind.Utc);
+
+        var customer = new User
+        {
+            Id = "cust-1",
+            Username = "sara.m",
+            FirstName = "سارا",
+            LastName = "محمدی",
+            PhoneNumber = "09121112233",
+            Email = "sara@example.com",
+            PasswordHash = "hash",
+            RefreshToken = string.Empty,
+            ProfilePictureUrl = string.Empty,
+            IsActive = true
+        };
+        var brand = new Brand { Id = 10, Name = "Dior", Description = "Luxury" };
+        var category = new Category { Id = 20, Name = "عطر مردانه", Description = "Perfume" };
+
+        var prodWithIntro = new Product
+        {
+            Id = 101,
+            Name = "Sauvage Elixir",
+            Description = "Desc",
+            StorageLocationNote = string.Empty,
+            CategoryId = 20,
+            BrandId = 10,
+            IsActive = true,
+            Status = ProductStatus.Active,
+            Availability = ProductAvailability.Available,
+            PricingStrategy = "latest",
+            Images = new List<ProductImage>
+            {
+                new() { ImageUrl = "images/products/p101.webp", IsPrimary = true, Description = string.Empty }
+            },
+            ContentBlocks = new List<ProductContentBlock>
+            {
+                new() { Type = "heading", Text = "معرفی کامل", SortOrder = 0 }
+            },
+            Batches = new List<ProductInventoryBatch>
+            {
+                new()
+                {
+                    BatchNumber = "B-101",
+                    CostPrice = 500000m,
+                    SellingPrice = 850000m,
+                    Currency = "IRR",
+                    PricingTier = "retail",
+                    EffectiveDate = targetDay.AddDays(-1),
+                    Quantity = 10,
+                    Notes = string.Empty
+                }
+            },
+            Stocks = new List<ProductStock>
+            {
+                new() { Quantity = 10, ReservedQuantity = 0 }
+            }
+        };
+
+        var prodOos = new Product
+        {
+            Id = 102,
+            Name = "Oud Wood",
+            Description = "Desc",
+            StorageLocationNote = string.Empty,
+            CategoryId = 20,
+            BrandId = 10,
+            IsActive = true,
+            Status = ProductStatus.Active,
+            Availability = ProductAvailability.OutOfStock,
+            PricingStrategy = "fifo",
+            Images = new List<ProductImage>
+            {
+                new() { ImageUrl = "images/products/p102.webp", IsPrimary = true, Description = string.Empty }
+            },
+            Batches = new List<ProductInventoryBatch>
+            {
+                new()
+                {
+                    BatchNumber = "B-102",
+                    CostPrice = 200000m,
+                    SellingPrice = 300000m,
+                    Currency = "IRR",
+                    PricingTier = "retail",
+                    EffectiveDate = targetDay.AddDays(-2),
+                    Quantity = 0,
+                    Notes = string.Empty
+                }
+            },
+            Stocks = new List<ProductStock>
+            {
+                new() { Quantity = 0, ReservedQuantity = 0 }
+            }
+        };
+
+        var banner = new Banner
+        {
+            Id = 7,
+            Name = "جشنواره یلدا",
+            ImageUrl = "images/banners/b7.webp",
+            Type = BannerType.Advertisement,
+            Size = BannerSize.Large,
+            Priority = 1,
+            IsActive = true
+        };
+
+        var completedOrder = new Order
+        {
+            Id = "ord-100",
+            CustomerId = "cust-1",
+            Status = OrderStatus.Processing,
+            CreatedTime = targetDay.AddHours(3),
+            DiscountAmount = 0m,
+            Items = new List<OrderItem>
+            {
+                new() { ProductId = 101, Quantity = 2m, UnitPrice = 850000m, DiscountedPrice = 850000m }
+            }
+        };
+
+        var cancelledOrder = new Order
+        {
+            Id = "ord-cancelled",
+            CustomerId = "cust-1",
+            Status = OrderStatus.Cancelled,
+            CreatedTime = targetDay.AddHours(4),
+            DiscountAmount = 0m,
+            Items = new List<OrderItem>
+            {
+                new() { ProductId = 102, Quantity = 5m, UnitPrice = 300000m, DiscountedPrice = 300000m }
+            }
+        };
+
+        _appDbContext.Users.Add(customer);
+        _appDbContext.Brands.Add(brand);
+        _appDbContext.Categories.Add(category);
+        _appDbContext.Products.AddRange(prodWithIntro, prodOos);
+        _appDbContext.Banners.Add(banner);
+        _appDbContext.Orders.AddRange(completedOrder, cancelledOrder);
+        await _appDbContext.SaveChangesAsync();
+
+        var scopeFactory = new TestAppScopeFactory(_appOptions);
+        var queue = new ActivityIngestionQueue(capacity: 100);
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?> { ["ActivityTracking:IpHashSalt"] = "salt" })
+            .Build();
+        var activityService = new UserActivityService(_unitOfWork, _mapper, queue, config);
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var analyticsCache = new ActivityAnalyticsCache(memoryCache, NullLogger<ActivityAnalyticsCache>.Instance);
+        var batchWriter = new ActivityBatchWriter(_activityDbFactory, NullLogger<ActivityBatchWriter>.Instance);
+        var rollupService = new ActivityRollupService(_activityDbFactory, NullLogger<ActivityRollupService>.Instance, analyticsCache, scopeFactory);
+        var readService = new ActivityAnalyticsReadService(_activityDbFactory, analyticsCache, scopeFactory);
+
+        static Dictionary<string, JsonElement>? Json(string raw) =>
+            JsonSerializer.Deserialize<Dictionary<string, JsonElement>>(raw);
+
+        // Batch 1: Unauthenticated guest session sends banner click, views, OOS variant, checkout_friction,
+        // isZeroResult search, filter_applied, promo_apply, and bundled web_vitals!
+        var batch1 = new ActivityBatchRequest
+        {
+            SessionId = "sess-u1",
+            AnonymousId = "anon-u1",
+            Context = new ActivitySessionContextDto
+            {
+                DeviceType = "mobile",
+                Viewport = "390x844",
+                UtmSource = "instagram",
+                UtmCampaign = "yalda"
+            },
+            Events = new List<ActivityEventDto>
+            {
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "banner_impression", OccurredAt = targetDay.AddHours(1), EntityType = "banner", EntityId = "7", Metadata = Json("{\"placement\":\"home_hero\"}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "banner_click", OccurredAt = targetDay.AddHours(1).AddMinutes(1), EntityType = "banner", EntityId = "7", Metadata = Json("{\"placement\":\"home_hero\"}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "product_view", OccurredAt = targetDay.AddHours(1).AddMinutes(2), EntityType = "product", EntityId = "101", Value = 850000m, Path = "/product/101" },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "product_view", OccurredAt = targetDay.AddHours(1).AddMinutes(3), EntityType = "product", EntityId = "102", Value = 300000m, Path = "/product/102" },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "product_variant_select", OccurredAt = targetDay.AddHours(1).AddMinutes(4), EntityType = "product", EntityId = "102", Metadata = Json("{\"inStock\":false}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "add_to_cart", OccurredAt = targetDay.AddHours(1).AddMinutes(5), EntityType = "product", EntityId = "101", Value = 850000m, Quantity = 2 },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "checkout_step", OccurredAt = targetDay.AddHours(1).AddMinutes(6), EntityType = "checkout", EntityId = "1", Value = 1700000m, Path = "/checkout", Metadata = Json("{\"step\":1,\"stepName\":\"shipping\"}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "checkout_friction", OccurredAt = targetDay.AddHours(1).AddMinutes(7), EntityType = "checkout", EntityId = "phone", Path = "/checkout", Metadata = Json("{\"step\":1,\"stepLabel\":\"اطلاعات ارسال\",\"field\":\"phone\",\"reason\":\"invalid_format\"}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "search_performed", OccurredAt = targetDay.AddHours(1).AddMinutes(8), EntityType = "search", EntityId = "شامپو خاص", Path = "/search", Metadata = Json("{\"isZeroResult\":true}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "filter_applied", OccurredAt = targetDay.AddHours(1).AddMinutes(9), EntityType = "category", EntityId = "perfume", Path = "/category/perfume", Metadata = Json("{\"brands\":[\"Dior\"],\"attrKeys\":[\"volume\"],\"isZeroResult\":true,\"inStock\":true}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "promo_apply", OccurredAt = targetDay.AddHours(1).AddMinutes(10), EntityType = "promo", EntityId = "YALDA20", Metadata = Json("{\"success\":false,\"reason\":\"expired\"}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "web_vitals", OccurredAt = targetDay.AddHours(1).AddMinutes(11), EntityType = "performance", EntityId = null, Path = "/product/101", Metadata = Json("{\"lcpMs\":2100,\"ttfbMs\":420,\"cls\":0.08}") }
+            }
+        };
+
+        var enqueue1 = activityService.EnqueueBatch(batch1, new ActivityRequestContext(null, "198.51.100.1", "Mobile Safari", targetDay.AddHours(2)));
+        Assert.Equal(12, enqueue1.Accepted);
+        Assert.Equal(0, enqueue1.Rejected);
+
+        // Batch 2: Authenticated cust-1 completes checkout step 3 and a purchase with metadata.productIds fallback
+        var batch2 = new ActivityBatchRequest
+        {
+            SessionId = "sess-u1",
+            AnonymousId = "anon-u1",
+            Context = new ActivitySessionContextDto { DeviceType = "mobile" },
+            Events = new List<ActivityEventDto>
+            {
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "checkout_step", OccurredAt = targetDay.AddHours(2), EntityType = "checkout", EntityId = "3", Value = 1700000m, Path = "/checkout", Metadata = Json("{\"step\":3,\"stepName\":\"review\"}") },
+                new() { EventId = Guid.NewGuid().ToString(), EventType = "purchase", OccurredAt = targetDay.AddHours(3), EntityType = "order", EntityId = "ord-meta-only", Value = 300000m, Quantity = 1, Path = "/order-complete", Metadata = Json("{\"orderId\":\"ord-meta-only\",\"productIds\":[\"102\"]}") }
+            }
+        };
+
+        var enqueue2 = activityService.EnqueueBatch(batch2, new ActivityRequestContext("cust-1", "198.51.100.1", "Mobile Safari", targetDay.AddHours(3).AddMinutes(1)));
+        Assert.Equal(2, enqueue2.Accepted);
+
+        var drained = new List<ActivityRecord>();
+        while (queue.Reader.TryRead(out var item))
+            drained.Add(item);
+        Assert.Equal(14, drained.Count);
+
+        await batchWriter.WriteBatchAsync(drained);
+
+        // Act: Run daily rollup
+        var rollup = await rollupService.AggregateDateAsync(targetDay);
+        Assert.True(rollup.WebVitalsUpserted >= 3);
+        Assert.Equal(1, rollup.CheckoutFrictionMetricsUpserted);
+        Assert.True(rollup.CheckoutStepMetricsUpserted >= 2);
+        Assert.Equal(1, rollup.FilterGapMetricsUpserted);
+        Assert.True(rollup.PricingStrategyMetricsUpserted >= 2);
+        Assert.Equal(1, rollup.PromoMetricsUpserted);
+
+        // Assert P1 web_vitals expansion (LCP, TTFB, CLS all present)
+        var dashboard = await readService.GetDashboardAsync(targetDay, targetDay, top: 20);
+        Assert.Contains(dashboard.WebVitals, v => v.MetricName == "LCP" && v.RouteGroup == "product" && v.SampleCount == 1 && Math.Abs(v.P50Value - 2100) < 0.1);
+        Assert.Contains(dashboard.WebVitals, v => v.MetricName == "TTFB" && v.RouteGroup == "product" && v.SampleCount == 1 && Math.Abs(v.P50Value - 420) < 0.1);
+        Assert.Contains(dashboard.WebVitals, v => v.MetricName == "CLS" && v.RouteGroup == "product" && v.SampleCount == 1 && Math.Abs(v.P50Value - 0.08) < 0.001);
+
+        // Assert P1 Product purchase attribution + catalog enrichment (Cancelled order excluded!)
+        var p101Metric = Assert.Single(dashboard.TopProducts, p => p.ProductId == "101");
+        Assert.Equal("Sauvage Elixir", p101Metric.ProductName);
+        Assert.Equal("عطر مردانه", p101Metric.CategoryName);
+        Assert.Equal("images/products/p101_thumb.webp", p101Metric.CoverImage);
+        Assert.True(p101Metric.InStock);
+        Assert.True(p101Metric.HasIntroduction);
+        Assert.Equal("latest", p101Metric.PricingStrategy);
+        Assert.Equal(1, p101Metric.PurchaseCount);
+        Assert.Equal(2, p101Metric.PurchaseQuantity);
+        Assert.Equal(1700000m, p101Metric.PurchaseRevenue);
+
+        var p102Metric = Assert.Single(dashboard.TopProducts, p => p.ProductId == "102");
+        Assert.False(p102Metric.InStock);
+        Assert.False(p102Metric.HasIntroduction);
+        Assert.Equal("fifo", p102Metric.PricingStrategy);
+        Assert.Equal(1, p102Metric.OosVariantSelectCount);
+        Assert.Equal(1, p102Metric.PurchaseCount); // Only metadata fallback; cancelled Order excluded
+        Assert.Equal(300000m, p102Metric.PurchaseRevenue);
+
+        // Assert Intro comparison (1 product with intro vs 1 without intro)
+        Assert.NotNull(dashboard.IntroComparison);
+        Assert.Equal(1, dashboard.IntroComparison!.WithIntroViews);
+        Assert.Equal(1, dashboard.IntroComparison.WithoutIntroViews);
+        Assert.True(dashboard.IntroComparison.WithIntroAddToCartPct > dashboard.IntroComparison.WithoutIntroAddToCartPct);
+
+        // Assert P2 search isZeroResult detection
+        var zeroSearch = Assert.Single(dashboard.ZeroResultSearches, s => s.SearchTerm == "شامپو خاص");
+        Assert.Equal(1, zeroSearch.ZeroResultCount);
+
+        // Assert Banner enrichment + click revenue attribution
+        var bannerMetric = Assert.Single(dashboard.Banners, b => b.BannerId == "7");
+        Assert.Equal("جشنواره یلدا", bannerMetric.BannerName);
+        Assert.True(bannerMetric.AttributedOrders >= 1);
+        Assert.True(bannerMetric.AttributedRevenue >= 1700000m);
+
+        // Assert Checkout step + friction endpoint
+        var frictionReport = await readService.GetCheckoutFrictionAsync(targetDay, targetDay);
+        Assert.Contains(frictionReport.Steps, s => s.Step == 1 && s.DistinctSessions == 1);
+        Assert.Contains(frictionReport.Steps, s => s.Step == 3 && s.DistinctSessions == 1);
+        var fieldFriction = Assert.Single(frictionReport.Friction);
+        Assert.Equal(1, fieldFriction.Step);
+        Assert.Equal("phone", fieldFriction.InvalidField);
+        Assert.Equal("invalid_format", fieldFriction.TopReason);
+        Assert.Equal(1, fieldFriction.ErrorCount);
+
+        // Assert Filter gaps endpoint
+        var gaps = await readService.GetFilterGapsAsync(targetDay, targetDay, zeroResultsOnly: true);
+        var gap = Assert.Single(gaps);
+        Assert.Equal("perfume", gap.CategorySlug);
+        Assert.Equal(1, gap.ZeroResultCount);
+
+        // Assert Pricing strategy & Promo endpoint
+        var pricingPromo = await readService.GetPricingPromoAsync(targetDay, targetDay);
+        Assert.Contains(pricingPromo.Strategies, s => s.PricingStrategy == "latest" && s.Views == 1 && s.Revenue == 1700000m);
+        Assert.Contains(pricingPromo.Strategies, s => s.PricingStrategy == "fifo" && s.Views == 1);
+        var promo = Assert.Single(pricingPromo.Promos);
+        Assert.Equal("YALDA20", promo.Code);
+        Assert.Equal(1, promo.FailCount);
+        Assert.Equal("expired", promo.TopFailReason);
+
+        // Assert Stitched Per-User Behavior Summary + User profile join + segment filter
+        var usersPage = await readService.GetUsersSummaryAsync(targetDay, targetDay, segment: "friction_hit", search: "سارا", page: 1, pageSize: 10);
+        var userSummary = Assert.Single(usersPage.Items);
+        Assert.Equal("cust-1", userSummary.UserId);
+        Assert.False(userSummary.IsAnonymous);
+        Assert.Equal("سارا محمدی", userSummary.FullName);
+        Assert.Equal("sara.m", userSummary.Username);
+        Assert.Equal("09121112233", userSummary.PhoneNumber);
+        Assert.Equal(1, userSummary.CheckoutFrictionCount);
+        Assert.Equal(1, userSummary.ZeroResultSearches);
+        Assert.True(userSummary.TotalRevenue >= 1700000m);
+    }
+
+    [Fact]
+    public async Task MultiDayReadQueries_GroupAcrossDateRangeBeforeTakingTopN()
+    {
+        // Arrange: 3 days of summary rows where multi-day totals beat a single-day spike
+        var day1 = new DateTime(2026, 11, 28, 0, 0, 0, DateTimeKind.Utc);
+        var day2 = new DateTime(2026, 11, 29, 0, 0, 0, DateTimeKind.Utc);
+        var day3 = new DateTime(2026, 11, 30, 0, 0, 0, DateTimeKind.Utc);
+
+        await using (var db = _activityDbFactory.CreateDbContext())
+        {
+            db.DailyProductMetrics.AddRange(
+                // Product A: 100 views/day x 3 days = 300 total (lowest single day, highest multi-day!)
+                new DailyProductMetric { MetricDateUtc = day1, ProductId = "prod-A", ProductName = "Prod A", Views = 100, PurchaseRevenue = 500m },
+                new DailyProductMetric { MetricDateUtc = day2, ProductId = "prod-A", ProductName = "Prod A", Views = 100, PurchaseRevenue = 500m },
+                new DailyProductMetric { MetricDateUtc = day3, ProductId = "prod-A", ProductName = "Prod A", Views = 100, PurchaseRevenue = 500m },
+                // Product B: 120 views/day x 2 days = 240 total
+                new DailyProductMetric { MetricDateUtc = day1, ProductId = "prod-B", ProductName = "Prod B", Views = 120, PurchaseRevenue = 400m },
+                new DailyProductMetric { MetricDateUtc = day2, ProductId = "prod-B", ProductName = "Prod B", Views = 120, PurchaseRevenue = 400m },
+                // Product C & D: only Day 3 with 150 and 130 views
+                new DailyProductMetric { MetricDateUtc = day3, ProductId = "prod-C", ProductName = "Prod C", Views = 150, PurchaseRevenue = 150m },
+                new DailyProductMetric { MetricDateUtc = day3, ProductId = "prod-D", ProductName = "Prod D", Views = 130, PurchaseRevenue = 130m });
+
+            db.DailySearchMetrics.AddRange(
+                new DailySearchMetric { MetricDateUtc = day1, SearchTerm = "term-A", SearchCount = 40, ZeroResultCount = 10 },
+                new DailySearchMetric { MetricDateUtc = day2, SearchTerm = "term-A", SearchCount = 40, ZeroResultCount = 10 },
+                new DailySearchMetric { MetricDateUtc = day3, SearchTerm = "term-B", SearchCount = 55, ZeroResultCount = 5 },
+                new DailySearchMetric { MetricDateUtc = day3, SearchTerm = "term-C", SearchCount = 50, ZeroResultCount = 0 });
+
+            db.DailyBannerMetrics.AddRange(
+                new DailyBannerMetric { MetricDateUtc = day1, BannerId = "b-A", Placement = "hero", DeviceType = "mobile", Impressions = 300, Clicks = 30 },
+                new DailyBannerMetric { MetricDateUtc = day2, BannerId = "b-A", Placement = "hero", DeviceType = "mobile", Impressions = 300, Clicks = 30 },
+                new DailyBannerMetric { MetricDateUtc = day3, BannerId = "b-B", Placement = "hero", DeviceType = "mobile", Impressions = 350, Clicks = 35 },
+                new DailyBannerMetric { MetricDateUtc = day3, BannerId = "b-C", Placement = "hero", DeviceType = "mobile", Impressions = 310, Clicks = 31 });
+
+            await db.SaveChangesAsync();
+        }
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var cache = new ActivityAnalyticsCache(memoryCache, NullLogger<ActivityAnalyticsCache>.Instance);
+        var readService = new ActivityAnalyticsReadService(_activityDbFactory, cache);
+
+        // Act: Request top = 2 across [day1, day3]
+        var topProducts = await readService.GetProductMetricsAsync(day1, day3, top: 2);
+        var topSearches = await readService.GetSearchMetricsAsync(day1, day3, top: 2);
+        var topBanners = await readService.GetBannerMetricsAsync(day1, day3, top: 2);
+
+        // Assert: True SQL-grouped multi-day totals without duplicates!
+        Assert.Equal(2, topProducts.Count);
+        Assert.Equal("prod-A", topProducts[0].ProductId);
+        Assert.Equal(300, topProducts[0].Views);
+        Assert.Equal(1500m, topProducts[0].PurchaseRevenue);
+        Assert.Equal("prod-B", topProducts[1].ProductId);
+        Assert.Equal(240, topProducts[1].Views);
+
+        Assert.Equal(2, topSearches.Count);
+        Assert.Equal("term-A", topSearches[0].SearchTerm);
+        Assert.Equal(80, topSearches[0].SearchCount);
+        Assert.Equal("term-B", topSearches[1].SearchTerm);
+
+        Assert.Equal(2, topBanners.Count);
+        Assert.Equal("b-A", topBanners[0].BannerId);
+        Assert.Equal(600, topBanners[0].Impressions);
+        Assert.Equal(60, topBanners[0].Clicks);
+        Assert.Equal(10.0, topBanners[0].CtrPercent);
+    }
+
+    [Fact]
+    public async Task BehaviorGoalService_CrudPersistsQueriesAndDeletesGoals()
+    {
+        var service = new BehaviorGoalService(_activityDbFactory);
+
+        var createdTeam = await service.CreateGoalAsync(
+            new CreateBehaviorGoalRequest
+            {
+                Title = "نرخ تبدیل کلی فروشگاه",
+                MetricKey = "conversionRate",
+                TargetValue = 3.5m,
+                Unit = "%",
+                Direction = "higher_better",
+                Range = "30d",
+                TeamOwner = "marketing",
+                Notes = "هدف فصل زمستان"
+            },
+            createdByUserId: "admin-1");
+
+        var createdPersonal = await service.CreateGoalAsync(
+            new CreateBehaviorGoalRequest
+            {
+                Title = "کاهش خطای فرم چک‌اوت",
+                MetricKey = "checkoutFrictionRate",
+                TargetValue = 5m,
+                Unit = "%",
+                Direction = "lower_better",
+                Range = "7d",
+                TeamOwner = "product",
+                UserId = "mgr-2"
+            },
+            createdByUserId: "mgr-2");
+
+        Assert.False(string.IsNullOrWhiteSpace(createdTeam.Id));
+
+        var allGoals = await service.GetGoalsAsync();
+        Assert.Equal(2, allGoals.Count);
+
+        var mgrGoals = await service.GetGoalsAsync(userId: "mgr-2");
+        Assert.Equal(2, mgrGoals.Count); // team-wide (UserId == null) + mgr-2 personal goal
+
+        var deleted = await service.DeleteGoalAsync(createdPersonal.Id);
+        Assert.True(deleted);
+        Assert.False(await service.DeleteGoalAsync(createdPersonal.Id));
+
+        var remaining = await service.GetGoalsAsync();
+        var only = Assert.Single(remaining);
+        Assert.Equal(createdTeam.Id, only.Id);
+    }
+
+    private sealed class TestAppScopeFactory : IServiceScopeFactory
+    {
+        private readonly DbContextOptions<AppDbContext> _options;
+
+        public TestAppScopeFactory(DbContextOptions<AppDbContext> options) => _options = options;
+
+        public IServiceScope CreateScope() => new TestScope(new SqliteAppDbContext(_options));
+
+        private sealed class TestScope : IServiceScope, IServiceProvider
+        {
+            private readonly AppDbContext _db;
+
+            public TestScope(AppDbContext db) => _db = db;
+
+            public IServiceProvider ServiceProvider => this;
+
+            public object? GetService(Type serviceType) =>
+                serviceType == typeof(AppDbContext) ? _db : null;
+
+            public void Dispose() => _db.Dispose();
+        }
     }
 
     private static async Task WaitForFlushedAsync(IActivityIngestionQueue queue, long expectedMinimum, TimeSpan timeout)

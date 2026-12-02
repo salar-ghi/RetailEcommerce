@@ -2,26 +2,30 @@ using Application.DTOs;
 using Application.Interfaces;
 using Infrastructure.Data;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Infrastructure.Services;
 
 /// <summary>
 /// Dedicated CQRS read-side analytics service for store-panel dashboards.
 /// Reads ONLY from compact pre-aggregated summary tables via a pooled ActivityDbContext
-/// (never scans raw UserActivities or touches transactional AppDbContext) and caches
+/// (never scans raw UserActivities or runs heavy GROUP BY over raw events) and caches
 /// responses in IMemoryCache/Redis for 5-15 minutes.
 /// </summary>
 public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
 {
     private readonly IDbContextFactory<ActivityDbContext> _dbContextFactory;
     private readonly IActivityAnalyticsCache _cache;
+    private readonly IServiceScopeFactory? _scopeFactory;
 
     public ActivityAnalyticsReadService(
         IDbContextFactory<ActivityDbContext> dbContextFactory,
-        IActivityAnalyticsCache cache)
+        IActivityAnalyticsCache cache,
+        IServiceScopeFactory? scopeFactory = null)
     {
         _dbContextFactory = dbContextFactory;
         _cache = cache;
+        _scopeFactory = scopeFactory;
     }
 
     public Task<ActivityAnalyticsDashboardDto> GetDashboardAsync(
@@ -40,11 +44,15 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
 
             var funnel = await QueryFunnelAsync(db, start, end, ct);
             var topProducts = await QueryProductsAsync(db, start, end, clampedTop, ct);
+            var introComparison = await QueryIntroComparisonAsync(db, start, end, ct);
             var topSearches = await QuerySearchesAsync(db, start, end, clampedTop, zeroResultsOnly: false, ct);
             var zeroResultSearches = await QuerySearchesAsync(db, start, end, clampedTop, zeroResultsOnly: true, ct);
             var banners = await QueryBannersAsync(db, start, end, clampedTop, ct);
             var webVitals = await QueryWebVitalsAsync(db, start, end, ct);
             var campaigns = await QueryCampaignsAsync(db, start, end, ct);
+            var checkoutSteps = await QueryCheckoutStepsAsync(db, start, end, deviceType: null, ct);
+            var checkoutFriction = await QueryCheckoutFrictionAsync(db, start, end, deviceType: null, ct);
+            var filterGaps = await QueryFilterGapsAsync(db, start, end, clampedTop, zeroResultsOnly: true, ct);
 
             return new ActivityAnalyticsDashboardDto
             {
@@ -53,11 +61,15 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
                 GeneratedAtUtc = DateTime.UtcNow,
                 Funnel = funnel,
                 TopProducts = topProducts,
+                IntroComparison = introComparison,
                 TopSearches = topSearches,
                 ZeroResultSearches = zeroResultSearches,
                 Banners = banners,
                 WebVitals = webVitals,
-                Campaigns = campaigns
+                Campaigns = campaigns,
+                CheckoutSteps = checkoutSteps,
+                CheckoutFriction = checkoutFriction,
+                FilterGaps = filterGaps
             };
         }, cancellationToken);
     }
@@ -91,6 +103,21 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
         {
             await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
             return await QueryProductsAsync(db, start, end, clampedTop, ct);
+        }, cancellationToken);
+    }
+
+    public Task<IntroComparisonDto> GetIntroComparisonAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (start, end) = NormalizeDateRange(fromDate, toDate);
+        var cacheKey = $"intro-cmp:{start:yyyyMMdd}:{end:yyyyMMdd}";
+
+        return _cache.GetOrCreateAsync(cacheKey, async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            return await QueryIntroComparisonAsync(db, start, end, ct);
         }, cancellationToken);
     }
 
@@ -159,6 +186,346 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
         }, cancellationToken);
     }
 
+    public Task<PagedResultDto<UserBehaviorSummaryDto>> GetUsersSummaryAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        int page = 1,
+        int pageSize = 20,
+        string? segment = null,
+        string? search = null,
+        string? deviceType = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (start, end) = NormalizeDateRange(fromDate, toDate);
+        var normalizedPage = page > 0 ? page : 1;
+        var normalizedPageSize = pageSize > 0 ? Math.Clamp(pageSize, 1, 200) : 20;
+        var normalizedSegment = string.IsNullOrWhiteSpace(segment) ? "all" : segment.Trim().ToLowerInvariant();
+        var normalizedDevice = string.IsNullOrWhiteSpace(deviceType) ? "all" : deviceType.Trim().ToLowerInvariant();
+        var normalizedSearch = string.IsNullOrWhiteSpace(search) ? string.Empty : search.Trim().ToLowerInvariant();
+
+        var cacheKey = $"users:{start:yyyyMMdd}:{end:yyyyMMdd}:{normalizedPage}:{normalizedPageSize}:{normalizedSegment}:{normalizedDevice}:{normalizedSearch}";
+
+        return _cache.GetOrCreateAsync(cacheKey, async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+
+            var baseQuery = db.DailyUserMetrics
+                .AsNoTracking()
+                .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end);
+
+            if (normalizedDevice != "all")
+                baseQuery = baseQuery.Where(x => x.PrimaryDevice == normalizedDevice);
+
+            // Aggregate per canonical visitor across [start, end] in SQL first
+            var aggregatedQuery = baseQuery
+                .GroupBy(x => x.VisitorKey)
+                .Select(g => new
+                {
+                    VisitorKey = g.Key,
+                    UserId = g.Max(x => x.UserId),
+                    AnonymousId = g.Max(x => x.AnonymousId),
+                    IsAnonymousInt = g.Min(x => x.IsAnonymous ? 1 : 0),
+                    SessionCount = g.Sum(x => x.SessionCount),
+                    TotalEvents = g.Sum(x => x.TotalEvents),
+                    ProductImpressions = g.Sum(x => x.ProductImpressions),
+                    ProductViews = g.Sum(x => x.ProductViews),
+                    AddToCartCount = g.Sum(x => x.AddToCartCount),
+                    CheckoutStartCount = g.Sum(x => x.CheckoutStartCount),
+                    PurchaseCount = g.Sum(x => x.PurchaseCount),
+                    TotalRevenue = g.Sum(x => x.TotalRevenue),
+                    ZeroResultSearches = g.Sum(x => x.ZeroResultSearches),
+                    CheckoutFrictionCount = g.Sum(x => x.CheckoutFrictionCount),
+                    PromoAttempts = g.Sum(x => x.PromoAttempts),
+                    PrimaryDevice = g.Max(x => x.PrimaryDevice),
+                    LastUtmSource = g.Max(x => x.LastUtmSource),
+                    LastUtmCampaign = g.Max(x => x.LastUtmCampaign),
+                    LastActiveAt = g.Max(x => x.LastActiveAtUtc),
+                    LcpSumMs = g.Sum(x => x.LcpSumMs),
+                    LcpSampleCount = g.Sum(x => x.LcpSampleCount)
+                });
+
+            aggregatedQuery = normalizedSegment switch
+            {
+                "high_intent" => aggregatedQuery.Where(x => x.PurchaseCount > 0 || x.CheckoutStartCount > 0),
+                "cart_abandoner" => aggregatedQuery.Where(x => x.AddToCartCount > 0 && x.PurchaseCount == 0),
+                "friction_hit" => aggregatedQuery.Where(x => x.CheckoutFrictionCount > 0),
+                "zero_search" => aggregatedQuery.Where(x => x.ZeroResultSearches > 0),
+                _ => aggregatedQuery
+            };
+
+            if (!string.IsNullOrEmpty(normalizedSearch))
+            {
+                var matchingUserIds = await FindMatchingUserIdsAsync(normalizedSearch, ct);
+                aggregatedQuery = aggregatedQuery.Where(x =>
+                    x.VisitorKey.ToLower().Contains(normalizedSearch) ||
+                    (x.UserId != null && x.UserId.ToLower().Contains(normalizedSearch)) ||
+                    (x.AnonymousId != null && x.AnonymousId.ToLower().Contains(normalizedSearch)) ||
+                    (x.UserId != null && matchingUserIds.Contains(x.UserId)));
+            }
+
+            var totalCount = await aggregatedQuery.CountAsync(ct);
+
+            var pagedRows = await aggregatedQuery
+                .OrderBy(x => x.IsAnonymousInt) // Authenticated users first
+                .ThenByDescending(x => x.LastActiveAt)
+                .ThenByDescending(x => x.TotalEvents)
+                .Skip((normalizedPage - 1) * normalizedPageSize)
+                .Take(normalizedPageSize)
+                .ToListAsync(ct);
+
+            var pageUserIds = pagedRows
+                .Where(r => r.IsAnonymousInt == 0 && !string.IsNullOrWhiteSpace(r.UserId))
+                .Select(r => r.UserId!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
+            var userProfiles = await LoadUserProfilesAsync(pageUserIds, ct);
+
+            var items = pagedRows.Select(r =>
+            {
+                var isAnon = r.IsAnonymousInt == 1 || string.IsNullOrWhiteSpace(r.UserId);
+                var displayId = !isAnon
+                    ? r.UserId!
+                    : r.AnonymousId ?? (r.VisitorKey.StartsWith("a:") || r.VisitorKey.StartsWith("s:") ? r.VisitorKey[2..] : r.VisitorKey);
+
+                UserProfileRow? profile = null;
+                if (!isAnon && !string.IsNullOrWhiteSpace(r.UserId))
+                    userProfiles.TryGetValue(r.UserId, out profile);
+
+                var convPct = r.SessionCount > 0
+                    ? Math.Round(100.0 * r.PurchaseCount / r.SessionCount, 2)
+                    : 0d;
+
+                return new UserBehaviorSummaryDto
+                {
+                    UserId = displayId,
+                    AnonymousId = r.AnonymousId,
+                    IsAnonymous = isAnon,
+                    FullName = profile?.FullName ?? (isAnon ? $"کاربر مهمان ({displayId[..Math.Min(10, displayId.Length)]})" : null),
+                    Username = profile?.Username,
+                    PhoneNumber = profile?.PhoneNumber,
+                    SessionCount = r.SessionCount,
+                    TotalEvents = r.TotalEvents,
+                    ProductImpressions = r.ProductImpressions,
+                    ProductViews = r.ProductViews,
+                    AddToCartCount = r.AddToCartCount,
+                    CheckoutStartCount = r.CheckoutStartCount,
+                    PurchaseCount = r.PurchaseCount,
+                    TotalRevenue = r.TotalRevenue,
+                    ZeroResultSearches = r.ZeroResultSearches,
+                    CheckoutFrictionCount = r.CheckoutFrictionCount,
+                    PromoAttempts = r.PromoAttempts,
+                    ConversionRatePct = convPct,
+                    PrimaryDevice = string.IsNullOrWhiteSpace(r.PrimaryDevice) ? "unknown" : r.PrimaryDevice,
+                    LastUtmSource = r.LastUtmSource,
+                    LastUtmCampaign = r.LastUtmCampaign,
+                    LastActiveAt = r.LastActiveAt,
+                    AvgLcpMs = r.LcpSampleCount > 0 ? Math.Round(r.LcpSumMs / r.LcpSampleCount, 0) : null
+                };
+            }).ToList();
+
+            return new PagedResultDto<UserBehaviorSummaryDto>
+            {
+                Items = items,
+                TotalCount = totalCount,
+                Page = normalizedPage,
+                PageSize = normalizedPageSize
+            };
+        }, cancellationToken);
+    }
+
+    public Task<CheckoutFrictionReportDto> GetCheckoutFrictionAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        string? deviceType = null,
+        CancellationToken cancellationToken = default)
+    {
+        var (start, end) = NormalizeDateRange(fromDate, toDate);
+        var normalizedDevice = string.IsNullOrWhiteSpace(deviceType) ? null : deviceType.Trim().ToLowerInvariant();
+        if (normalizedDevice == "all") normalizedDevice = null;
+
+        var cacheKey = $"checkout-friction:{start:yyyyMMdd}:{end:yyyyMMdd}:{normalizedDevice ?? "all"}";
+
+        return _cache.GetOrCreateAsync(cacheKey, async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            var steps = await QueryCheckoutStepsAsync(db, start, end, normalizedDevice, ct);
+            var friction = await QueryCheckoutFrictionAsync(db, start, end, normalizedDevice, ct);
+
+            return new CheckoutFrictionReportDto
+            {
+                FromDateUtc = start,
+                ToDateUtc = end,
+                Steps = steps,
+                Friction = friction
+            };
+        }, cancellationToken);
+    }
+
+    public Task<IReadOnlyList<DailyFilterGapMetricDto>> GetFilterGapsAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        int top = 50,
+        bool zeroResultsOnly = true,
+        CancellationToken cancellationToken = default)
+    {
+        var (start, end) = NormalizeDateRange(fromDate, toDate);
+        var clampedTop = Math.Clamp(top, 1, 200);
+        var cacheKey = $"filter-gaps:{start:yyyyMMdd}:{end:yyyyMMdd}:{clampedTop}:{zeroResultsOnly}";
+
+        return _cache.GetOrCreateAsync(cacheKey, async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            return await QueryFilterGapsAsync(db, start, end, clampedTop, zeroResultsOnly, ct);
+        }, cancellationToken);
+    }
+
+    public Task<PricingPromoAnalyticsDto> GetPricingPromoAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var (start, end) = NormalizeDateRange(fromDate, toDate);
+        var clampedTop = Math.Clamp(top, 1, 200);
+        var cacheKey = $"pricing-promo:{start:yyyyMMdd}:{end:yyyyMMdd}:{clampedTop}";
+
+        return _cache.GetOrCreateAsync(cacheKey, async ct =>
+        {
+            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+
+            var rawStrategies = await db.DailyPricingStrategyMetrics
+                .AsNoTracking()
+                .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+                .GroupBy(x => x.PricingStrategy)
+                .Select(g => new
+                {
+                    PricingStrategy = g.Key,
+                    Views = g.Sum(x => x.Views),
+                    AddToCarts = g.Sum(x => x.AddToCartCount),
+                    Purchases = g.Sum(x => x.PurchaseCount),
+                    Revenue = g.Sum(x => x.PurchaseRevenue)
+                })
+                .OrderByDescending(x => x.AddToCarts)
+                .ThenByDescending(x => x.Views)
+                .ToListAsync(ct);
+
+            var strategies = rawStrategies.Select(s =>
+            {
+                var denom = Math.Max(s.Views, s.AddToCarts);
+                return new PricingStrategyMetricDto
+                {
+                    PricingStrategy = s.PricingStrategy,
+                    Views = s.Views,
+                    AddToCarts = s.AddToCarts,
+                    AddToCartRatePct = denom > 0 ? Math.Round(100.0 * s.AddToCarts / denom, 2) : 0,
+                    Purchases = s.Purchases,
+                    ConversionPct = denom > 0 ? Math.Round(100.0 * s.Purchases / denom, 2) : 0,
+                    Revenue = s.Revenue
+                };
+            }).ToList();
+
+            var groupedPromosQuery = db.DailyPromoMetrics
+                .AsNoTracking()
+                .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+                .GroupBy(x => x.Code)
+                .Select(g => new
+                {
+                    Code = g.Key,
+                    Attempts = g.Sum(x => x.Attempts),
+                    SuccessCount = g.Sum(x => x.SuccessCount),
+                    FailCount = g.Sum(x => x.FailCount),
+                    TopFailReason = g.Max(x => x.TopFailReason),
+                    AttributedRevenue = g.Sum(x => x.AttributedRevenue)
+                });
+
+            var promosTotalCount = await groupedPromosQuery.CountAsync(ct);
+            var rawPromos = await groupedPromosQuery
+                .OrderByDescending(x => x.Attempts)
+                .Take(clampedTop)
+                .ToListAsync(ct);
+
+            var promos = rawPromos.Select(p => new DailyPromoMetricDto
+            {
+                Code = p.Code,
+                Attempts = p.Attempts,
+                SuccessCount = p.SuccessCount,
+                FailCount = p.FailCount,
+                SuccessRatePct = p.Attempts > 0 ? Math.Round(100.0 * p.SuccessCount / p.Attempts, 2) : 0,
+                TopFailReason = p.TopFailReason,
+                AttributedRevenue = p.AttributedRevenue
+            }).ToList();
+
+            var totalAttempts = rawPromos.Sum(p => p.Attempts);
+            var totalSuccess = rawPromos.Sum(p => p.SuccessCount);
+
+            return new PricingPromoAnalyticsDto
+            {
+                FromDateUtc = start,
+                ToDateUtc = end,
+                Strategies = strategies,
+                Promos = promos,
+                PromosTotalCount = promosTotalCount,
+                OverallPromoSuccessPct = totalAttempts > 0 ? Math.Round(100.0 * totalSuccess / totalAttempts, 2) : 0
+            };
+        }, cancellationToken);
+    }
+
+    private sealed record UserProfileRow(string FullName, string? Username, string? PhoneNumber);
+
+    private async Task<List<string>> FindMatchingUserIdsAsync(string normalizedSearch, CancellationToken ct)
+    {
+        if (_scopeFactory == null)
+            return new List<string>();
+
+        using var scope = _scopeFactory.CreateScope();
+        var appDb = scope.ServiceProvider.GetService<AppDbContext>();
+        if (appDb == null)
+            return new List<string>();
+
+        return await appDb.Users
+            .AsNoTracking()
+            .Where(u => !u.IsDeleted &&
+                        ((u.FirstName != null && u.FirstName.ToLower().Contains(normalizedSearch)) ||
+                         (u.LastName != null && u.LastName.ToLower().Contains(normalizedSearch)) ||
+                         (u.Username != null && u.Username.ToLower().Contains(normalizedSearch)) ||
+                         (u.PhoneNumber != null && u.PhoneNumber.ToLower().Contains(normalizedSearch)) ||
+                         (u.Email != null && u.Email.ToLower().Contains(normalizedSearch))))
+            .Select(u => u.Id)
+            .Take(200)
+            .ToListAsync(ct);
+    }
+
+    private async Task<Dictionary<string, UserProfileRow>> LoadUserProfilesAsync(
+        IReadOnlyList<string> userIds,
+        CancellationToken ct)
+    {
+        var profiles = new Dictionary<string, UserProfileRow>(StringComparer.Ordinal);
+        if (_scopeFactory == null || userIds.Count == 0)
+            return profiles;
+
+        using var scope = _scopeFactory.CreateScope();
+        var appDb = scope.ServiceProvider.GetService<AppDbContext>();
+        if (appDb == null)
+            return profiles;
+
+        var rows = await appDb.Users
+            .AsNoTracking()
+            .Where(u => userIds.Contains(u.Id))
+            .Select(u => new { u.Id, u.FirstName, u.LastName, u.Username, u.PhoneNumber })
+            .ToListAsync(ct);
+
+        foreach (var u in rows)
+        {
+            var full = $"{u.FirstName} {u.LastName}".Trim();
+            if (string.IsNullOrWhiteSpace(full))
+                full = u.Username ?? u.Id;
+            profiles[u.Id] = new UserProfileRow(full, u.Username, u.PhoneNumber);
+        }
+
+        return profiles;
+    }
+
     private static (DateTime Start, DateTime End) NormalizeDateRange(DateTime? fromDate, DateTime? toDate)
     {
         var end = DateTime.SpecifyKind((toDate ?? DateTime.UtcNow).Date, DateTimeKind.Utc);
@@ -189,6 +556,11 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
                 AddToCartEvents = x.AddToCartEvents,
                 CheckoutStepSessions = x.CheckoutStepSessions,
                 CheckoutSteps = x.CheckoutSteps,
+                Step0Sessions = x.Step0Sessions,
+                Step1Sessions = x.Step1Sessions,
+                Step2Sessions = x.Step2Sessions,
+                Step3Sessions = x.Step3Sessions,
+                FrictionEvents = x.FrictionEvents,
                 PurchaseSessions = x.PurchaseSessions,
                 PurchaseCount = x.PurchaseCount,
                 PurchaseRevenue = x.PurchaseRevenue
@@ -196,6 +568,10 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
             .ToListAsync(ct);
     }
 
+    /// <summary>
+    /// P2 fix: Groups by ProductId across [start, end] in SQL BEFORE sorting and applying .Take(top),
+    /// eliminating duplicate per-day rows across 7d/30d/90d date ranges.
+    /// </summary>
     private static async Task<IReadOnlyList<DailyProductMetricDto>> QueryProductsAsync(
         ActivityDbContext db,
         DateTime start,
@@ -206,29 +582,75 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
         return await db.DailyProductMetrics
             .AsNoTracking()
             .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
-            .OrderByDescending(x => x.MetricDateUtc)
-            .ThenByDescending(x => x.PurchaseRevenue)
-            .ThenByDescending(x => x.Views)
-            .Take(top)
-            .Select(x => new DailyProductMetricDto
+            .GroupBy(x => x.ProductId)
+            .Select(g => new DailyProductMetricDto
             {
-                MetricDateUtc = x.MetricDateUtc,
-                ProductId = x.ProductId,
-                Impressions = x.Impressions,
-                Clicks = x.Clicks,
-                QuickViews = x.QuickViews,
-                Views = x.Views,
-                AddToCartCount = x.AddToCartCount,
-                RemoveFromCartCount = x.RemoveFromCartCount,
-                WishlistToggles = x.WishlistToggles,
-                PurchaseCount = x.PurchaseCount,
-                PurchaseQuantity = x.PurchaseQuantity,
-                PurchaseRevenue = x.PurchaseRevenue,
-                UniqueSessions = x.UniqueSessions
+                MetricDateUtc = g.Max(x => x.MetricDateUtc),
+                ProductId = g.Key,
+                ProductName = g.Max(x => x.ProductName),
+                CategoryName = g.Max(x => x.CategoryName),
+                CoverImage = g.Max(x => x.CoverImage),
+                InStock = g.Max(x => x.InStock ? 1 : 0) == 1,
+                HasIntroduction = g.Max(x => x.HasIntroduction ? 1 : 0) == 1,
+                PricingStrategy = g.Max(x => x.PricingStrategy),
+                UnitPrice = g.Max(x => x.UnitPrice),
+                OosVariantSelectCount = g.Sum(x => x.OosVariantSelectCount),
+                Impressions = g.Sum(x => x.Impressions),
+                Clicks = g.Sum(x => x.Clicks),
+                QuickViews = g.Sum(x => x.QuickViews),
+                Views = g.Sum(x => x.Views),
+                AddToCartCount = g.Sum(x => x.AddToCartCount),
+                RemoveFromCartCount = g.Sum(x => x.RemoveFromCartCount),
+                WishlistToggles = g.Sum(x => x.WishlistToggles),
+                PurchaseCount = g.Sum(x => x.PurchaseCount),
+                PurchaseQuantity = g.Sum(x => x.PurchaseQuantity),
+                PurchaseRevenue = g.Sum(x => x.PurchaseRevenue),
+                UniqueSessions = g.Sum(x => x.UniqueSessions)
             })
+            .OrderByDescending(x => x.PurchaseRevenue)
+            .ThenByDescending(x => x.Views)
+            .ThenByDescending(x => x.AddToCartCount)
+            .ThenByDescending(x => x.Impressions)
+            .Take(top)
             .ToListAsync(ct);
     }
 
+    private static async Task<IntroComparisonDto> QueryIntroComparisonAsync(
+        ActivityDbContext db,
+        DateTime start,
+        DateTime end,
+        CancellationToken ct)
+    {
+        var buckets = await db.DailyProductMetrics
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .GroupBy(x => x.HasIntroduction ? 1 : 0)
+            .Select(g => new
+            {
+                HasIntro = g.Key == 1,
+                Views = g.Sum(x => x.Views),
+                Carts = g.Sum(x => x.AddToCartCount),
+                Purchases = g.Sum(x => x.PurchaseCount)
+            })
+            .ToListAsync(ct);
+
+        var with = buckets.FirstOrDefault(b => b.HasIntro);
+        var without = buckets.FirstOrDefault(b => !b.HasIntro);
+
+        return new IntroComparisonDto
+        {
+            WithIntroViews = with?.Views ?? 0,
+            WithIntroAddToCartPct = with != null && with.Views > 0 ? Math.Round(100.0 * with.Carts / with.Views, 2) : 0,
+            WithIntroPurchasePct = with != null && with.Views > 0 ? Math.Round(100.0 * with.Purchases / with.Views, 2) : 0,
+            WithoutIntroViews = without?.Views ?? 0,
+            WithoutIntroAddToCartPct = without != null && without.Views > 0 ? Math.Round(100.0 * without.Carts / without.Views, 2) : 0,
+            WithoutIntroPurchasePct = without != null && without.Views > 0 ? Math.Round(100.0 * without.Purchases / without.Views, 2) : 0
+        };
+    }
+
+    /// <summary>
+    /// P2 fix: Groups by SearchTerm across [start, end] in SQL before .OrderByDescending(...).Take(top).
+    /// </summary>
     private static async Task<IReadOnlyList<DailySearchMetricDto>> QuerySearchesAsync(
         ActivityDbContext db,
         DateTime start,
@@ -237,37 +659,35 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
         bool zeroResultsOnly,
         CancellationToken ct)
     {
-        var query = db.DailySearchMetrics
+        var grouped = db.DailySearchMetrics
             .AsNoTracking()
-            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end);
-
-        if (zeroResultsOnly)
-        {
-            query = query.Where(x => x.ZeroResultCount > 0)
-                .OrderByDescending(x => x.ZeroResultCount)
-                .ThenByDescending(x => x.SearchCount);
-        }
-        else
-        {
-            query = query
-                .OrderByDescending(x => x.MetricDateUtc)
-                .ThenByDescending(x => x.SearchCount);
-        }
-
-        return await query
-            .Take(top)
-            .Select(x => new DailySearchMetricDto
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .GroupBy(x => x.SearchTerm)
+            .Select(g => new DailySearchMetricDto
             {
-                MetricDateUtc = x.MetricDateUtc,
-                SearchTerm = x.SearchTerm,
-                SearchCount = x.SearchCount,
-                ZeroResultCount = x.ZeroResultCount,
-                ClickThroughCount = x.ClickThroughCount,
-                UniqueSessions = x.UniqueSessions
-            })
-            .ToListAsync(ct);
+                MetricDateUtc = g.Max(x => x.MetricDateUtc),
+                SearchTerm = g.Key,
+                SearchCount = g.Sum(x => x.SearchCount),
+                ZeroResultCount = g.Sum(x => x.ZeroResultCount),
+                ClickThroughCount = g.Sum(x => x.ClickThroughCount),
+                UniqueSessions = g.Sum(x => x.UniqueSessions)
+            });
+
+        grouped = zeroResultsOnly
+            ? grouped
+                .Where(x => x.ZeroResultCount > 0)
+                .OrderByDescending(x => x.ZeroResultCount)
+                .ThenByDescending(x => x.SearchCount)
+            : grouped
+                .OrderByDescending(x => x.SearchCount)
+                .ThenByDescending(x => x.ZeroResultCount);
+
+        return await grouped.Take(top).ToListAsync(ct);
     }
 
+    /// <summary>
+    /// P2 fix: Groups by (BannerId, Placement, DeviceType) across [start, end] in SQL before .OrderByDescending(...).Take(top).
+    /// </summary>
     private static async Task<IReadOnlyList<DailyBannerMetricDto>> QueryBannersAsync(
         ActivityDbContext db,
         DateTime start,
@@ -278,20 +698,23 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
         return await db.DailyBannerMetrics
             .AsNoTracking()
             .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
-            .OrderByDescending(x => x.MetricDateUtc)
-            .ThenByDescending(x => x.Clicks)
+            .GroupBy(x => new { x.BannerId, x.Placement, x.DeviceType })
+            .Select(g => new DailyBannerMetricDto
+            {
+                MetricDateUtc = g.Max(x => x.MetricDateUtc),
+                BannerId = g.Key.BannerId,
+                BannerName = g.Max(x => x.BannerName),
+                Placement = g.Key.Placement,
+                DeviceType = g.Key.DeviceType,
+                Impressions = g.Sum(x => x.Impressions),
+                Clicks = g.Sum(x => x.Clicks),
+                AttributedOrders = g.Sum(x => x.AttributedOrders),
+                AttributedRevenue = g.Sum(x => x.AttributedRevenue),
+                UniqueSessions = g.Sum(x => x.UniqueSessions)
+            })
+            .OrderByDescending(x => x.Clicks)
             .ThenByDescending(x => x.Impressions)
             .Take(top)
-            .Select(x => new DailyBannerMetricDto
-            {
-                MetricDateUtc = x.MetricDateUtc,
-                BannerId = x.BannerId,
-                Placement = x.Placement,
-                DeviceType = x.DeviceType,
-                Impressions = x.Impressions,
-                Clicks = x.Clicks,
-                UniqueSessions = x.UniqueSessions
-            })
             .ToListAsync(ct);
     }
 
@@ -352,5 +775,104 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
                 PurchaseRevenue = x.PurchaseRevenue
             })
             .ToListAsync(ct);
+    }
+
+    private static async Task<IReadOnlyList<DailyCheckoutStepMetricDto>> QueryCheckoutStepsAsync(
+        ActivityDbContext db,
+        DateTime start,
+        DateTime end,
+        string? deviceType,
+        CancellationToken ct)
+    {
+        var query = db.DailyCheckoutStepMetrics
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end);
+
+        if (!string.IsNullOrWhiteSpace(deviceType))
+            query = query.Where(x => x.DeviceType == deviceType);
+
+        return await query
+            .GroupBy(x => x.Step)
+            .Select(g => new DailyCheckoutStepMetricDto
+            {
+                Step = g.Key,
+                StepName = g.Max(x => x.StepName) ?? string.Empty,
+                DeviceType = deviceType ?? "all",
+                DistinctSessions = g.Sum(x => x.DistinctSessions),
+                MobileSessions = g.Sum(x => x.DeviceType == "mobile" ? x.DistinctSessions : 0),
+                DesktopSessions = g.Sum(x => x.DeviceType == "desktop" ? x.DistinctSessions : 0),
+                EventCount = g.Sum(x => x.EventCount),
+                TotalValue = g.Sum(x => x.TotalValue)
+            })
+            .OrderBy(x => x.Step)
+            .ToListAsync(ct);
+    }
+
+    private static async Task<IReadOnlyList<DailyCheckoutFrictionMetricDto>> QueryCheckoutFrictionAsync(
+        ActivityDbContext db,
+        DateTime start,
+        DateTime end,
+        string? deviceType,
+        CancellationToken ct)
+    {
+        var query = db.DailyCheckoutFrictionMetrics
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end);
+
+        if (!string.IsNullOrWhiteSpace(deviceType))
+            query = query.Where(x => x.DeviceType == deviceType);
+
+        return await query
+            .GroupBy(x => new { x.Step, x.InvalidField, x.DeviceType })
+            .Select(g => new DailyCheckoutFrictionMetricDto
+            {
+                Step = g.Key.Step,
+                StepLabel = g.Max(x => x.StepLabel) ?? string.Empty,
+                InvalidField = g.Key.InvalidField,
+                DeviceType = g.Key.DeviceType,
+                ErrorCount = g.Sum(x => x.ErrorCount),
+                AffectedSessions = g.Sum(x => x.AffectedSessions),
+                TopReason = g.Max(x => x.TopReason)
+            })
+            .OrderByDescending(x => x.ErrorCount)
+            .Take(50)
+            .ToListAsync(ct);
+    }
+
+    private static async Task<IReadOnlyList<DailyFilterGapMetricDto>> QueryFilterGapsAsync(
+        ActivityDbContext db,
+        DateTime start,
+        DateTime end,
+        int top,
+        bool zeroResultsOnly,
+        CancellationToken ct)
+    {
+        var grouped = db.DailyFilterGapMetrics
+            .AsNoTracking()
+            .Where(x => x.MetricDateUtc >= start && x.MetricDateUtc <= end)
+            .GroupBy(x => new { x.CategorySlug, x.Brands, x.AttrKeys })
+            .Select(g => new DailyFilterGapMetricDto
+            {
+                MetricDateUtc = g.Max(x => x.MetricDateUtc),
+                CategorySlug = g.Key.CategorySlug,
+                Brands = g.Key.Brands,
+                AttrKeys = g.Key.AttrKeys,
+                FilterSignature = g.Max(x => x.FilterSignature) ?? string.Empty,
+                FilterCount = g.Sum(x => x.FilterCount),
+                ZeroResultCount = g.Sum(x => x.ZeroResultCount),
+                UniqueSessions = g.Sum(x => x.UniqueSessions),
+                LastSeenAt = g.Max(x => x.LastSeenAtUtc)
+            });
+
+        grouped = zeroResultsOnly
+            ? grouped
+                .Where(x => x.ZeroResultCount > 0)
+                .OrderByDescending(x => x.ZeroResultCount)
+                .ThenByDescending(x => x.FilterCount)
+            : grouped
+                .OrderByDescending(x => x.FilterCount)
+                .ThenByDescending(x => x.ZeroResultCount);
+
+        return await grouped.Take(top).ToListAsync(ct);
     }
 }

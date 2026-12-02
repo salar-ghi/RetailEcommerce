@@ -12,5 +12,8 @@ public class UserActivityMappingProfile : IRegister
         config.NewConfig<DailySearchMetric, DailySearchMetricDto>();
         config.NewConfig<DailyBannerMetric, DailyBannerMetricDto>();
         config.NewConfig<DailyWebVital, DailyWebVitalDto>();
+        config.NewConfig<DailyFilterGapMetric, DailyFilterGapMetricDto>();
+        config.NewConfig<BehaviorGoal, BehaviorGoalDto>()
+            .Map(dest => dest.CreatedAt, src => src.CreatedAtUtc);
     }
 }

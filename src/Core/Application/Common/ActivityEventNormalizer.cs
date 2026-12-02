@@ -39,6 +39,7 @@ public static class ActivityEventNormalizer
         "remove_from_cart",
         "cart_view",
         "checkout_step",
+        "checkout_friction",
         "promo_code_attempt",
         "purchase",
         "user_identify",
@@ -64,6 +65,7 @@ public static class ActivityEventNormalizer
         "purchase",
         "add_to_cart",
         "checkout_step",
+        "checkout_friction",
         "user_identify",
         "session_start"
     };
@@ -79,6 +81,7 @@ public static class ActivityEventNormalizer
         "checkout",
         "user",
         "brand",
+        "performance",
         "web_vital",
         "page"
     };

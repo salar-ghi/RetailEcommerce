@@ -8,6 +8,7 @@ namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize(Roles = "Admin,Manager,Analytics,Developer")]
 public class ActivityController : ControllerBase
 {
     public const int MaxBatchBodyBytes = 65_536;
@@ -16,18 +17,21 @@ public class ActivityController : ControllerBase
     private readonly IUserActivityService _activityService;
     private readonly IActivityAnalyticsReadService _analyticsReadService;
     private readonly IActivityRollupService _rollupService;
+    private readonly IBehaviorGoalService _goalService;
 
     public ActivityController(
         IUserActivityService activityService,
         IActivityAnalyticsReadService analyticsReadService,
-        IActivityRollupService rollupService)
+        IActivityRollupService rollupService,
+        IBehaviorGoalService? goalService = null)
     {
         _activityService = activityService;
         _analyticsReadService = analyticsReadService;
         _rollupService = rollupService;
+        _goalService = goalService!;
     }
 
-    // ==================== CQRS WRITE PATH (NON-BLOCKING < 1ms) ====================
+    // ==================== CQRS WRITE PATH (NON-BLOCKING < 1ms, PUBLIC STOREFRONT) ====================
 
     /// <summary>
     /// Non-blocking batch ingestion endpoint (&lt; 1ms) matching bazaar-azad/src/lib/activity/transport.ts.
@@ -89,8 +93,7 @@ public class ActivityController : ControllerBase
 
     /// <summary>
     /// Unified cached analytics dashboard payload for store-panel.
-    /// Reads exclusively from pre-aggregated summary tables (DailyFunnelMetrics, DailyProductMetrics,
-    /// DailySearchMetrics, DailyBannerMetrics, DailyWebVitals, DailyCampaignMetrics) — zero GROUP BY on raw UserActivities.
+    /// Reads exclusively from pre-aggregated summary tables (zero GROUP BY on raw UserActivities).
     /// </summary>
     [HttpGet("analytics/dashboard")]
     public async Task<ActionResult<ActivityAnalyticsDashboardDto>> GetAnalyticsDashboard(
@@ -114,6 +117,18 @@ public class ActivityController : ControllerBase
         return Ok(rows);
     }
 
+    [HttpGet("analytics/checkout-friction")]
+    [HttpGet("rollups/checkout-friction")]
+    public async Task<ActionResult<CheckoutFrictionReportDto>> GetCheckoutFriction(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] string? deviceType = null,
+        CancellationToken cancellationToken = default)
+    {
+        var report = await _analyticsReadService.GetCheckoutFrictionAsync(fromDate, toDate, deviceType, cancellationToken);
+        return Ok(report);
+    }
+
     [HttpGet("analytics/products")]
     [HttpGet("rollups/products")]
     public async Task<ActionResult<IReadOnlyList<DailyProductMetricDto>>> GetDailyProductMetrics(
@@ -124,6 +139,16 @@ public class ActivityController : ControllerBase
     {
         var rows = await _analyticsReadService.GetProductMetricsAsync(fromDate, toDate, top, cancellationToken);
         return Ok(rows);
+    }
+
+    [HttpGet("analytics/products/intro-comparison")]
+    public async Task<ActionResult<IntroComparisonDto>> GetProductIntroComparison(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        CancellationToken cancellationToken = default)
+    {
+        var comparison = await _analyticsReadService.GetIntroComparisonAsync(fromDate, toDate, cancellationToken);
+        return Ok(comparison);
     }
 
     [HttpGet("analytics/search")]
@@ -137,6 +162,31 @@ public class ActivityController : ControllerBase
     {
         var rows = await _analyticsReadService.GetSearchMetricsAsync(fromDate, toDate, top, zeroResultsOnly, cancellationToken);
         return Ok(rows);
+    }
+
+    [HttpGet("analytics/filter-gaps")]
+    [HttpGet("rollups/filter-gaps")]
+    public async Task<ActionResult<IReadOnlyList<DailyFilterGapMetricDto>>> GetFilterGaps(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] int top = 50,
+        [FromQuery] bool zeroResultsOnly = true,
+        CancellationToken cancellationToken = default)
+    {
+        var rows = await _analyticsReadService.GetFilterGapsAsync(fromDate, toDate, top, zeroResultsOnly, cancellationToken);
+        return Ok(rows);
+    }
+
+    [HttpGet("analytics/pricing-promo")]
+    [HttpGet("rollups/pricing-promo")]
+    public async Task<ActionResult<PricingPromoAnalyticsDto>> GetPricingPromo(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] int top = 50,
+        CancellationToken cancellationToken = default)
+    {
+        var report = await _analyticsReadService.GetPricingPromoAsync(fromDate, toDate, top, cancellationToken);
+        return Ok(report);
     }
 
     [HttpGet("analytics/banners")]
@@ -173,6 +223,57 @@ public class ActivityController : ControllerBase
         return Ok(rows);
     }
 
+    /// <summary>
+    /// Server-paginated per-user behavior summary joined with Users and stitched anonymous history.
+    /// Segments: all | high_intent | cart_abandoner | friction_hit | zero_search.
+    /// </summary>
+    [HttpGet("analytics/users")]
+    public async Task<ActionResult<PagedResultDto<UserBehaviorSummaryDto>>> GetUsersBehaviorSummary(
+        [FromQuery] DateTime? fromDate,
+        [FromQuery] DateTime? toDate,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        [FromQuery] string? segment = null,
+        [FromQuery] string? search = null,
+        [FromQuery] string? deviceType = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _analyticsReadService.GetUsersSummaryAsync(
+            fromDate, toDate, page, pageSize, segment, search, deviceType, cancellationToken);
+        return Ok(result);
+    }
+
+    // ==================== KPI GOALS (SERVER-PERSISTED FOR STORE-PANEL) ====================
+
+    [HttpGet("goals")]
+    public async Task<ActionResult<IReadOnlyList<BehaviorGoalDto>>> GetGoals(
+        [FromQuery] string? userId = null,
+        [FromQuery] bool includeAll = false,
+        CancellationToken cancellationToken = default)
+    {
+        var goals = await _goalService.GetGoalsAsync(userId, includeAll, cancellationToken);
+        return Ok(goals);
+    }
+
+    [HttpPost("goals")]
+    public async Task<ActionResult<BehaviorGoalDto>> CreateGoal(
+        [FromBody] CreateBehaviorGoalRequest request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.Title) || string.IsNullOrWhiteSpace(request.MetricKey))
+            return BadRequest("Title and MetricKey are required.");
+
+        var created = await _goalService.CreateGoalAsync(request, ResolveAuthenticatedUserId(), cancellationToken);
+        return Ok(created);
+    }
+
+    [HttpDelete("goals/{id}")]
+    public async Task<IActionResult> DeleteGoal(string id, CancellationToken cancellationToken = default)
+    {
+        var deleted = await _goalService.DeleteGoalAsync(id, cancellationToken);
+        return deleted ? NoContent() : NotFound();
+    }
+
     // ==================== RAW EXPLORER & ADMIN OPERATIONS ====================
 
     /// <summary>
@@ -205,7 +306,6 @@ public class ActivityController : ControllerBase
     /// and immediately invalidate cached dashboard responses.
     /// </summary>
     [HttpPost("rollups/run")]
-    [Authorize(Roles = "Admin,Manager,Analytics,Developer")]
     public async Task<ActionResult<ActivityRollupRunResultDto>> RunDailyRollup(
         [FromQuery] DateTime? date,
         CancellationToken cancellationToken = default)
@@ -219,7 +319,6 @@ public class ActivityController : ControllerBase
     /// Live ingestion queue health metrics (depth, fill ratio, enqueued/shed/flushed totals).
     /// </summary>
     [HttpGet("ingestion/stats")]
-    [Authorize(Roles = "Admin,Manager,Analytics,Developer")]
     public ActionResult<ActivityIngestionStatsDto> GetIngestionStats()
     {
         return Ok(_activityService.GetIngestionStats());

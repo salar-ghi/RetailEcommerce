@@ -32,4 +32,5 @@ public interface IUserActivityRepository : IRepository<UserActivity, long>
     Task<IReadOnlyList<DailySearchMetric>> GetDailySearchMetricsAsync(DateTime fromDateUtc, DateTime toDateUtc, int top = 50, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyBannerMetric>> GetDailyBannerMetricsAsync(DateTime fromDateUtc, DateTime toDateUtc, int top = 50, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyWebVital>> GetDailyWebVitalsAsync(DateTime fromDateUtc, DateTime toDateUtc, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DailyFilterGapMetric>> GetDailyFilterGapMetricsAsync(DateTime fromDateUtc, DateTime toDateUtc, int top = 50, CancellationToken cancellationToken = default);
 }

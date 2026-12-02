@@ -157,6 +157,7 @@ public static class DependencyInjection
         services.AddSingleton<IActivityBatchWriter, ActivityBatchWriter>();
         services.AddSingleton<IActivityRollupService, ActivityRollupService>();
         services.AddSingleton<IActivityAnalyticsReadService, ActivityAnalyticsReadService>();
+        services.AddSingleton<IBehaviorGoalService, BehaviorGoalService>();
         services.AddHostedService<DatabaseSeederHostedService>();
         services.AddHostedService<ActivityIngestionWorker>();
         services.AddHostedService<ActivityRollupWorker>();

@@ -76,6 +76,11 @@ public class DailyFunnelMetricDto
     public int AddToCartEvents { get; set; }
     public int CheckoutStepSessions { get; set; }
     public int CheckoutSteps { get; set; }
+    public int Step0Sessions { get; set; }
+    public int Step1Sessions { get; set; }
+    public int Step2Sessions { get; set; }
+    public int Step3Sessions { get; set; }
+    public int FrictionEvents { get; set; }
     public int PurchaseSessions { get; set; }
     public int PurchaseCount { get; set; }
     public decimal PurchaseRevenue { get; set; }
@@ -88,6 +93,14 @@ public class DailyProductMetricDto
 {
     public DateTime MetricDateUtc { get; set; }
     public string ProductId { get; set; } = string.Empty;
+    public string? ProductName { get; set; }
+    public string? CategoryName { get; set; }
+    public string? CoverImage { get; set; }
+    public bool InStock { get; set; } = true;
+    public bool HasIntroduction { get; set; }
+    public string? PricingStrategy { get; set; }
+    public decimal? UnitPrice { get; set; }
+    public int OosVariantSelectCount { get; set; }
     public int Impressions { get; set; }
     public int Clicks { get; set; }
     public int QuickViews { get; set; }
@@ -101,6 +114,16 @@ public class DailyProductMetricDto
     public int UniqueSessions { get; set; }
     public double CtrPercent => Impressions > 0 ? Math.Round(100.0 * Clicks / Impressions, 2) : 0;
     public double ViewToCartRatePercent => Views > 0 ? Math.Round(100.0 * AddToCartCount / Views, 2) : 0;
+}
+
+public class IntroComparisonDto
+{
+    public int WithIntroViews { get; set; }
+    public double WithIntroAddToCartPct { get; set; }
+    public double WithIntroPurchasePct { get; set; }
+    public int WithoutIntroViews { get; set; }
+    public double WithoutIntroAddToCartPct { get; set; }
+    public double WithoutIntroPurchasePct { get; set; }
 }
 
 public class DailyCampaignMetricDto
@@ -134,10 +157,13 @@ public class DailyBannerMetricDto
 {
     public DateTime MetricDateUtc { get; set; }
     public string BannerId { get; set; } = string.Empty;
+    public string? BannerName { get; set; }
     public string Placement { get; set; } = string.Empty;
     public string DeviceType { get; set; } = string.Empty;
     public int Impressions { get; set; }
     public int Clicks { get; set; }
+    public int AttributedOrders { get; set; }
+    public decimal AttributedRevenue { get; set; }
     public int UniqueSessions { get; set; }
     public double CtrPercent => Impressions > 0 ? Math.Round(100.0 * Clicks / Impressions, 2) : 0;
 }
@@ -159,6 +185,137 @@ public class DailyWebVitalDto
     public double GoodRatePercent => SampleCount > 0 ? Math.Round(100.0 * GoodCount / SampleCount, 2) : 0;
 }
 
+public class DailyCheckoutStepMetricDto
+{
+    public int Step { get; set; }
+    public string StepName { get; set; } = string.Empty;
+    public string DeviceType { get; set; } = string.Empty;
+    public int DistinctSessions { get; set; }
+    public int MobileSessions { get; set; }
+    public int DesktopSessions { get; set; }
+    public int EventCount { get; set; }
+    public decimal TotalValue { get; set; }
+}
+
+public class DailyCheckoutFrictionMetricDto
+{
+    public int Step { get; set; }
+    public string StepLabel { get; set; } = string.Empty;
+    public string InvalidField { get; set; } = string.Empty;
+    public string DeviceType { get; set; } = string.Empty;
+    public int ErrorCount { get; set; }
+    public int AffectedSessions { get; set; }
+    public string? TopReason { get; set; }
+}
+
+public class CheckoutFrictionReportDto
+{
+    public DateTime FromDateUtc { get; set; }
+    public DateTime ToDateUtc { get; set; }
+    public IReadOnlyList<DailyCheckoutStepMetricDto> Steps { get; set; } = Array.Empty<DailyCheckoutStepMetricDto>();
+    public IReadOnlyList<DailyCheckoutFrictionMetricDto> Friction { get; set; } = Array.Empty<DailyCheckoutFrictionMetricDto>();
+}
+
+public class DailyFilterGapMetricDto
+{
+    public DateTime MetricDateUtc { get; set; }
+    public string CategorySlug { get; set; } = string.Empty;
+    public string Brands { get; set; } = string.Empty;
+    public string AttrKeys { get; set; } = string.Empty;
+    public string FilterSignature { get; set; } = string.Empty;
+    public int FilterCount { get; set; }
+    public int ZeroResultCount { get; set; }
+    public int UniqueSessions { get; set; }
+    public DateTime LastSeenAt { get; set; }
+}
+
+public class PricingStrategyMetricDto
+{
+    public string PricingStrategy { get; set; } = string.Empty;
+    public int Views { get; set; }
+    public int AddToCarts { get; set; }
+    public double AddToCartRatePct { get; set; }
+    public int Purchases { get; set; }
+    public double ConversionPct { get; set; }
+    public decimal Revenue { get; set; }
+}
+
+public class DailyPromoMetricDto
+{
+    public string Code { get; set; } = string.Empty;
+    public int Attempts { get; set; }
+    public int SuccessCount { get; set; }
+    public int FailCount { get; set; }
+    public double SuccessRatePct { get; set; }
+    public string? TopFailReason { get; set; }
+    public decimal AttributedRevenue { get; set; }
+}
+
+public class PricingPromoAnalyticsDto
+{
+    public DateTime FromDateUtc { get; set; }
+    public DateTime ToDateUtc { get; set; }
+    public IReadOnlyList<PricingStrategyMetricDto> Strategies { get; set; } = Array.Empty<PricingStrategyMetricDto>();
+    public IReadOnlyList<DailyPromoMetricDto> Promos { get; set; } = Array.Empty<DailyPromoMetricDto>();
+    public int PromosTotalCount { get; set; }
+    public double OverallPromoSuccessPct { get; set; }
+}
+
+public class UserBehaviorSummaryDto
+{
+    public string UserId { get; set; } = string.Empty;
+    public string? AnonymousId { get; set; }
+    public bool IsAnonymous { get; set; }
+    public string? FullName { get; set; }
+    public string? Username { get; set; }
+    public string? PhoneNumber { get; set; }
+    public int SessionCount { get; set; }
+    public int TotalEvents { get; set; }
+    public int ProductImpressions { get; set; }
+    public int ProductViews { get; set; }
+    public int AddToCartCount { get; set; }
+    public int CheckoutStartCount { get; set; }
+    public int PurchaseCount { get; set; }
+    public decimal TotalRevenue { get; set; }
+    public int ZeroResultSearches { get; set; }
+    public int CheckoutFrictionCount { get; set; }
+    public int PromoAttempts { get; set; }
+    public double ConversionRatePct { get; set; }
+    public string PrimaryDevice { get; set; } = "unknown";
+    public string? LastUtmSource { get; set; }
+    public string? LastUtmCampaign { get; set; }
+    public DateTime? LastActiveAt { get; set; }
+    public double? AvgLcpMs { get; set; }
+}
+
+public class BehaviorGoalDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string Title { get; set; } = string.Empty;
+    public string MetricKey { get; set; } = string.Empty;
+    public decimal TargetValue { get; set; }
+    public string Unit { get; set; } = "%";
+    public string Direction { get; set; } = "higher_better";
+    public string Range { get; set; } = "7d";
+    public string TeamOwner { get; set; } = "product";
+    public string? UserId { get; set; }
+    public string? Notes { get; set; }
+    public DateTime CreatedAt { get; set; }
+}
+
+public class CreateBehaviorGoalRequest
+{
+    public string Title { get; set; } = string.Empty;
+    public string MetricKey { get; set; } = string.Empty;
+    public decimal TargetValue { get; set; }
+    public string Unit { get; set; } = "%";
+    public string Direction { get; set; } = "higher_better";
+    public string Range { get; set; } = "7d";
+    public string TeamOwner { get; set; } = "product";
+    public string? UserId { get; set; }
+    public string? Notes { get; set; }
+}
+
 public class ActivityAnalyticsDashboardDto
 {
     public DateTime FromDateUtc { get; set; }
@@ -166,11 +323,15 @@ public class ActivityAnalyticsDashboardDto
     public DateTime GeneratedAtUtc { get; set; }
     public IReadOnlyList<DailyFunnelMetricDto> Funnel { get; set; } = Array.Empty<DailyFunnelMetricDto>();
     public IReadOnlyList<DailyProductMetricDto> TopProducts { get; set; } = Array.Empty<DailyProductMetricDto>();
+    public IntroComparisonDto IntroComparison { get; set; } = new();
     public IReadOnlyList<DailySearchMetricDto> TopSearches { get; set; } = Array.Empty<DailySearchMetricDto>();
     public IReadOnlyList<DailySearchMetricDto> ZeroResultSearches { get; set; } = Array.Empty<DailySearchMetricDto>();
     public IReadOnlyList<DailyBannerMetricDto> Banners { get; set; } = Array.Empty<DailyBannerMetricDto>();
     public IReadOnlyList<DailyWebVitalDto> WebVitals { get; set; } = Array.Empty<DailyWebVitalDto>();
     public IReadOnlyList<DailyCampaignMetricDto> Campaigns { get; set; } = Array.Empty<DailyCampaignMetricDto>();
+    public IReadOnlyList<DailyCheckoutStepMetricDto> CheckoutSteps { get; set; } = Array.Empty<DailyCheckoutStepMetricDto>();
+    public IReadOnlyList<DailyCheckoutFrictionMetricDto> CheckoutFriction { get; set; } = Array.Empty<DailyCheckoutFrictionMetricDto>();
+    public IReadOnlyList<DailyFilterGapMetricDto> FilterGaps { get; set; } = Array.Empty<DailyFilterGapMetricDto>();
 }
 
 public class ActivityRollupRunResultDto
@@ -182,6 +343,12 @@ public class ActivityRollupRunResultDto
     public int BannerMetricsUpserted { get; set; }
     public int WebVitalsUpserted { get; set; }
     public int CampaignMetricsUpserted { get; set; }
+    public int UserMetricsUpserted { get; set; }
+    public int CheckoutStepMetricsUpserted { get; set; }
+    public int CheckoutFrictionMetricsUpserted { get; set; }
+    public int FilterGapMetricsUpserted { get; set; }
+    public int PricingStrategyMetricsUpserted { get; set; }
+    public int PromoMetricsUpserted { get; set; }
     public DateTime CompletedAtUtc { get; set; }
 }
 
@@ -269,6 +436,7 @@ public class PagedResultDto<T>
     public IReadOnlyList<T> Items { get; set; } = Array.Empty<T>();
     public int TotalCount { get; set; }
     public int Page { get; set; }
+    public int PageIndex => Page;
     public int PageSize { get; set; }
     public int TotalPages => PageSize > 0 ? (int)Math.Ceiling((double)TotalCount / PageSize) : 0;
 }

@@ -43,16 +43,50 @@ public interface IActivityAnalyticsCache
 /// <summary>
 /// CQRS read-side service strictly backed by small pre-aggregated summary tables
 /// (DailyFunnelMetrics, DailyProductMetrics, DailySearchMetrics, DailyBannerMetrics,
-/// DailyWebVitals, DailyCampaignMetrics) and cached for 5-15 minutes.
-/// Never runs GROUP BY queries over raw UserActivities on dashboard load.
+/// DailyWebVitals, DailyCampaignMetrics, DailyUserMetrics, DailyCheckoutStepMetrics,
+/// DailyCheckoutFrictionMetrics, DailyFilterGapMetrics, DailyPricingStrategyMetrics,
+/// DailyPromoMetrics) and cached for 5-15 minutes.
 /// </summary>
 public interface IActivityAnalyticsReadService
 {
     Task<ActivityAnalyticsDashboardDto> GetDashboardAsync(DateTime? fromDate = null, DateTime? toDate = null, int top = 20, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyFunnelMetricDto>> GetFunnelMetricsAsync(DateTime? fromDate = null, DateTime? toDate = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyProductMetricDto>> GetProductMetricsAsync(DateTime? fromDate = null, DateTime? toDate = null, int top = 50, CancellationToken cancellationToken = default);
+    Task<IntroComparisonDto> GetIntroComparisonAsync(DateTime? fromDate = null, DateTime? toDate = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailySearchMetricDto>> GetSearchMetricsAsync(DateTime? fromDate = null, DateTime? toDate = null, int top = 50, bool zeroResultsOnly = false, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyBannerMetricDto>> GetBannerMetricsAsync(DateTime? fromDate = null, DateTime? toDate = null, int top = 50, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyWebVitalDto>> GetWebVitalsAsync(DateTime? fromDate = null, DateTime? toDate = null, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<DailyCampaignMetricDto>> GetCampaignMetricsAsync(DateTime? fromDate = null, DateTime? toDate = null, CancellationToken cancellationToken = default);
+    Task<PagedResultDto<UserBehaviorSummaryDto>> GetUsersSummaryAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        int page = 1,
+        int pageSize = 20,
+        string? segment = null,
+        string? search = null,
+        string? deviceType = null,
+        CancellationToken cancellationToken = default);
+    Task<CheckoutFrictionReportDto> GetCheckoutFrictionAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        string? deviceType = null,
+        CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<DailyFilterGapMetricDto>> GetFilterGapsAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        int top = 50,
+        bool zeroResultsOnly = true,
+        CancellationToken cancellationToken = default);
+    Task<PricingPromoAnalyticsDto> GetPricingPromoAsync(
+        DateTime? fromDate = null,
+        DateTime? toDate = null,
+        int top = 50,
+        CancellationToken cancellationToken = default);
+}
+
+public interface IBehaviorGoalService
+{
+    Task<IReadOnlyList<BehaviorGoalDto>> GetGoalsAsync(string? userId = null, bool includeAll = false, CancellationToken cancellationToken = default);
+    Task<BehaviorGoalDto> CreateGoalAsync(CreateBehaviorGoalRequest request, string? createdByUserId = null, CancellationToken cancellationToken = default);
+    Task<bool> DeleteGoalAsync(string id, CancellationToken cancellationToken = default);
 }

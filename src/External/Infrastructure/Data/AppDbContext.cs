@@ -26,6 +26,13 @@ public class AppDbContext : DbContext
     public DbSet<DailyBannerMetric> DailyBannerMetrics { get; set; }
     public DbSet<DailyWebVital> DailyWebVitals { get; set; }
     public DbSet<DailyCampaignMetric> DailyCampaignMetrics { get; set; }
+    public DbSet<DailyUserMetric> DailyUserMetrics { get; set; }
+    public DbSet<DailyCheckoutStepMetric> DailyCheckoutStepMetrics { get; set; }
+    public DbSet<DailyCheckoutFrictionMetric> DailyCheckoutFrictionMetrics { get; set; }
+    public DbSet<DailyFilterGapMetric> DailyFilterGapMetrics { get; set; }
+    public DbSet<DailyPricingStrategyMetric> DailyPricingStrategyMetrics { get; set; }
+    public DbSet<DailyPromoMetric> DailyPromoMetrics { get; set; }
+    public DbSet<BehaviorGoal> BehaviorGoals { get; set; }
 
     public DbSet<Product> Products { get; set; }
     public DbSet<ProductAttribute> ProductAttributes { get; set; }
@@ -98,6 +105,13 @@ public class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new DailyBannerMetricConfiguration());
         modelBuilder.ApplyConfiguration(new DailyWebVitalConfiguration());
         modelBuilder.ApplyConfiguration(new DailyCampaignMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyUserMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyCheckoutStepMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyCheckoutFrictionMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyFilterGapMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyPricingStrategyMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new DailyPromoMetricConfiguration());
+        modelBuilder.ApplyConfiguration(new BehaviorGoalConfiguration());
         modelBuilder.ApplyConfiguration(new OrderConfiguration());
         modelBuilder.ApplyConfiguration(new OrderItemConfiguration());
         modelBuilder.ApplyConfiguration(new ProductAttributeConfiguration());
