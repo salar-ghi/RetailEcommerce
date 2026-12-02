@@ -22,11 +22,16 @@ public class JwtTokenGenerator : IJwtTokenGenerator
         {
             foreach (var userRole in user.UserRoles)
             {
-                if (userRole.Role != null && !string.IsNullOrEmpty(userRole.Role.Name))
+                if (userRole != null && !userRole.IsDeleted && userRole.Role != null && !userRole.Role.IsDeleted && !string.IsNullOrEmpty(userRole.Role.Name))
                 {
                     claims.Add(new Claim(ClaimTypes.Role, userRole.Role.Name.Trim()));
                 }
             }
+        }
+
+        foreach (var permission in PermissionCatalog.ResolveEffectivePermissions(user))
+        {
+            claims.Add(new Claim("permission", permission));
         }
 
         var key = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(_jwtSettings.Key));

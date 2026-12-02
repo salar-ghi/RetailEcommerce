@@ -7,9 +7,24 @@ public class UserMappingProfile : IRegister
         config.NewConfig<User, UserDto>()
             .Map(dest => dest.FirstName, src => src.FirstName)
             .Map(dest => dest.LastName, src => src.LastName)
-            .Map(dest => dest.Roles, src => src.UserRoles.Select(ur => ur.Role.Name))
-            .TwoWays();
-        config.NewConfig<Role, RoleDto>().TwoWays();
+            .Map(dest => dest.IsAdmin, src => src.IsAdmin)
+            .Map(dest => dest.Roles, src => src.UserRoles
+                .Where(ur => !ur.IsDeleted && ur.Role != null && !ur.Role.IsDeleted && !string.IsNullOrWhiteSpace(ur.Role.Name))
+                .Select(ur => ur.Role.Name.Trim())
+                .Distinct()
+                .ToList())
+            .Map(dest => dest.Permissions, src => PermissionCatalog.ResolveEffectivePermissions(src));
+
+        config.NewConfig<UserDto, User>()
+            .Ignore(dest => dest.UserRoles)
+            .Ignore(dest => dest.UserPermissions);
+
+        config.NewConfig<Role, RoleDto>()
+            .Map(dest => dest.Permissions, src => PermissionCatalog.ResolveRolePermissions(src));
+
+        config.NewConfig<RoleDto, Role>()
+            .Ignore(dest => dest.RolePermissions)
+            .Ignore(dest => dest.UserRoles);
         config.NewConfig<UserRole, UserRoleDto>().TwoWays();
         config.NewConfig<UserRoleDto, UserRole>()
             .Ignore(dest => dest.Id);

@@ -19,10 +19,12 @@ public class User : BaseModel<string>
     public bool TwoFactorEnabled { get; set; }
     public DateTime? LastLoginTime { get; set; }
     public bool IsEmailConfirmed { get; set; }
+    public bool IsAdmin { get; set; }
 
     //public int SupplierId { get; set; }
     public Supplier Supplier { get; set; }
     public ICollection<UserRole> UserRoles { get; set; } = new List<UserRole>();
+    public ICollection<UserPermission> UserPermissions { get; set; } = new List<UserPermission>();
     public ICollection<UserAddress> Addresses { get; set; } = new List<UserAddress>();
     public ICollection<ProductReview> Reviewer { get; set; } = new List<ProductReview>();
     public ICollection<Order> Orders { get; set; } = new List<Order>();

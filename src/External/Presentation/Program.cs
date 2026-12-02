@@ -46,6 +46,12 @@ builder.Services
         options.JsonSerializerOptions.Converters.Add(new NullableDateTimeJsonConverter());
     });
 
+builder.Services.AddRouting(options =>
+{
+    options.LowercaseUrls = true;
+    options.LowercaseQueryStrings = false;
+});
+
 builder.Services.AddMemoryCache();
 
 builder.Services.AddResponseCompression(options =>

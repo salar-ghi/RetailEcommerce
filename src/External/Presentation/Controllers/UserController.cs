@@ -1,7 +1,11 @@
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
+
 namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class UserController : ControllerBase
 {
     private readonly ICurrentUserService _currentUserService;
@@ -9,7 +13,6 @@ public class UserController : ControllerBase
     private readonly RoleService _roleService;
     private readonly UserRoleService _userRoleService;
     private readonly UserAddressService _addressService;
-
 
     public UserController(ICurrentUserService currentUserService,
         IUserService userService,
@@ -24,11 +27,13 @@ public class UserController : ControllerBase
         _addressService = addressService;
     }
 
-
     // User CRUD Operations
     [HttpGet("users")]
     public async Task<IActionResult> GetAllUsers()
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.UsersRead);
+        if (denied != null) return denied;
+
         var users = await _userService.GetAllUsersAsync();
         return Ok(users);
     }
@@ -36,6 +41,9 @@ public class UserController : ControllerBase
     [HttpGet("users/{id}")]
     public async Task<IActionResult> GetUserById(string id)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.UsersRead);
+        if (denied != null) return denied;
+
         var user = await _userService.GetUserByIdAsync(id);
         return Ok(user);
     }
@@ -43,34 +51,117 @@ public class UserController : ControllerBase
     [HttpPost("users")]
     public async Task<IActionResult> AddUser([FromBody] AddUserDto userDto)
     {
+        var (denied, actorPermissions) = await RequirePermissionAsync(PermissionCatalog.UsersWrite);
+        if (denied != null) return denied;
+
+        if (userDto == null)
+            return BadRequestError("User payload is required.");
+
+        if (!PermissionCatalog.TryValidateAndNormalize(userDto.Permissions, out var normalizedDirect, out var permError))
+            return BadRequestError(permError!);
+
+        if (userDto.IsAdmin && normalizedDirect.Count == 0)
+            return BadRequestError("An administrator account requires at least one explicit permission grant.");
+
+        var directExcess = EnsureCanDelegate(normalizedDirect, actorPermissions);
+        if (directExcess != null) return directExcess;
+
+        if (userDto.RoleIds is { Count: > 0 })
+        {
+            var rolePermissions = await _userService.GetRolePermissionsUnionAsync(userDto.RoleIds);
+            var roleExcess = EnsureCanDelegate(rolePermissions, actorPermissions);
+            if (roleExcess != null) return roleExcess;
+        }
+
         var user = await _userService.AddUserAsync(userDto);
 
         if (!user.IsSuccess)
-        {
-            return BadRequest(new ApiErrorResponse
-            {
-                StatusCode = StatusCodes.Status400BadRequest,
-                ErrorCode = ErrorCodes.BadRequest,
-                Message = user.Error,
-                TraceId = HttpContext.TraceIdentifier,
-                Path = HttpContext.Request.Path
-            });
-        }
+            return BadRequestError(user.Error);
 
-        return Ok(ApiResponse<object>.Ok(new { UserId = user.Value }, "User added successfully", HttpContext.TraceIdentifier));
+        return Ok(ApiResponse<object>.Ok(new { UserId = user.Value }, "User added successfully", HttpContext?.TraceIdentifier ?? string.Empty));
     }
 
     [HttpPut("users/{id}")]
-    public async Task<IActionResult> UpdateUser(string id, UserDto userDto)
+    public async Task<IActionResult> UpdateUser(string id, [FromBody] UserDto userDto)
     {
-        if (id != userDto.Id) return BadRequest();
-        await _userService.UpdateUserAsync(userDto);
-        return NoContent();
+        var (denied, actorPermissions) = await RequirePermissionAsync(PermissionCatalog.UsersUpdate);
+        if (denied != null) return denied;
+
+        if (userDto == null)
+            return BadRequestError("User payload is required.");
+
+        if (string.IsNullOrEmpty(userDto.Id))
+            userDto.Id = id;
+        else if (!string.Equals(id, userDto.Id, StringComparison.Ordinal))
+            return BadRequestError("Route user ID does not match payload ID.");
+
+        if (userDto.DirectPermissions != null)
+        {
+            if (!PermissionCatalog.TryValidateAndNormalize(userDto.DirectPermissions, out var normalizedDirect, out var permError))
+                return BadRequestError(permError!);
+
+            if (userDto.IsAdmin && normalizedDirect.Count == 0)
+                return BadRequestError("An administrator account requires at least one explicit permission grant.");
+
+            var directExcess = EnsureCanDelegate(normalizedDirect, actorPermissions);
+            if (directExcess != null) return directExcess;
+        }
+
+        if (userDto.RoleIds is { Count: > 0 })
+        {
+            var rolePermissions = await _userService.GetRolePermissionsUnionAsync(userDto.RoleIds);
+            var roleExcess = EnsureCanDelegate(rolePermissions, actorPermissions);
+            if (roleExcess != null) return roleExcess;
+        }
+
+        try
+        {
+            await _userService.UpdateUserAsync(userDto);
+            return NoContent();
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequestError(ex.Message);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFoundError(ex.Message);
+        }
+    }
+
+    [HttpPut("users/{id}/permissions")]
+    public async Task<IActionResult> UpdateUserPermissions(string id, [FromBody] List<string>? permissions)
+    {
+        var (denied, actorPermissions) = await RequirePermissionAsync(PermissionCatalog.UsersUpdate);
+        if (denied != null) return denied;
+
+        if (!PermissionCatalog.TryValidateAndNormalize(permissions, out var normalized, out var permError))
+            return BadRequestError(permError!);
+
+        var excess = EnsureCanDelegate(normalized, actorPermissions);
+        if (excess != null) return excess;
+
+        try
+        {
+            var updated = await _userService.UpdateUserPermissionsAsync(id, normalized);
+            return Ok(updated);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequestError(ex.Message);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFoundError(ex.Message);
+        }
     }
 
     [HttpDelete("users/{id}")]
     public async Task<IActionResult> DeleteUser(string id)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.UsersDelete);
+        if (denied != null) return denied;
+
         await _userService.DeleteUserAsync(id);
         return NoContent();
     }
@@ -78,6 +169,9 @@ public class UserController : ControllerBase
     [HttpGet("users/search/username")]
     public async Task<IActionResult> SearchUsersByUsername(string username)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.UsersRead);
+        if (denied != null) return denied;
+
         var users = await _userService.SearchUsersByUsernameAsync(username);
         return Ok(users);
     }
@@ -85,6 +179,9 @@ public class UserController : ControllerBase
     [HttpGet("users/search/email")]
     public async Task<IActionResult> SearchUsersByEmail(string email)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.UsersRead);
+        if (denied != null) return denied;
+
         var users = await _userService.SearchUsersByEmailAsync(email);
         return Ok(users);
     }
@@ -93,6 +190,9 @@ public class UserController : ControllerBase
     [HttpGet("roles")]
     public async Task<IActionResult> GetAllRoles()
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesRead);
+        if (denied != null) return denied;
+
         var roles = await _roleService.GetAllRolesAsync();
         return Ok(roles);
     }
@@ -100,29 +200,73 @@ public class UserController : ControllerBase
     [HttpGet("roles/{id}")]
     public async Task<IActionResult> GetRoleById(int id)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesRead);
+        if (denied != null) return denied;
+
         var role = await _roleService.GetRoleByIdAsync(id);
         return Ok(role);
     }
 
     [HttpPost("roles")]
-    public async Task<IActionResult> AddRole(RoleDto roleDto)
+    public async Task<IActionResult> AddRole([FromBody] RoleDto roleDto)
     {
-        await _roleService.AddRoleAsync(roleDto);
-        //return Ok("role added successfully");
-        return CreatedAtAction(nameof(GetRoleById), new { id = roleDto.Id }, roleDto);
+        var (denied, actorPermissions) = await RequirePermissionAsync(PermissionCatalog.RolesWrite);
+        if (denied != null) return denied;
+
+        if (roleDto == null || string.IsNullOrWhiteSpace(roleDto.Name))
+            return BadRequestError("Role name is required.");
+
+        if (!PermissionCatalog.TryValidateAndNormalize(roleDto.Permissions, out var normalized, out var permError))
+            return BadRequestError(permError!);
+
+        var excess = EnsureCanDelegate(normalized, actorPermissions);
+        if (excess != null) return excess;
+
+        var created = await _roleService.AddRoleAsync(roleDto);
+        return CreatedAtAction(nameof(GetRoleById), new { id = created.Id }, created);
     }
 
     [HttpPut("roles/{id}")]
-    public async Task<IActionResult> UpdateRole(int id, RoleDto roleDto)
+    public async Task<IActionResult> UpdateRole(int id, [FromBody] RoleDto roleDto)
     {
-        if (id != roleDto.Id) return BadRequest();
-        await _roleService.UpdateRoleAsync(roleDto);
-        return NoContent();
+        var (denied, actorPermissions) = await RequirePermissionAsync(PermissionCatalog.RolesUpdate);
+        if (denied != null) return denied;
+
+        if (roleDto == null || string.IsNullOrWhiteSpace(roleDto.Name))
+            return BadRequestError("Role name is required.");
+
+        if (roleDto.Id == 0)
+            roleDto.Id = id;
+        else if (id != roleDto.Id)
+            return BadRequestError("Route role ID does not match payload ID.");
+
+        if (!PermissionCatalog.TryValidateAndNormalize(roleDto.Permissions, out var normalized, out var permError))
+            return BadRequestError(permError!);
+
+        var excess = EnsureCanDelegate(normalized, actorPermissions);
+        if (excess != null) return excess;
+
+        try
+        {
+            await _roleService.UpdateRoleAsync(roleDto);
+            return NoContent();
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFoundError(ex.Message);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequestError(ex.Message);
+        }
     }
 
     [HttpDelete("roles/{id}")]
     public async Task<IActionResult> DeleteRole(int id)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesDelete);
+        if (denied != null) return denied;
+
         await _roleService.DeleteRoleAsync(id);
         return NoContent();
     }
@@ -130,6 +274,9 @@ public class UserController : ControllerBase
     [HttpGet("roles/search/name")]
     public async Task<IActionResult> SearchRolesByName(string name)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesRead);
+        if (denied != null) return denied;
+
         var roles = await _roleService.SearchRolesByNameAsync(name);
         return Ok(roles);
     }
@@ -138,6 +285,9 @@ public class UserController : ControllerBase
     [HttpGet("user-roles")]
     public async Task<IActionResult> GetAllUserRoles()
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesRead);
+        if (denied != null) return denied;
+
         var userRoles = await _userRoleService.GetAllUserRolesAsync();
         return Ok(userRoles);
     }
@@ -145,6 +295,9 @@ public class UserController : ControllerBase
     [HttpGet("user-roles/{userId}/{roleId}")]
     public async Task<IActionResult> GetUserRoleById(string userId, int roleId)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesRead);
+        if (denied != null) return denied;
+
         var userRole = await _userRoleService.GetUserRoleByIdAsync(userId, roleId);
         return Ok(userRole);
     }
@@ -152,6 +305,13 @@ public class UserController : ControllerBase
     [HttpPost("user-roles")]
     public async Task<IActionResult> AddUserRole(UserRoleDto userRoleDto)
     {
+        var (denied, actorPermissions) = await RequirePermissionAsync(PermissionCatalog.RolesUpdate);
+        if (denied != null) return denied;
+
+        var rolePermissions = await _userService.GetRolePermissionsUnionAsync(new[] { userRoleDto.RoleId });
+        var excess = EnsureCanDelegate(rolePermissions, actorPermissions);
+        if (excess != null) return excess;
+
         await _userRoleService.AddUserRoleAsync(userRoleDto);
         return CreatedAtAction(nameof(GetUserRoleById), new { userId = userRoleDto.UserId, roleId = userRoleDto.RoleId }, userRoleDto);
     }
@@ -159,7 +319,15 @@ public class UserController : ControllerBase
     [HttpPut("user-roles/{userId}/{roleId}")]
     public async Task<IActionResult> UpdateUserRole(string userId, int roleId, UserRoleDto userRoleDto)
     {
+        var (denied, actorPermissions) = await RequirePermissionAsync(PermissionCatalog.RolesUpdate);
+        if (denied != null) return denied;
+
         if (userId != userRoleDto.UserId || roleId != userRoleDto.RoleId) return BadRequest();
+
+        var rolePermissions = await _userService.GetRolePermissionsUnionAsync(new[] { userRoleDto.RoleId });
+        var excess = EnsureCanDelegate(rolePermissions, actorPermissions);
+        if (excess != null) return excess;
+
         await _userRoleService.UpdateUserRoleAsync(userRoleDto);
         return NoContent();
     }
@@ -167,6 +335,9 @@ public class UserController : ControllerBase
     [HttpDelete("user-roles/{userId}/{roleId}")]
     public async Task<IActionResult> DeleteUserRole(string userId, int roleId)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesUpdate);
+        if (denied != null) return denied;
+
         await _userRoleService.DeleteUserRoleAsync(userId, roleId);
         return NoContent();
     }
@@ -174,6 +345,9 @@ public class UserController : ControllerBase
     [HttpGet("user-roles/search/user")]
     public async Task<IActionResult> SearchUserRolesByUserId(string userId)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesRead);
+        if (denied != null) return denied;
+
         var userRoles = await _userRoleService.SearchUserRolesByUserIdAsync(userId);
         return Ok(userRoles);
     }
@@ -181,6 +355,9 @@ public class UserController : ControllerBase
     [HttpGet("user-roles/search/role")]
     public async Task<IActionResult> SearchUserRolesByRoleId(int roleId)
     {
+        var (denied, _) = await RequirePermissionAsync(PermissionCatalog.RolesRead);
+        if (denied != null) return denied;
+
         var userRoles = await _userRoleService.SearchUserRolesByRoleIdAsync(roleId);
         return Ok(userRoles);
     }
@@ -250,5 +427,83 @@ public class UserController : ControllerBase
         return Ok(addresses);
     }
 
+    private async Task<(IActionResult? Denied, IReadOnlyList<string> Permissions)> RequirePermissionAsync(string requiredPermission)
+    {
+        if (User?.Identity?.IsAuthenticated != true)
+            return (UnauthorizedError("Authentication is required."), Array.Empty<string>());
 
+        var claimsUserId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        var actorId = !string.IsNullOrWhiteSpace(claimsUserId)
+            ? claimsUserId
+            : _currentUserService.UserId ?? string.Empty;
+
+        IReadOnlyList<string> permissions;
+        var (found, dbPermissions) = await _userService.TryGetEffectivePermissionsAsync(actorId);
+        if (found)
+        {
+            // DB effective permissions take strict precedence so revocations apply immediately.
+            permissions = dbPermissions;
+        }
+        else
+        {
+            permissions = User.FindAll("permission")
+                .Select(c => c.Value)
+                .Where(v => !string.IsNullOrWhiteSpace(v))
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+        }
+
+        if (!PermissionCatalog.HasPermission(permissions, requiredPermission))
+            return (ForbiddenError($"Missing required permission '{requiredPermission}'."), permissions);
+
+        return (null, permissions);
+    }
+
+    private IActionResult? EnsureCanDelegate(IEnumerable<string>? requestedPermissions, IReadOnlyList<string> actorPermissions)
+    {
+        var excess = PermissionCatalog.FindExcessPermissions(requestedPermissions, actorPermissions);
+        if (excess.Count > 0)
+        {
+            return ForbiddenError(
+                $"Cannot grant permissions exceeding your own delegable permissions: {string.Join(", ", excess)}.");
+        }
+
+        return null;
+    }
+
+    private BadRequestObjectResult BadRequestError(string message) => BadRequest(new ApiErrorResponse
+    {
+        StatusCode = StatusCodes.Status400BadRequest,
+        ErrorCode = ErrorCodes.BadRequest,
+        Message = message,
+        TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+        Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+    });
+
+    private ObjectResult UnauthorizedError(string message) => StatusCode(StatusCodes.Status401Unauthorized, new ApiErrorResponse
+    {
+        StatusCode = StatusCodes.Status401Unauthorized,
+        ErrorCode = ErrorCodes.Unauthorized,
+        Message = message,
+        TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+        Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+    });
+
+    private ObjectResult ForbiddenError(string message) => StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse
+    {
+        StatusCode = StatusCodes.Status403Forbidden,
+        ErrorCode = ErrorCodes.Forbidden,
+        Message = message,
+        TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+        Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+    });
+
+    private NotFoundObjectResult NotFoundError(string message) => NotFound(new ApiErrorResponse
+    {
+        StatusCode = StatusCodes.Status404NotFound,
+        ErrorCode = ErrorCodes.NotFound,
+        Message = message,
+        TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+        Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+    });
 }

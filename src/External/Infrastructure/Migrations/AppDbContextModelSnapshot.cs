@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261202120000_AddBehaviorRollupExtensionsAndGoals";
+    public override string LastMigrationId => "20261202154500_AddRoleAndUserPermissions";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -180,6 +180,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
 
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
@@ -247,6 +252,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
@@ -630,6 +640,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
 
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
@@ -695,6 +710,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
@@ -810,6 +830,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
 
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
@@ -871,6 +896,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
 
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
@@ -925,6 +955,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
@@ -1780,6 +1815,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
@@ -2779,6 +2819,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
 
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
@@ -2848,6 +2893,30 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("Roles");
             });
 
+        modelBuilder.Entity("Domain.Entities.RolePermission", b =>
+            {
+                b.Property<int>("RoleId")
+                    .HasColumnType("int");
+
+                b.Property<string>("PermissionKey")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<DateTime>("GrantedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("GrantedBy")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.HasKey("RoleId", "PermissionKey");
+
+                b.HasIndex("PermissionKey")
+                    .HasDatabaseName("IX_RolePermissions_PermissionKey");
+
+                b.ToTable("RolePermissions", (string)null);
+            });
+
         modelBuilder.Entity("Domain.Entities.Shelf", b =>
             {
                 var id = b.Property<int>("Id")
@@ -2875,6 +2944,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
@@ -2999,6 +3073,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
 
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
@@ -3057,6 +3136,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
@@ -3232,6 +3316,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
 
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
@@ -3290,6 +3379,30 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsUnique();
 
                 b.ToTable("Users");
+            });
+
+        modelBuilder.Entity("Domain.Entities.UserPermission", b =>
+            {
+                b.Property<string>("UserId")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("PermissionKey")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<DateTime>("GrantedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("GrantedBy")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.HasKey("UserId", "PermissionKey");
+
+                b.HasIndex("PermissionKey")
+                    .HasDatabaseName("IX_UserPermissions_PermissionKey");
+
+                b.ToTable("UserPermissions", (string)null);
             });
 
         modelBuilder.Entity("Domain.Entities.BehaviorGoal", b =>
@@ -4364,6 +4477,28 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("UserAddresses");
             });
 
+        modelBuilder.Entity("Domain.Entities.RolePermission", b =>
+            {
+                b.HasOne("Domain.Entities.Role", "Role")
+                    .WithMany("RolePermissions")
+                    .HasForeignKey("RoleId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Role");
+            });
+
+        modelBuilder.Entity("Domain.Entities.UserPermission", b =>
+            {
+                b.HasOne("Domain.Entities.User", "User")
+                    .WithMany("UserPermissions")
+                    .HasForeignKey("UserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("User");
+            });
+
         modelBuilder.Entity("Domain.Entities.UserRole", b =>
             {
                 b.Property<string>("UserId")
@@ -4416,6 +4551,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsActive")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsAdmin")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
@@ -5237,6 +5377,28 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("User");
             });
 
+        modelBuilder.Entity("Domain.Entities.RolePermission", b =>
+            {
+                b.HasOne("Domain.Entities.Role", "Role")
+                    .WithMany("RolePermissions")
+                    .HasForeignKey("RoleId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Role");
+            });
+
+        modelBuilder.Entity("Domain.Entities.UserPermission", b =>
+            {
+                b.HasOne("Domain.Entities.User", "User")
+                    .WithMany("UserPermissions")
+                    .HasForeignKey("UserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("User");
+            });
+
         modelBuilder.Entity("Domain.Entities.UserRole", b =>
             {
                 b.HasOne("Domain.Entities.Role", "Role")
@@ -5380,6 +5542,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("Domain.Entities.Role", b =>
             {
+                b.Navigation("RolePermissions");
+
                 b.Navigation("UserRoles");
             });
 
@@ -5426,6 +5590,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Navigation("Supplier")
                     .IsRequired();
+
+                b.Navigation("UserPermissions");
 
                 b.Navigation("UserRoles");
             });

@@ -1,19 +1,27 @@
+using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.Extensions.Options;
+
 namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
 public class AuthController : ControllerBase
 {
+    private const string RefreshTokenCookieName = "refreshToken";
 
     private readonly IUserService _userService;
     private readonly IJwtTokenGenerator _jwtTokenGenerator;
+    private readonly JwtSettings _jwtSettings;
 
-    public AuthController(IUserService userService, IJwtTokenGenerator jwtTokenGenerator)
+    public AuthController(
+        IUserService userService,
+        IJwtTokenGenerator jwtTokenGenerator,
+        IOptions<JwtSettings>? jwtSettings = null)
     {
         _userService = userService;
         _jwtTokenGenerator = jwtTokenGenerator;
+        _jwtSettings = jwtSettings?.Value ?? new JwtSettings();
     }
-
 
     [HttpPost("signup")]
     public async Task<IActionResult> Signup(SignupDto model)
@@ -50,13 +58,22 @@ public class AuthController : ControllerBase
             });
         }
 
-        return Ok(ApiResponse<object>.Ok(new { Token = result.JwtToken, RefreshToken = result.RefreshToken, User = result.User }, "Login completed successfully.", HttpContext.TraceIdentifier));
+        AppendRefreshTokenCookie(result.RefreshToken);
+
+        return Ok(ApiResponse<object>.Ok(
+            new { Token = result.JwtToken, RefreshToken = result.RefreshToken, User = result.User },
+            "Login completed successfully.",
+            HttpContext.TraceIdentifier));
     }
 
     [HttpPost("refresh")]
-    public async Task<IActionResult> Refresh([FromBody] RefreshModel model)
+    public async Task<IActionResult> Refresh([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RefreshModel? model = null)
     {
-        if (model == null || string.IsNullOrWhiteSpace(model.RefreshToken))
+        var refreshToken = !string.IsNullOrWhiteSpace(model?.RefreshToken)
+            ? model!.RefreshToken!.Trim()
+            : Request.Cookies[RefreshTokenCookieName];
+
+        if (string.IsNullOrWhiteSpace(refreshToken))
         {
             return BadRequest(new ApiErrorResponse
             {
@@ -68,9 +85,10 @@ public class AuthController : ControllerBase
             });
         }
 
-        var user = await _userService.ValidateRefreshTokenAsync(model.RefreshToken);
+        var user = await _userService.ValidateRefreshTokenAsync(refreshToken);
         if (user == null)
         {
+            DeleteRefreshTokenCookie();
             return Unauthorized(new ApiErrorResponse
             {
                 StatusCode = StatusCodes.Status401Unauthorized,
@@ -83,6 +101,52 @@ public class AuthController : ControllerBase
 
         var newToken = _jwtTokenGenerator.GenerateJwtToken(user);
         var newRefreshToken = await _userService.GenerateRefreshTokenAsync(user);
-        return Ok(ApiResponse<object>.Ok(new { Token = newToken, RefreshToken = newRefreshToken }, "Session refreshed successfully.", HttpContext.TraceIdentifier));
+        AppendRefreshTokenCookie(newRefreshToken);
+
+        return Ok(ApiResponse<object>.Ok(
+            new { Token = newToken, RefreshToken = newRefreshToken },
+            "Session refreshed successfully.",
+            HttpContext.TraceIdentifier));
+    }
+
+    [HttpPost("logout")]
+    public async Task<IActionResult> Logout([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RefreshModel? model = null)
+    {
+        var refreshToken = !string.IsNullOrWhiteSpace(model?.RefreshToken)
+            ? model!.RefreshToken!.Trim()
+            : Request.Cookies[RefreshTokenCookieName];
+
+        if (!string.IsNullOrWhiteSpace(refreshToken))
+            await _userService.RevokeRefreshTokenAsync(refreshToken);
+
+        DeleteRefreshTokenCookie();
+        return Ok(ApiResponse<object>.Ok(null, "Logged out successfully.", HttpContext.TraceIdentifier));
+    }
+
+    private CookieOptions BuildRefreshCookieOptions(DateTimeOffset? expires = null) =>
+        new()
+        {
+            HttpOnly = true,
+            Secure = true,
+            SameSite = SameSiteMode.None,
+            Path = "/",
+            Expires = expires
+        };
+
+    private void AppendRefreshTokenCookie(string refreshToken)
+    {
+        var days = _jwtSettings.RefreshTokenExpirationDays > 0
+            ? _jwtSettings.RefreshTokenExpirationDays
+            : 30;
+
+        Response.Cookies.Append(
+            RefreshTokenCookieName,
+            refreshToken,
+            BuildRefreshCookieOptions(DateTimeOffset.UtcNow.AddDays(days)));
+    }
+
+    private void DeleteRefreshTokenCookie()
+    {
+        Response.Cookies.Delete(RefreshTokenCookieName, BuildRefreshCookieOptions());
     }
 }

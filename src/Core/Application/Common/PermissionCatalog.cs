@@ -1,0 +1,194 @@
+namespace Application.Common;
+
+/// <summary>
+/// Canonical module.feature.action permission catalog aligned with store-panel/src/lib/access.ts.
+/// IsAdmin alone never grants unrestricted permissions; only explicit catalog grants apply.
+/// </summary>
+public static class PermissionCatalog
+{
+    public const string UsersRead = "users.users.read";
+    public const string UsersWrite = "users.users.write";
+    public const string UsersUpdate = "users.users.update";
+    public const string UsersDelete = "users.users.delete";
+    public const string RolesRead = "users.roles.read";
+    public const string RolesWrite = "users.roles.write";
+    public const string RolesUpdate = "users.roles.update";
+    public const string RolesDelete = "users.roles.delete";
+
+    private static readonly string[] Actions = { "read", "write", "update", "delete" };
+
+    private static readonly (string Module, string[] Features)[] Modules =
+    {
+        ("dashboard", new[] { "overview", "analytics", "behavior" }),
+        ("catalog", new[] { "products", "categories", "brands", "tags" }),
+        ("orders", new[] { "orders", "returns", "analytics" }),
+        ("inventory", new[] { "stock", "storage", "inputs" }),
+        ("users", new[] { "users", "roles", "segments", "baskets", "behavior" }),
+        ("suppliers", new[] { "suppliers" }),
+        ("marketing", new[] { "promotions", "banners" }),
+        ("finance", new[] { "overview", "transactions", "approvals", "bills", "payroll", "branches", "reports" }),
+        ("communications", new[] { "notifications", "messages", "settings" }),
+        ("settings", new[] { "settings" })
+    };
+
+    private static readonly HashSet<string> ValidKeysSet = BuildValidKeysSet();
+    private static readonly IReadOnlyList<string> OrderedKeys = ValidKeysSet
+        .OrderBy(k => k, StringComparer.Ordinal)
+        .ToArray();
+
+    private static HashSet<string> BuildValidKeysSet()
+    {
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var (module, features) in Modules)
+        {
+            foreach (var feature in features)
+            {
+                foreach (var action in Actions)
+                {
+                    keys.Add($"{module}.{feature}.{action}");
+                }
+            }
+        }
+        return keys;
+    }
+
+    public static IReadOnlySet<string> AllKeys => ValidKeysSet;
+
+    public static IReadOnlyList<string> AllOrderedKeys => OrderedKeys;
+
+    public static bool IsValid(string? permissionKey)
+    {
+        if (string.IsNullOrWhiteSpace(permissionKey))
+            return false;
+
+        return ValidKeysSet.Contains(permissionKey.Trim().ToLowerInvariant());
+    }
+
+    public static List<string> ValidateAndNormalize(IEnumerable<string>? permissions)
+    {
+        if (!TryValidateAndNormalize(permissions, out var normalized, out var error))
+            throw new ArgumentException(error ?? "Invalid permission key.", nameof(permissions));
+
+        return normalized;
+    }
+
+    public static bool TryValidateAndNormalize(
+        IEnumerable<string>? permissions,
+        out List<string> normalized,
+        out string? error)
+    {
+        normalized = new List<string>();
+        error = null;
+
+        if (permissions == null)
+            return true;
+
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var raw in permissions)
+        {
+            var candidate = raw?.Trim().ToLowerInvariant();
+            if (string.IsNullOrWhiteSpace(candidate) || !ValidKeysSet.Contains(candidate))
+            {
+                normalized.Clear();
+                error = $"Invalid permission key '{raw}'. Permissions must match module.feature.action in the access catalog.";
+                return false;
+            }
+
+            if (seen.Add(candidate))
+                normalized.Add(candidate);
+        }
+
+        normalized.Sort(StringComparer.Ordinal);
+        return true;
+    }
+
+    /// <summary>
+    /// Computes effective permissions as the union of assigned roles' RolePermissions and
+    /// direct UserPermissions. Legacy global action strings remain literal (never expanded),
+    /// and IsAdmin never grants implicit permissions.
+    /// </summary>
+    public static List<string> ResolveEffectivePermissions(User? user)
+    {
+        if (user == null)
+            return new List<string>();
+
+        var keys = new HashSet<string>(StringComparer.Ordinal);
+
+        if (user.UserRoles != null)
+        {
+            foreach (var userRole in user.UserRoles)
+            {
+                if (userRole == null || userRole.IsDeleted)
+                    continue;
+                if (userRole.Role == null || userRole.Role.IsDeleted || userRole.Role.RolePermissions == null)
+                    continue;
+
+                foreach (var rp in userRole.Role.RolePermissions)
+                {
+                    if (!string.IsNullOrWhiteSpace(rp?.PermissionKey))
+                        keys.Add(rp.PermissionKey.Trim());
+                }
+            }
+        }
+
+        if (user.UserPermissions != null)
+        {
+            foreach (var up in user.UserPermissions)
+            {
+                if (!string.IsNullOrWhiteSpace(up?.PermissionKey))
+                    keys.Add(up.PermissionKey.Trim());
+            }
+        }
+
+        return keys.OrderBy(k => k, StringComparer.Ordinal).ToList();
+    }
+
+    public static List<string> ResolveRolePermissions(Role? role)
+    {
+        if (role?.RolePermissions == null)
+            return new List<string>();
+
+        return role.RolePermissions
+            .Where(rp => !string.IsNullOrWhiteSpace(rp?.PermissionKey))
+            .Select(rp => rp.PermissionKey.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(k => k, StringComparer.Ordinal)
+            .ToList();
+    }
+
+    public static bool HasPermission(IEnumerable<string>? actorPermissions, string requiredPermission)
+    {
+        if (actorPermissions == null || string.IsNullOrWhiteSpace(requiredPermission))
+            return false;
+
+        foreach (var permission in actorPermissions)
+        {
+            if (string.Equals(permission?.Trim(), requiredPermission, StringComparison.Ordinal))
+                return true;
+        }
+
+        return false;
+    }
+
+    public static List<string> FindExcessPermissions(
+        IEnumerable<string>? requestedPermissions,
+        IEnumerable<string>? actorPermissions)
+    {
+        if (requestedPermissions == null)
+            return new List<string>();
+
+        var held = new HashSet<string>(
+            (actorPermissions ?? Enumerable.Empty<string>())
+                .Where(p => !string.IsNullOrWhiteSpace(p))
+                .Select(p => p.Trim()),
+            StringComparer.Ordinal);
+
+        return requestedPermissions
+            .Where(p => !string.IsNullOrWhiteSpace(p))
+            .Select(p => p.Trim())
+            .Where(p => !held.Contains(p))
+            .Distinct(StringComparer.Ordinal)
+            .OrderBy(p => p, StringComparer.Ordinal)
+            .ToList();
+    }
+}
