@@ -81,8 +81,8 @@ public class UserActivityService : IUserActivityService
                     continue;
                 }
 
-                var isIdentityStitch = string.Equals(eventType, "user_identify", StringComparison.Ordinal)
-                    && !string.IsNullOrWhiteSpace(authenticatedUserId)
+                // Stitch guest anonymousId whenever the server has verified an authenticated userId.
+                var isIdentityStitch = !string.IsNullOrWhiteSpace(authenticatedUserId)
                     && !string.IsNullOrWhiteSpace(anonymousId);
 
                 var record = new ActivityRecord(
@@ -137,8 +137,7 @@ public class UserActivityService : IUserActivityService
                 }
 
                 var itemAnonymousId = ActivityEventNormalizer.Truncate(act.AnonymousId ?? anonymousId, 100);
-                var isIdentityStitch = string.Equals(eventType, "user_identify", StringComparison.Ordinal)
-                    && !string.IsNullOrWhiteSpace(authenticatedUserId)
+                var isIdentityStitch = !string.IsNullOrWhiteSpace(authenticatedUserId)
                     && !string.IsNullOrWhiteSpace(itemAnonymousId);
 
                 var record = new ActivityRecord(

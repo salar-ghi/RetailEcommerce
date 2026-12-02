@@ -110,6 +110,11 @@ public sealed class ActivityRollupService : IActivityRollupService
             if (!string.IsNullOrWhiteSpace(link.AnonymousId) && !string.IsNullOrWhiteSpace(link.UserId))
                 anonToUserMap.TryAdd(link.AnonymousId.Trim(), link.UserId.Trim());
         }
+        foreach (var e in dayEvents.OrderByDescending(x => x.OccurredAtUtc))
+        {
+            if (!string.IsNullOrWhiteSpace(e.AnonymousId) && !string.IsNullOrWhiteSpace(e.UserId))
+                anonToUserMap.TryAdd(e.AnonymousId.Trim(), e.UserId.Trim());
+        }
 
         // Pull transactional Orders/OrderItems, Products, and Banners once for enrichment/attribution
         var enrichment = await LoadTransactionalEnrichmentAsync(dayStart, dayEnd, dayEvents, cancellationToken);

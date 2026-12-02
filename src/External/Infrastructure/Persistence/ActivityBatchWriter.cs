@@ -49,7 +49,7 @@ public sealed class ActivityBatchWriter : IActivityBatchWriter
             : await WriteWithEfCoreFallbackAsync(db, deduped, cancellationToken);
 
         var stitchLinks = deduped
-            .Where(r => r.IsIdentityStitch && !string.IsNullOrWhiteSpace(r.AnonymousId) && !string.IsNullOrWhiteSpace(r.UserId))
+            .Where(r => !string.IsNullOrWhiteSpace(r.AnonymousId) && !string.IsNullOrWhiteSpace(r.UserId))
             .GroupBy(r => (AnonymousId: r.AnonymousId!, UserId: r.UserId!))
             .Select(g => (
                 g.Key.AnonymousId,
