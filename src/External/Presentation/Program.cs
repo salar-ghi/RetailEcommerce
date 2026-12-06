@@ -322,6 +322,19 @@ using (var scope = app.Services.CreateScope())
         logger.LogError(exception,
             "Banner placement synchronization failed during startup. The application will continue running and the operation can be retried later.");
     }
+
+    try
+    {
+        var financeService = scope.ServiceProvider
+            .GetRequiredService<IFinanceService>();
+
+        await financeService.EnsureDefaultsAsync();
+    }
+    catch (Exception exception)
+    {
+        logger.LogError(exception,
+            "Finance defaults initialization failed during startup. The application will continue running and seeding can be retried later.");
+    }
 }
 
 app.UseForwardedHeaders();

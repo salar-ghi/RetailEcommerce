@@ -35,4 +35,5 @@ public interface IFinanceRepository
     Task<RecurringFinancialObligation?> GetBillForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
     Task<PayrollLine?> GetPayrollLineForUpdateAsync(string id, CancellationToken cancellationToken = default);
     Task<PayrollRun?> GetPayrollRunForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
+    Task EnsureDefaultsSeededAsync(string tenantId = "default-tenant", bool forceVerify = false, CancellationToken cancellationToken = default);
 }

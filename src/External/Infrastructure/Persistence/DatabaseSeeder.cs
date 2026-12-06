@@ -47,12 +47,22 @@ public class DatabaseSeeder
         // Seed default admin user and ensure role + explicit catalog permissions
         await SeedUserAsync();
 
+        // Seed default finance tenant, branches, chart of accounts, and default cash account at startup
+        await SeedFinanceDefaultsAsync();
+
         // Seed banner placements that the application depends on.
         await SeedBannerPlacementsAsync();
 
         // Seed the default category tree used by the catalog.
         await SeedCategoriesAsync();
     }
+
+    public Task SeedFinanceDefaultsAsync(CancellationToken cancellationToken = default) =>
+        FinanceDefaultsSeeder.EnsureDefaultsAsync(
+            _context,
+            Application.DTOs.FinanceDefaults.TenantId,
+            forceVerify: true,
+            cancellationToken);
 
     /// <summary>
     /// Idempotently seeds default roles, grants all 128 catalog permissions to initial

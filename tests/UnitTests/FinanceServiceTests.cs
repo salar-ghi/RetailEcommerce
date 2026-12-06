@@ -1,9 +1,12 @@
 using Application.DTOs;
+using Application.Helper;
 using Application.Services;
 using Domain.Entities;
 using Domain.Enums;
 using Infrastructure.Data;
+using Infrastructure.Persistence;
 using Infrastructure.Repositories;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
 using Moq;
@@ -309,6 +312,214 @@ public class FinanceServiceTests : IDisposable
         Assert.Equal(1, paged.TotalCount);
         Assert.Equal("purchase", paged.Items[0].Type);
     }
+
+    [Fact]
+    public async Task ParallelFinanceGetEndpoints_AreStrictlyReadOnly_AndDoNotFailWithDuplicateKeys()
+    {
+        using var connection = new SqliteConnection("DataSource=:memory:");
+        connection.Open();
+
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(connection)
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .Options;
+
+        using (var setupDb = CreateSqliteFinanceDbContext(options))
+        {
+            setupDb.Database.EnsureCreated();
+        }
+
+        var mockCache = new Mock<IDistributedCache>();
+
+        // 1. Before startup seeding, 5 parallel GET requests must remain strictly read-only (0 inserts, 0 errors).
+        var preSeedTasks = new Task[]
+        {
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                Assert.Empty(await svc.GetBranchesAsync());
+            }),
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                var overview = await svc.GetOverviewAsync();
+                Assert.Equal(0, overview.BranchCount);
+            }),
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                Assert.Empty(await svc.GetTransactionsAsync());
+            }),
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                Assert.Equal(14, (await svc.GetCashFlowAsync()).Count);
+            }),
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                Assert.Empty(await svc.GetBranchPerformanceAsync());
+            })
+        };
+        await Task.WhenAll(preSeedTasks);
+
+        using (var verifyEmptyDb = CreateSqliteFinanceDbContext(options))
+        {
+            Assert.Equal(0, await verifyEmptyDb.FinanceTenants.CountAsync());
+            Assert.Equal(0, await verifyEmptyDb.FinanceBranches.CountAsync());
+            Assert.Equal(0, await verifyEmptyDb.ChartOfAccounts.CountAsync());
+        }
+
+        // 2. Startup seeder populates defaults once; subsequent parallel GET requests return seeded data cleanly.
+        using (var seedDb = CreateSqliteFinanceDbContext(options))
+        {
+            var seeder = new DatabaseSeeder(seedDb, new PasswordHasher());
+            await seeder.SeedFinanceDefaultsAsync();
+        }
+
+        var postSeedTasks = new Task[]
+        {
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                var branches = await svc.GetBranchesAsync();
+                Assert.Single(branches, b => b.Id == "default-branch");
+            }),
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                var overview = await svc.GetOverviewAsync();
+                Assert.Equal(1, overview.BranchCount);
+            }),
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                Assert.Empty(await svc.GetTransactionsAsync());
+            }),
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                Assert.Equal(14, (await svc.GetCashFlowAsync()).Count);
+            }),
+            Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                var perf = await svc.GetBranchPerformanceAsync();
+                Assert.Single(perf, p => p.BranchId == "default-branch");
+            })
+        };
+        await Task.WhenAll(postSeedTasks);
+    }
+
+    [Fact]
+    public async Task EnsureDefaultsAsync_ConcurrentCallsAndPartialState_AreThreadSafeAndIdempotent()
+    {
+        var dbFile = Path.Combine(Path.GetTempPath(), $"finance-seed-{Guid.NewGuid():N}.db");
+        try
+        {
+            var connStr = $"Data Source={dbFile}";
+            var options = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite(connStr)
+                .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+                .Options;
+
+            // Create schema and seed partial state (default-tenant + ChartOfAccount 4000 already present)
+            using (var partialDb = CreateSqliteFinanceDbContext(options))
+            {
+                partialDb.Database.EnsureCreated();
+                await partialDb.FinanceTenants.AddAsync(new FinanceTenant
+                {
+                    Id = FinanceDefaults.TenantId,
+                    Code = "DEFAULT",
+                    Name = "Default Retail Tenant",
+                    BaseCurrency = FinanceCurrency.IRR,
+                    IsActive = true
+                });
+                await partialDb.ChartOfAccounts.AddAsync(new ChartOfAccount
+                {
+                    Id = "existing-4000",
+                    TenantId = FinanceDefaults.TenantId,
+                    Code = "4000",
+                    Name = "Sales Revenue",
+                    Type = LedgerAccountType.Revenue,
+                    NormalBalance = LedgerAccountNormalBalance.Credit,
+                    IsPostingAllowed = true,
+                    IsSystemAccount = true,
+                    IsActive = true
+                });
+                await partialDb.SaveChangesAsync();
+            }
+
+            var mockCache = new Mock<IDistributedCache>();
+
+            // Fire 8 concurrent EnsureDefaultsAsync calls against the same relational DB with partial state
+            var concurrentSeeds = Enumerable.Range(0, 8).Select(_ => Task.Run(async () =>
+            {
+                using var db = CreateSqliteFinanceDbContext(options);
+                var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
+                await svc.EnsureDefaultsAsync();
+            })).ToArray();
+
+            await Task.WhenAll(concurrentSeeds);
+
+            using (var verifyDb = CreateSqliteFinanceDbContext(options))
+            {
+                Assert.Equal(1, await verifyDb.FinanceTenants.CountAsync(t => t.Id == FinanceDefaults.TenantId));
+                Assert.Equal(1, await verifyDb.FinanceBranches.CountAsync(b => b.Id == "default-branch"));
+                Assert.Equal(11, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId));
+                Assert.Equal(1, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId && c.Code == "4000"));
+                Assert.Equal(1, await verifyDb.FinanceAccounts.CountAsync(a => a.Id == "default-cash"));
+            }
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            if (File.Exists(dbFile))
+            {
+                File.Delete(dbFile);
+            }
+        }
+    }
+
+    private sealed class SqliteFinanceTestDbContext : AppDbContext
+    {
+        public SqliteFinanceTestDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
+
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
+        {
+            base.OnModelCreating(modelBuilder);
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
+            {
+                foreach (var property in entityType.GetProperties())
+                {
+                    var colType = property.GetColumnType();
+                    if (!string.IsNullOrEmpty(colType) && colType.Contains("max", StringComparison.OrdinalIgnoreCase))
+                    {
+                        property.SetColumnType(property.ClrType == typeof(byte[]) ? "BLOB" : "TEXT");
+                    }
+
+                    if (property.IsConcurrencyToken && property.ClrType == typeof(byte[]))
+                    {
+                        property.ValueGenerated = Microsoft.EntityFrameworkCore.Metadata.ValueGenerated.Never;
+                        property.SetDefaultValueSql("X'01'");
+                    }
+                }
+            }
+        }
+    }
+
+    private static AppDbContext CreateSqliteFinanceDbContext(DbContextOptions<AppDbContext> options) =>
+        new SqliteFinanceTestDbContext(options);
 
     public void Dispose()
     {

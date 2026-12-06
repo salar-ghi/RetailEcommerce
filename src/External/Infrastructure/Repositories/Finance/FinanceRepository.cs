@@ -1,3 +1,5 @@
+using Infrastructure.Persistence;
+
 namespace Infrastructure.Repositories;
 
 public sealed class FinanceRepository : IFinanceRepository
@@ -76,4 +78,7 @@ public sealed class FinanceRepository : IFinanceRepository
 
     public async Task<PayrollRun?> GetPayrollRunForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
         await _context.PayrollRuns.AsTracking().FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
+
+    public Task EnsureDefaultsSeededAsync(string tenantId = "default-tenant", bool forceVerify = false, CancellationToken cancellationToken = default) =>
+        FinanceDefaultsSeeder.EnsureDefaultsAsync(_context, tenantId, forceVerify, cancellationToken);
 }

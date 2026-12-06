@@ -13,121 +13,18 @@ public sealed class FinanceService : IFinanceService
         _unitOfWork = unitOfWork;
     }
 
-    public async Task EnsureDefaultsAsync(CancellationToken cancellationToken = default)
-    {
-        if (!await _unitOfWork.Finance.FinanceTenants.AnyAsync(x => x.Id == FinanceDefaults.TenantId, cancellationToken))
-        {
-            await _unitOfWork.Finance.AddTenantAsync(new FinanceTenant
-            {
-                Id = FinanceDefaults.TenantId,
-                Code = "DEFAULT",
-                Name = "Default Retail Tenant",
-                BaseCurrency = FinanceCurrency.IRR,
-                IsActive = true,
-                CreatedTime = DateTime.UtcNow,
-                ModifiedTime = DateTime.UtcNow
-            }, cancellationToken);
-        }
+    public Task EnsureDefaultsAsync(CancellationToken cancellationToken = default) =>
+        _unitOfWork.Finance.EnsureDefaultsSeededAsync(FinanceDefaults.TenantId, forceVerify: true, cancellationToken);
 
-        var accounts = new[]
-        {
-            (CashAccountCode, "Cash and Bank", LedgerAccountType.Asset, LedgerAccountNormalBalance.Debit),
-            (InventoryAccountCode, "Inventory", LedgerAccountType.Asset, LedgerAccountNormalBalance.Debit),
-            ("2100", "Accounts Payable", LedgerAccountType.Liability, LedgerAccountNormalBalance.Credit),
-            ("2200", "Tax Payable", LedgerAccountType.Liability, LedgerAccountNormalBalance.Credit),
-            ("3000", "Owner Equity", LedgerAccountType.Equity, LedgerAccountNormalBalance.Credit),
-            (RevenueAccountCode, "Sales Revenue", LedgerAccountType.Revenue, LedgerAccountNormalBalance.Credit),
-            ("4100", "Promotion Discounts", LedgerAccountType.ContraRevenue, LedgerAccountNormalBalance.Debit),
-            (ExpenseAccountCode, "Operating Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
-            ("5100", "Payroll Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
-            ("5200", "Bill Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
-            ("5300", "Cost of Goods Sold", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit)
-        };
-
-        var existingAccountCodes = (await _unitOfWork.Finance.ChartOfAccounts
-            .Where(x => x.TenantId == FinanceDefaults.TenantId)
-            .Select(x => x.Code)
-            .ToListAsync(cancellationToken))
-            .ToHashSet();
-
-        var newAccounts = new List<ChartOfAccount>();
-        foreach (var account in accounts)
-        {
-            if (!existingAccountCodes.Contains(account.Item1))
-            {
-                newAccounts.Add(new ChartOfAccount
-                {
-                    Id = Guid.NewGuid().ToString(),
-                    TenantId = FinanceDefaults.TenantId,
-                    Code = account.Item1,
-                    Name = account.Item2,
-                    Type = account.Item3,
-                    NormalBalance = account.Item4,
-                    IsPostingAllowed = true,
-                    IsSystemAccount = true,
-                    IsActive = true,
-                    CreatedTime = DateTime.UtcNow,
-                    ModifiedTime = DateTime.UtcNow
-                });
-
-                existingAccountCodes.Add(account.Item1);
-            }
-        }
-
-        if (newAccounts.Count > 0)
-        {
-            await _unitOfWork.Finance.AddChartOfAccountsAsync(newAccounts, cancellationToken);
-        }
-
-        if (!await _unitOfWork.Finance.FinanceBranches.AnyAsync(x => x.Id == "default-branch", cancellationToken))
-        {
-            await _unitOfWork.Finance.AddBranchAsync(new FinanceBranch
-            {
-                Id = "default-branch",
-                TenantId = FinanceDefaults.TenantId,
-                Code = "MAIN",
-                Name = "Main Store",
-                Type = FinanceBranchType.Supermarket,
-                City = "Tehran",
-                IsActive = true,
-                CreatedTime = DateTime.UtcNow,
-                ModifiedTime = DateTime.UtcNow
-            }, cancellationToken);
-        }
-
-        await _unitOfWork.SaveChangesAsync();
-
-        var cashLedgerId = await _unitOfWork.Finance.ChartOfAccounts
-            .Where(x => x.TenantId == FinanceDefaults.TenantId && x.Code == CashAccountCode)
-            .Select(x => x.Id)
-            .FirstAsync(cancellationToken);
-
-        if (!await _unitOfWork.Finance.FinanceAccounts.AnyAsync(x => x.Id == "default-cash", cancellationToken))
-        {
-            await _unitOfWork.Finance.AddFinanceAccountAsync(new FinanceAccount
-            {
-                Id = "default-cash",
-                TenantId = FinanceDefaults.TenantId,
-                BranchId = "default-branch",
-                LedgerAccountId = cashLedgerId,
-                Name = "Main Cash / Bank",
-                Type = FinanceAccountType.Cash,
-                Currency = FinanceCurrency.IRR,
-                CurrentBalance = 0m,
-                RequiresReconciliation = true,
-                IsActive = true,
-                CreatedTime = DateTime.UtcNow,
-                ModifiedTime = DateTime.UtcNow
-            }, cancellationToken);
-        }
-
-        await _unitOfWork.SaveChangesAsync();
-    }
+    private Task EnsureDefaultsForTenantAsync(string tenantId, CancellationToken cancellationToken) =>
+        _unitOfWork.Finance.EnsureDefaultsSeededAsync(
+            string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim(),
+            forceVerify: false,
+            cancellationToken);
 
     // Branches
     public async Task<IReadOnlyList<FinanceBranchDto>> GetBranchesAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
         return await _unitOfWork.Finance.FinanceBranches
             .Where(x => x.TenantId == tenantId && !x.IsDeleted)
             .OrderBy(x => x.Code)
@@ -150,9 +47,9 @@ public sealed class FinanceService : IFinanceService
         if (string.IsNullOrWhiteSpace(request.Name)) throw new ArgumentException("Branch name is required.");
         if (string.IsNullOrWhiteSpace(request.Code)) throw new ArgumentException("Branch code is required.");
 
-        await EnsureDefaultsAsync(cancellationToken);
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
 
-        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId;
         var code = request.Code.Trim().ToUpperInvariant();
 
         if (await _unitOfWork.Finance.FinanceBranches.AnyAsync(x => x.TenantId == tenantId && x.Code == code && !x.IsDeleted, cancellationToken))
@@ -228,7 +125,6 @@ public sealed class FinanceService : IFinanceService
     // Accounts
     public async Task<IReadOnlyList<FinanceAccountDto>> GetAccountsAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
         return await _unitOfWork.Finance.FinanceAccounts
             .Where(x => x.TenantId == tenantId && !x.IsDeleted && (branchId == null || x.BranchId == branchId))
             .OrderBy(x => x.BranchId).ThenBy(x => x.Name)
@@ -253,8 +149,8 @@ public sealed class FinanceService : IFinanceService
     {
         if (string.IsNullOrWhiteSpace(request.Name)) throw new ArgumentException("Account name is required.");
 
-        await EnsureDefaultsAsync(cancellationToken);
-        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId;
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
 
         string ledgerAccountId = request.LedgerAccountId ?? string.Empty;
         if (string.IsNullOrWhiteSpace(ledgerAccountId))
@@ -321,8 +217,6 @@ public sealed class FinanceService : IFinanceService
     // Chart of Accounts
     public async Task<IReadOnlyList<ChartOfAccountDto>> GetChartOfAccountsAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
-
         var accounts = await _unitOfWork.Finance.ChartOfAccounts
             .Where(x => x.TenantId == tenantId && !x.IsDeleted)
             .OrderBy(x => x.Code)
@@ -370,8 +264,8 @@ public sealed class FinanceService : IFinanceService
         if (string.IsNullOrWhiteSpace(request.Code)) throw new ArgumentException("Account code is required.");
         if (string.IsNullOrWhiteSpace(request.Name)) throw new ArgumentException("Account name is required.");
 
-        await EnsureDefaultsAsync(cancellationToken);
-        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId;
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
         var code = request.Code.Trim();
 
         if (await _unitOfWork.Finance.ChartOfAccounts.AnyAsync(x => x.TenantId == tenantId && x.Code == code && !x.IsDeleted, cancellationToken))
@@ -417,7 +311,6 @@ public sealed class FinanceService : IFinanceService
     // Cost Centers
     public async Task<IReadOnlyList<CostCenterDto>> GetCostCentersAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
         return await _unitOfWork.Finance.CostCenters
             .Where(x => x.TenantId == tenantId && !x.IsDeleted)
             .OrderBy(x => x.Code)
@@ -438,8 +331,8 @@ public sealed class FinanceService : IFinanceService
         if (string.IsNullOrWhiteSpace(request.Code)) throw new ArgumentException("Cost center code is required.");
         if (string.IsNullOrWhiteSpace(request.Name)) throw new ArgumentException("Cost center name is required.");
 
-        await EnsureDefaultsAsync(cancellationToken);
-        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId;
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
         var code = request.Code.Trim();
 
         if (await _unitOfWork.Finance.CostCenters.AnyAsync(x => x.TenantId == tenantId && x.Code == code && !x.IsDeleted, cancellationToken))
@@ -476,8 +369,6 @@ public sealed class FinanceService : IFinanceService
     // Journal Entries (Double Entry Bookkeeping)
     public async Task<PagedResult<JournalEntryDto>> GetJournalEntriesAsync(JournalEntryQueryParams query, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
-
         var pageIndex = query.PageIndex ?? 1;
         var pageSize = query.PageSize ?? 20;
         if (pageIndex < 1) pageIndex = 1;
@@ -577,8 +468,8 @@ public sealed class FinanceService : IFinanceService
             }
         }
 
-        await EnsureDefaultsAsync(cancellationToken);
-        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId;
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
 
         DateTime accountingDate = DateTime.UtcNow;
         if (!string.IsNullOrWhiteSpace(request.Date) && DateTime.TryParse(request.Date, out var parsedDate))
@@ -671,8 +562,6 @@ public sealed class FinanceService : IFinanceService
     // Trial Balance
     public async Task<IReadOnlyList<TrialBalanceItemDto>> GetTrialBalanceAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, DateTime? from = null, DateTime? to = null, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
-
         var accounts = await _unitOfWork.Finance.ChartOfAccounts
             .Where(x => x.TenantId == tenantId && !x.IsDeleted)
             .OrderBy(x => x.Code)
@@ -741,7 +630,6 @@ public sealed class FinanceService : IFinanceService
     // Transactions
     public async Task<IReadOnlyList<FinancialTransactionDto>> GetTransactionsAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, FinancialTransactionStatus? status = null, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
         return await _unitOfWork.Finance.FinancialTransactions
             .Where(x => x.TenantId == tenantId && !x.IsDeleted && (branchId == null || x.BranchId == branchId) && (status == null || x.Status == status))
             .OrderByDescending(x => x.TransactionDate)
@@ -752,8 +640,6 @@ public sealed class FinanceService : IFinanceService
 
     public async Task<PagedResult<FinancialTransactionDto>> GetTransactionsPagedAsync(TransactionQueryParams query, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
-
         var pageIndex = query.PageIndex ?? 1;
         var pageSize = query.PageSize ?? 10;
         if (pageIndex < 1) pageIndex = 1;
@@ -823,7 +709,9 @@ public sealed class FinanceService : IFinanceService
 
     public async Task<FinancialTransactionDto> CreateTransactionAsync(CreateFinancialTransactionDto request, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        request.TenantId = tenantId;
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
         var tx = await BuildAndPostTransactionAsync(request, 0, cancellationToken);
         await _unitOfWork.SaveChangesAsync();
         return ToTransactionDto(tx);
@@ -922,7 +810,6 @@ public sealed class FinanceService : IFinanceService
     // Recurring Bills
     public async Task<IReadOnlyList<RecurringBillDto>> GetBillsAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
     {
-        await EnsureDefaultsAsync(cancellationToken);
         return await _unitOfWork.Finance.RecurringFinancialObligations
             .Where(x => x.TenantId == tenantId && !x.IsDeleted)
             .OrderBy(x => x.NextDueDate)
@@ -950,8 +837,8 @@ public sealed class FinanceService : IFinanceService
         if (string.IsNullOrWhiteSpace(request.Name)) throw new ArgumentException("Bill name is required.");
         if (request.Amount <= 0) throw new ArgumentException("Amount must be greater than zero.");
 
-        await EnsureDefaultsAsync(cancellationToken);
-        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId;
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
 
         var accId = string.IsNullOrWhiteSpace(request.AccountId) ? request.FinanceAccountId : request.AccountId;
         if (string.IsNullOrWhiteSpace(accId))
@@ -1201,8 +1088,8 @@ public sealed class FinanceService : IFinanceService
         if (string.IsNullOrWhiteSpace(request.EmployeeName)) throw new ArgumentException("Employee name is required.");
         if (request.BaseSalary <= 0) throw new ArgumentException("Base salary must be positive.");
 
-        await EnsureDefaultsAsync(cancellationToken);
-        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId;
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
         var period = string.IsNullOrWhiteSpace(request.Period) ? DateTime.UtcNow.ToString("yyyy-MM") : request.Period.Trim();
 
         var run = await _unitOfWork.Finance.PayrollRuns
@@ -1325,8 +1212,8 @@ public sealed class FinanceService : IFinanceService
     {
         if (string.IsNullOrWhiteSpace(request.AccountId)) throw new ArgumentException("Payment account is required.");
 
-        await EnsureDefaultsAsync(cancellationToken);
-        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId;
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
 
         var account = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.AccountId, tenantId, cancellationToken);
         if (account is null) throw new KeyNotFoundException($"Finance account '{request.AccountId}' was not found.");
@@ -1511,7 +1398,12 @@ public sealed class FinanceService : IFinanceService
         var requestList = requests?.ToList() ?? new List<RecordOrderFinanceDto>();
         if (requestList.Count == 0) return Array.Empty<FinancialTransactionDto>();
 
-        await EnsureDefaultsAsync(cancellationToken);
+        foreach (var tenantId in requestList
+            .Select(r => string.IsNullOrWhiteSpace(r.TenantId) ? FinanceDefaults.TenantId : r.TenantId.Trim())
+            .Distinct(StringComparer.Ordinal))
+        {
+            await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+        }
 
         var results = new List<FinancialTransactionDto>();
         var orderIds = requestList.Select(r => r.OrderId).Distinct().ToList();
