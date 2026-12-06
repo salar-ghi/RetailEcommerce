@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261202131201_Init";
+    public override string LastMigrationId => "20261206140011_Init";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -4417,6 +4417,74 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("UserPermissions");
             });
 
+        modelBuilder.Entity("Domain.Entities.UserProfile", b =>
+            {
+                b.Property<string>("UserId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("Address")
+                    .HasMaxLength(400)
+                    .HasColumnType("nvarchar(400)");
+
+                b.Property<string>("AvatarUrl")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("BirthDate")
+                    .HasMaxLength(30)
+                    .HasColumnType("nvarchar(30)");
+
+                b.Property<string>("BranchName")
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
+
+                b.Property<string>("City")
+                    .HasMaxLength(80)
+                    .HasColumnType("nvarchar(80)");
+
+                b.Property<string>("Department")
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
+
+                b.Property<string>("Description")
+                    .HasMaxLength(1000)
+                    .HasColumnType("nvarchar(1000)");
+
+                b.Property<string>("DisplayName")
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
+
+                b.Property<string>("EmergencyContact")
+                    .HasMaxLength(30)
+                    .HasColumnType("nvarchar(30)");
+
+                b.Property<string>("EmployeeCode")
+                    .HasMaxLength(40)
+                    .HasColumnType("nvarchar(40)");
+
+                b.Property<string>("JobTitle")
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
+
+                b.Property<string>("NationalCode")
+                    .HasMaxLength(10)
+                    .HasColumnType("nvarchar(10)");
+
+                b.Property<string>("PreferencesJson")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("UpdatedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("Website")
+                    .HasMaxLength(250)
+                    .HasColumnType("nvarchar(250)");
+
+                b.HasKey("UserId");
+
+                b.ToTable("UserProfiles");
+            });
+
         modelBuilder.Entity("Domain.Entities.UserRole", b =>
             {
                 b.Property<string>("UserId")
@@ -5312,6 +5380,17 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("User");
             });
 
+        modelBuilder.Entity("Domain.Entities.UserProfile", b =>
+            {
+                b.HasOne("Domain.Entities.User", "User")
+                    .WithOne("Profile")
+                    .HasForeignKey("Domain.Entities.UserProfile", "UserId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("User");
+            });
+
         modelBuilder.Entity("Domain.Entities.UserRole", b =>
             {
                 b.HasOne("Domain.Entities.Role", "Role")
@@ -5498,6 +5577,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Addresses");
 
                 b.Navigation("Orders");
+
+                b.Navigation("Profile");
 
                 b.Navigation("Reviewer");
 

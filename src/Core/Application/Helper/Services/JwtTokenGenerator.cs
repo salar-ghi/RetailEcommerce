@@ -15,7 +15,8 @@ public class JwtTokenGenerator : IJwtTokenGenerator
         {
             new Claim(ClaimTypes.NameIdentifier, user.Id),
             new Claim(JwtRegisteredClaimNames.Sub, user.Id),
-            new Claim(ClaimTypes.Name, user.PhoneNumber),
+            new Claim(ClaimTypes.Name, user.PhoneNumber ?? user.Username ?? string.Empty),
+            new Claim("isAdmin", user.IsAdmin ? "true" : "false", ClaimValueTypes.Boolean),
         };
 
         if (user.UserRoles != null)

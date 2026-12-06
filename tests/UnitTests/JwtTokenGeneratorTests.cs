@@ -84,6 +84,28 @@ public class JwtTokenGeneratorTests
         Assert.Equal(2, roleClaims.Count);
         Assert.Contains("Manager", roleClaims);
         Assert.Contains("Developer", roleClaims);
+
+        var isAdminClaim = jwtToken.Claims.FirstOrDefault(c => c.Type == "isAdmin");
+        Assert.NotNull(isAdminClaim);
+        Assert.Equal("false", isAdminClaim.Value);
+    }
+
+    [Fact]
+    public void GenerateJwtToken_AdminUser_IncludesBooleanIsAdminClaim()
+    {
+        var user = new User
+        {
+            Id = "admin-1",
+            PhoneNumber = "09108592503",
+            IsAdmin = true
+        };
+
+        var tokenString = _jwtTokenGenerator.GenerateJwtToken(user);
+        var jwtToken = new JwtSecurityTokenHandler().ReadJwtToken(tokenString);
+
+        var isAdminClaim = jwtToken.Claims.FirstOrDefault(c => c.Type == "isAdmin");
+        Assert.NotNull(isAdminClaim);
+        Assert.Equal("true", isAdminClaim.Value);
     }
 
     [Theory]

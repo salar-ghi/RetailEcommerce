@@ -4,6 +4,8 @@ namespace Application.DTOs;
 
 public class UserDto
 {
+    private List<string> _permissions = new List<string>();
+
     public string Id { get; set; } = string.Empty;
     public string FirstName { get; set; } = string.Empty;
     public string LastName { get; set; } = string.Empty;
@@ -13,7 +15,19 @@ public class UserDto
     public bool IsAdmin { get; set; }
 
     public List<string> Roles { get; set; } = new List<string>();
-    public List<string> Permissions { get; set; } = new List<string>();
+
+    [JsonIgnore]
+    public bool HasExplicitPermissions { get; private set; }
+
+    public List<string> Permissions
+    {
+        get => _permissions;
+        set
+        {
+            _permissions = value ?? new List<string>();
+            HasExplicitPermissions = true;
+        }
+    }
 
     [JsonPropertyName("roleIds")]
     [JsonNumberHandling(JsonNumberHandling.AllowReadingFromString)]
@@ -25,6 +39,8 @@ public class UserDto
 
 public class AddUserDto
 {
+    private List<string> _permissions = new();
+
     //public string Id { get; set; } = null!;
 
     [JsonPropertyName("firstName")]
@@ -67,6 +83,20 @@ public class AddUserDto
     [JsonPropertyName("isAdmin")]
     public bool IsAdmin { get; set; }
 
+    [JsonIgnore]
+    public bool HasExplicitPermissions { get; private set; }
+
     [JsonPropertyName("permissions")]
-    public List<string> Permissions { get; set; } = new();
+    public List<string> Permissions
+    {
+        get => _permissions;
+        set
+        {
+            _permissions = value ?? new();
+            HasExplicitPermissions = true;
+        }
+    }
+
+    [JsonPropertyName("directPermissions")]
+    public List<string>? DirectPermissions { get; set; }
 }

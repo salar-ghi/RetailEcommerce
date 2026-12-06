@@ -23,6 +23,11 @@ public class UserConfiguration : IEntityTypeConfiguration<User>
                .WithOne(b => b.User)
                .HasForeignKey<Supplier>(s => s.UserId); // Assuming Supplier has a one-to-one with User
 
+        builder.HasOne(u => u.Profile)
+               .WithOne(p => p.User)
+               .HasForeignKey<UserProfile>(p => p.UserId)
+               .OnDelete(DeleteBehavior.Cascade);
+
         builder.HasMany(u => u.UserRoles)
                .WithOne(r => r.User)
                .HasForeignKey(r => r.UserId)
@@ -124,6 +129,33 @@ public class UserPermissionConfiguration : IEntityTypeConfiguration<UserPermissi
 
         builder.HasIndex(up => up.PermissionKey)
             .HasDatabaseName("IX_UserPermissions_PermissionKey");
+    }
+}
+
+public class UserProfileConfiguration : IEntityTypeConfiguration<UserProfile>
+{
+    public void Configure(EntityTypeBuilder<UserProfile> builder)
+    {
+        builder.ToTable("UserProfiles");
+
+        builder.HasKey(p => p.UserId);
+        builder.Property(p => p.UserId).HasMaxLength(450).IsRequired();
+
+        builder.Property(p => p.DisplayName).IsRequired(false).HasMaxLength(120);
+        builder.Property(p => p.JobTitle).IsRequired(false).HasMaxLength(120);
+        builder.Property(p => p.Department).IsRequired(false).HasMaxLength(120);
+        builder.Property(p => p.BranchName).IsRequired(false).HasMaxLength(120);
+        builder.Property(p => p.EmployeeCode).IsRequired(false).HasMaxLength(40);
+        builder.Property(p => p.NationalCode).IsRequired(false).HasMaxLength(10);
+        builder.Property(p => p.BirthDate).IsRequired(false).HasMaxLength(30);
+        builder.Property(p => p.City).IsRequired(false).HasMaxLength(80);
+        builder.Property(p => p.Address).IsRequired(false).HasMaxLength(400);
+        builder.Property(p => p.EmergencyContact).IsRequired(false).HasMaxLength(30);
+        builder.Property(p => p.Website).IsRequired(false).HasMaxLength(250);
+        builder.Property(p => p.AvatarUrl).IsRequired(false).HasColumnType("nvarchar(max)");
+        builder.Property(p => p.Description).IsRequired(false).HasMaxLength(1000);
+        builder.Property(p => p.PreferencesJson).IsRequired(false).HasColumnType("nvarchar(max)");
+        builder.Property(p => p.UpdatedAtUtc).IsRequired();
     }
 }
 

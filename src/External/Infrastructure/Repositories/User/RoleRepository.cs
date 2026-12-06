@@ -8,7 +8,7 @@ public class RoleRepository : Repository<Role, int>, IRoleRepository
     {
         return await _context.Roles
             .Include(r => r.RolePermissions)
-            .Where(r => r.Name.Contains(name))
+            .Where(r => !r.IsDeleted && r.Name.Contains(name))
             .AsNoTracking()
             .ToListAsync();
     }
@@ -17,6 +17,7 @@ public class RoleRepository : Repository<Role, int>, IRoleRepository
     {
         return await _context.Roles
             .Include(r => r.RolePermissions)
+            .Where(r => !r.IsDeleted)
             .AsNoTracking()
             .ToListAsync();
     }
@@ -25,7 +26,7 @@ public class RoleRepository : Repository<Role, int>, IRoleRepository
     {
         var query = _context.Roles
             .Include(r => r.RolePermissions)
-            .Where(r => r.Id == id);
+            .Where(r => r.Id == id && !r.IsDeleted);
 
         return track
             ? await query.AsTracking().FirstOrDefaultAsync()
@@ -40,7 +41,7 @@ public class RoleRepository : Repository<Role, int>, IRoleRepository
 
         return await _context.Roles
             .Include(r => r.RolePermissions)
-            .Where(r => idList.Contains(r.Id))
+            .Where(r => !r.IsDeleted && idList.Contains(r.Id))
             .AsNoTracking()
             .ToListAsync();
     }

@@ -6,7 +6,7 @@ using Microsoft.EntityFrameworkCore.Migrations;
 namespace Infrastructure.Migrations;
 
 /// <inheritdoc />
-public partial class _20261202131201_Init : Migration
+public partial class _20261206140011_Init : Migration
 {
     /// <inheritdoc />
     protected override void Up(MigrationBuilder migrationBuilder)
@@ -1244,6 +1244,38 @@ public partial class _20261202131201_Init : Migration
                 table.PrimaryKey("PK_UserPermissions", x => new { x.UserId, x.PermissionKey });
                 table.ForeignKey(
                     name: "FK_UserPermissions_Users_UserId",
+                    column: x => x.UserId,
+                    principalTable: "Users",
+                    principalColumn: "Id",
+                    onDelete: ReferentialAction.Cascade);
+            });
+
+        migrationBuilder.CreateTable(
+            name: "UserProfiles",
+            columns: table => new
+            {
+                UserId = table.Column<string>(type: "nvarchar(450)", maxLength: 450, nullable: false),
+                DisplayName = table.Column<string>(type: "nvarchar(120)", maxLength: 120, nullable: true),
+                JobTitle = table.Column<string>(type: "nvarchar(120)", maxLength: 120, nullable: true),
+                Department = table.Column<string>(type: "nvarchar(120)", maxLength: 120, nullable: true),
+                BranchName = table.Column<string>(type: "nvarchar(120)", maxLength: 120, nullable: true),
+                EmployeeCode = table.Column<string>(type: "nvarchar(40)", maxLength: 40, nullable: true),
+                NationalCode = table.Column<string>(type: "nvarchar(10)", maxLength: 10, nullable: true),
+                BirthDate = table.Column<string>(type: "nvarchar(30)", maxLength: 30, nullable: true),
+                City = table.Column<string>(type: "nvarchar(80)", maxLength: 80, nullable: true),
+                Address = table.Column<string>(type: "nvarchar(400)", maxLength: 400, nullable: true),
+                EmergencyContact = table.Column<string>(type: "nvarchar(30)", maxLength: 30, nullable: true),
+                Website = table.Column<string>(type: "nvarchar(250)", maxLength: 250, nullable: true),
+                AvatarUrl = table.Column<string>(type: "nvarchar(max)", nullable: true),
+                Description = table.Column<string>(type: "nvarchar(1000)", maxLength: 1000, nullable: true),
+                PreferencesJson = table.Column<string>(type: "nvarchar(max)", nullable: true),
+                UpdatedAtUtc = table.Column<DateTime>(type: "datetime2", nullable: false)
+            },
+            constraints: table =>
+            {
+                table.PrimaryKey("PK_UserProfiles", x => x.UserId);
+                table.ForeignKey(
+                    name: "FK_UserProfiles_Users_UserId",
                     column: x => x.UserId,
                     principalTable: "Users",
                     principalColumn: "Id",
@@ -3178,6 +3210,9 @@ public partial class _20261202131201_Init : Migration
 
         migrationBuilder.DropTable(
             name: "UserPermissions");
+
+        migrationBuilder.DropTable(
+            name: "UserProfiles");
 
         migrationBuilder.DropTable(
             name: "UserRoles");

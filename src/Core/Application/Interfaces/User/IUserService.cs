@@ -15,11 +15,16 @@ public interface IUserService
     Task<(bool Found, IReadOnlyList<string> Permissions)> TryGetEffectivePermissionsAsync(string userId);
     Task<IReadOnlyList<string>> GetRolePermissionsUnionAsync(IEnumerable<int> roleIds);
     Task<UserDto> UpdateUserPermissionsAsync(string userId, IEnumerable<string> permissions);
+    UserDto MapUserDto(User user);
+
+    Task<UserProfileDto> GetProfileAsync(string userId);
+    Task<UserProfileDto> UpdateProfileAsync(string userId, UpdateUserProfileDto dto);
+    Task<Result<string>> ChangePasswordAsync(string userId, ChangePasswordDto dto);
 
     //***********
     Task<IEnumerable<UserDto>> GetAllUsersAsync();
     Task<UserDto> GetUserByIdAsync(string id);
-    Task UpdateUserAsync(UserDto userDto);
+    Task<UserDto> UpdateUserAsync(UserDto userDto);
     Task DeleteUserAsync(string id);
     Task<IEnumerable<UserDto>> SearchUsersByUsernameAsync(string username);
     Task<IEnumerable<UserDto>> SearchUsersByEmailAsync(string email);

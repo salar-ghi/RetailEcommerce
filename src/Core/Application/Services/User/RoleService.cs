@@ -34,6 +34,11 @@ public class RoleService
             throw new ArgumentException("Role name is required.", nameof(roleDto));
 
         var validatedPermissions = PermissionCatalog.ValidateAndNormalize(roleDto.Permissions);
+        var normalizedName = roleDto.Name.Trim();
+        var existingRoles = await _unitOfWork.Roles.GetAllWithPermissionsAsync();
+        if (existingRoles.Any(r => string.Equals(r.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException($"Role '{normalizedName}' already exists.", nameof(roleDto));
+
         var actorId = string.IsNullOrWhiteSpace(_currentUserService?.UserId)
             ? "system"
             : _currentUserService.UserId;
@@ -41,7 +46,7 @@ public class RoleService
 
         var role = new Role
         {
-            Name = roleDto.Name.Trim(),
+            Name = normalizedName,
             CreatedBy = actorId,
             ModifiedBy = actorId,
             CreatedTime = now,
@@ -64,7 +69,7 @@ public class RoleService
         return _mapper.Map<RoleDto>(role);
     }
 
-    public async Task UpdateRoleAsync(RoleDto roleDto)
+    public async Task<RoleDto> UpdateRoleAsync(RoleDto roleDto)
     {
         ArgumentNullException.ThrowIfNull(roleDto);
         if (string.IsNullOrWhiteSpace(roleDto.Name))
@@ -75,16 +80,24 @@ public class RoleService
         var role = await _unitOfWork.Roles.GetByIdWithPermissionsAsync(roleDto.Id, track: true);
         if (role == null) throw new KeyNotFoundException($"Role with ID {roleDto.Id} not found.");
 
+        var normalizedName = roleDto.Name.Trim();
+        var existingRoles = await _unitOfWork.Roles.GetAllWithPermissionsAsync();
+        if (existingRoles.Any(r => r.Id != role.Id && string.Equals(r.Name, normalizedName, StringComparison.OrdinalIgnoreCase)))
+            throw new ArgumentException($"Role '{normalizedName}' already exists.", nameof(roleDto));
+
         var actorId = string.IsNullOrWhiteSpace(_currentUserService?.UserId)
             ? "system"
             : _currentUserService.UserId;
 
-        role.Name = roleDto.Name.Trim();
+        role.Name = normalizedName;
         role.ModifiedBy = actorId;
         role.ModifiedTime = DateTime.UtcNow;
 
         await _unitOfWork.Roles.ReplacePermissionsAsync(role.Id, validatedPermissions, actorId);
         await _unitOfWork.SaveChangesAsync();
+
+        var reloaded = await _unitOfWork.Roles.GetByIdWithPermissionsAsync(role.Id);
+        return _mapper.Map<RoleDto>(reloaded!);
     }
 
     public async Task DeleteRoleAsync(int id)

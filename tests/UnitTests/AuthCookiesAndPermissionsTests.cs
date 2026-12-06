@@ -237,6 +237,10 @@ public class AuthCookiesAndPermissionsTests : IDisposable
         using var refreshJson = JsonDocument.Parse(JsonSerializer.Serialize(refreshEnv.Data));
         var rotatedRefreshToken = refreshJson.RootElement.GetProperty("RefreshToken").GetString()!;
         Assert.NotEqual(initialRefreshToken, rotatedRefreshToken);
+        var refreshUser = refreshJson.RootElement.GetProperty("User");
+        Assert.Equal("auth-user-1", refreshUser.GetProperty("Id").GetString());
+        Assert.True(refreshUser.GetProperty("IsAdmin").GetBoolean());
+        Assert.Equal(returnedPermissions, refreshUser.GetProperty("Permissions").EnumerateArray().Select(e => e.GetString()!).ToArray());
 
         // 3. Replaying old token fails with 401
         var replayHttp = new DefaultHttpContext();

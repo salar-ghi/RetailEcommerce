@@ -1,3 +1,6 @@
+using System.IdentityModel.Tokens.Jwt;
+using System.Security.Claims;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
 using Microsoft.Extensions.Options;
 
@@ -102,11 +105,63 @@ public class AuthController : ControllerBase
         var newToken = _jwtTokenGenerator.GenerateJwtToken(user);
         var newRefreshToken = await _userService.GenerateRefreshTokenAsync(user);
         AppendRefreshTokenCookie(newRefreshToken);
+        var userDto = _userService.MapUserDto(user);
 
         return Ok(ApiResponse<object>.Ok(
-            new { Token = newToken, RefreshToken = newRefreshToken },
+            new { Token = newToken, RefreshToken = newRefreshToken, User = userDto },
             "Session refreshed successfully.",
             HttpContext.TraceIdentifier));
+    }
+
+    [Authorize]
+    [HttpPost("change-password")]
+    public async Task<IActionResult> ChangePassword([FromBody] ChangePasswordDto? model)
+    {
+        var userId = User.FindFirstValue(ClaimTypes.NameIdentifier)
+                     ?? User.FindFirstValue(JwtRegisteredClaimNames.Sub)
+                     ?? User.FindFirstValue("sub");
+
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status401Unauthorized,
+                ErrorCode = ErrorCodes.Unauthorized,
+                Message = "Authentication is required.",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+
+        if (model == null)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = "درخواست تغییر رمز عبور الزامی است.",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+
+        var result = await _userService.ChangePasswordAsync(userId, model);
+        if (!result.IsSuccess)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = result.Error,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+
+        return Ok(ApiResponse<object>.Ok(
+            null,
+            result.Value,
+            HttpContext?.TraceIdentifier ?? string.Empty));
     }
 
     [HttpPost("logout")]

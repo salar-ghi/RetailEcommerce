@@ -1,4 +1,4 @@
-﻿namespace Application.DTOs;
+namespace Application.DTOs;
 
 public class AuthDto
 {
@@ -17,4 +17,10 @@ public class LoginDto
 {
     public string PhoneNumber { get; set; }
     public string Password { get; set; }
+}
+
+public class ChangePasswordDto
+{
+    public string CurrentPassword { get; set; } = string.Empty;
+    public string NewPassword { get; set; } = string.Empty;
 }

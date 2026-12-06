@@ -19,6 +19,7 @@ public class AppDbContext : DbContext
     public DbSet<UserRole> UserRoles { get; set; }
     public DbSet<RolePermission> RolePermissions { get; set; }
     public DbSet<UserPermission> UserPermissions { get; set; }
+    public DbSet<UserProfile> UserProfiles { get; set; }
     public DbSet<UserAddress> UserAddresses { get; set; }
     public DbSet<UserActivity> UserActivities { get; set; }
     public DbSet<UserAnonymousLink> UserAnonymousLinks { get; set; }
@@ -100,6 +101,7 @@ public class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new RoleConfiguration());
         modelBuilder.ApplyConfiguration(new RolePermissionConfiguration());
         modelBuilder.ApplyConfiguration(new UserPermissionConfiguration());
+        modelBuilder.ApplyConfiguration(new UserProfileConfiguration());
         modelBuilder.ApplyConfiguration(new UserAddressConfiguration());
         modelBuilder.ApplyConfiguration(new UserActivityConfiguration());
         modelBuilder.ApplyConfiguration(new UserAnonymousLinkConfiguration());

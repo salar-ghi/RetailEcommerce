@@ -27,6 +27,54 @@ public class UserController : ControllerBase
         _addressService = addressService;
     }
 
+    // Self-service profile endpoints (authenticated user only; no users.users.* admin permission required)
+    [HttpGet("profile")]
+    public async Task<IActionResult> GetProfile()
+    {
+        var actorId = ResolveActorId();
+        if (string.IsNullOrWhiteSpace(actorId))
+            return UnauthorizedError("Authentication is required.");
+
+        try
+        {
+            var profile = await _userService.GetProfileAsync(actorId);
+            return Ok(profile);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return UnauthorizedError(ex.Message);
+        }
+    }
+
+    [HttpPut("profile")]
+    public async Task<IActionResult> UpdateProfile([FromBody] UpdateUserProfileDto? profileDto)
+    {
+        var actorId = ResolveActorId();
+        if (string.IsNullOrWhiteSpace(actorId))
+            return UnauthorizedError("Authentication is required.");
+
+        if (profileDto == null)
+            return BadRequestError("Profile payload is required.");
+
+        try
+        {
+            var updated = await _userService.UpdateProfileAsync(actorId, profileDto);
+            return Ok(updated);
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            return ForbiddenError(ex.Message);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequestError(ex.Message);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return UnauthorizedError(ex.Message);
+        }
+    }
+
     // User CRUD Operations
     [HttpGet("users")]
     public async Task<IActionResult> GetAllUsers()
@@ -57,7 +105,11 @@ public class UserController : ControllerBase
         if (userDto == null)
             return BadRequestError("User payload is required.");
 
-        if (!PermissionCatalog.TryValidateAndNormalize(userDto.Permissions, out var normalizedDirect, out var permError))
+        var requestedPermissions = (!userDto.HasExplicitPermissions && userDto.DirectPermissions != null)
+            ? userDto.DirectPermissions
+            : userDto.Permissions;
+
+        if (!PermissionCatalog.TryValidateAndNormalize(requestedPermissions, out var normalizedDirect, out var permError))
             return BadRequestError(permError!);
 
         if (userDto.IsAdmin && normalizedDirect.Count == 0)
@@ -73,12 +125,31 @@ public class UserController : ControllerBase
             if (roleExcess != null) return roleExcess;
         }
 
-        var user = await _userService.AddUserAsync(userDto);
+        var result = await _userService.AddUserAsync(userDto);
 
-        if (!user.IsSuccess)
-            return BadRequestError(user.Error);
+        if (!result.IsSuccess)
+            return BadRequestError(result.Error);
 
-        return Ok(ApiResponse<object>.Ok(new { UserId = user.Value }, "User added successfully", HttpContext?.TraceIdentifier ?? string.Empty));
+        var createdUser = await _userService.GetUserByIdAsync(result.Value);
+        return Ok(ApiResponse<object>.Ok(
+            new
+            {
+                UserId = createdUser.Id,
+                createdUser.Id,
+                createdUser.FirstName,
+                createdUser.LastName,
+                createdUser.Username,
+                createdUser.Email,
+                createdUser.PhoneNumber,
+                createdUser.IsAdmin,
+                createdUser.Roles,
+                createdUser.RoleIds,
+                createdUser.Permissions,
+                createdUser.DirectPermissions,
+                User = createdUser
+            },
+            "User added successfully",
+            HttpContext?.TraceIdentifier ?? string.Empty));
     }
 
     [HttpPut("users/{id}")]
@@ -95,29 +166,32 @@ public class UserController : ControllerBase
         else if (!string.Equals(id, userDto.Id, StringComparison.Ordinal))
             return BadRequestError("Route user ID does not match payload ID.");
 
-        if (userDto.DirectPermissions != null)
+        var requestedDirect = userDto.DirectPermissions ?? (userDto.HasExplicitPermissions ? userDto.Permissions : null);
+        List<string>? normalizedDirect = null;
+        if (requestedDirect != null)
         {
-            if (!PermissionCatalog.TryValidateAndNormalize(userDto.DirectPermissions, out var normalizedDirect, out var permError))
+            if (!PermissionCatalog.TryValidateAndNormalize(requestedDirect, out normalizedDirect, out var permError))
                 return BadRequestError(permError!);
-
-            if (userDto.IsAdmin && normalizedDirect.Count == 0)
-                return BadRequestError("An administrator account requires at least one explicit permission grant.");
 
             var directExcess = EnsureCanDelegate(normalizedDirect, actorPermissions);
             if (directExcess != null) return directExcess;
         }
 
+        IReadOnlyList<string> rolePermissions = Array.Empty<string>();
         if (userDto.RoleIds is { Count: > 0 })
         {
-            var rolePermissions = await _userService.GetRolePermissionsUnionAsync(userDto.RoleIds);
+            rolePermissions = await _userService.GetRolePermissionsUnionAsync(userDto.RoleIds);
             var roleExcess = EnsureCanDelegate(rolePermissions, actorPermissions);
             if (roleExcess != null) return roleExcess;
         }
 
+        if (userDto.IsAdmin && requestedDirect != null && normalizedDirect!.Count == 0 && rolePermissions.Count == 0)
+            return BadRequestError("An administrator account requires at least one explicit permission grant.");
+
         try
         {
-            await _userService.UpdateUserAsync(userDto);
-            return NoContent();
+            var updated = await _userService.UpdateUserAsync(userDto);
+            return Ok(updated);
         }
         catch (ArgumentException ex)
         {
@@ -248,8 +322,8 @@ public class UserController : ControllerBase
 
         try
         {
-            await _roleService.UpdateRoleAsync(roleDto);
-            return NoContent();
+            var updatedRole = await _roleService.UpdateRoleAsync(roleDto);
+            return Ok(updatedRole);
         }
         catch (KeyNotFoundException ex)
         {
@@ -427,15 +501,23 @@ public class UserController : ControllerBase
         return Ok(addresses);
     }
 
+    private string ResolveActorId()
+    {
+        if (User?.Identity?.IsAuthenticated != true)
+            return string.Empty;
+
+        var claimsUserId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
+        return !string.IsNullOrWhiteSpace(claimsUserId)
+            ? claimsUserId.Trim()
+            : _currentUserService.UserId ?? string.Empty;
+    }
+
     private async Task<(IActionResult? Denied, IReadOnlyList<string> Permissions)> RequirePermissionAsync(string requiredPermission)
     {
         if (User?.Identity?.IsAuthenticated != true)
             return (UnauthorizedError("Authentication is required."), Array.Empty<string>());
 
-        var claimsUserId = User.FindFirstValue(ClaimTypes.NameIdentifier) ?? User.FindFirstValue("sub");
-        var actorId = !string.IsNullOrWhiteSpace(claimsUserId)
-            ? claimsUserId
-            : _currentUserService.UserId ?? string.Empty;
+        var actorId = ResolveActorId();
 
         IReadOnlyList<string> permissions;
         var (found, dbPermissions) = await _userService.TryGetEffectivePermissionsAsync(actorId);

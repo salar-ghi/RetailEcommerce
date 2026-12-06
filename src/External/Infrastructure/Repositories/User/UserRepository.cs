@@ -11,7 +11,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .ThenInclude(r => r.RolePermissions)
-            .Where(u => u.Username.Contains(username))
+            .Where(u => !u.IsDeleted && u.Username.Contains(username))
             .AsNoTracking()
             .ToListAsync();
     }
@@ -23,21 +23,21 @@ public class UserRepository : Repository<User, string>, IUserRepository
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .ThenInclude(r => r.RolePermissions)
-            .Where(u => u.Email.Contains(email))
+            .Where(u => !u.IsDeleted && u.Email != null && u.Email.Contains(email))
             .AsNoTracking()
             .ToListAsync();
     }
 
     public async Task<User> GetByUsernameAsync(string username)
     {
-        return await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => u.Username == username);
+        return await _context.Users.AsNoTracking().FirstOrDefaultAsync(u => !u.IsDeleted && u.Username == username);
     }
 
     public async Task<User> GetByPhonenumberAsync(string phonenum)
     {
         return await _context.Users
             .AsNoTracking()
-            .Where(z => z.PhoneNumber == phonenum)
+            .Where(z => !z.IsDeleted && z.PhoneNumber == phonenum)
             .FirstOrDefaultAsync();
     }
 
@@ -49,7 +49,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .ThenInclude(r => r.RolePermissions)
-            .FirstOrDefaultAsync(u => u.PhoneNumber == phonenum);
+            .FirstOrDefaultAsync(u => !u.IsDeleted && u.PhoneNumber == phonenum);
     }
 
     public async Task<User> GetByRefreshTokenAsync(string refreshToken)
@@ -60,7 +60,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .ThenInclude(r => r.RolePermissions)
-            .FirstOrDefaultAsync(u => u.RefreshToken == refreshToken);
+            .FirstOrDefaultAsync(u => !u.IsDeleted && u.RefreshToken == refreshToken);
     }
 
     public async Task<IEnumerable<User>> GetAllWithRolesAsync()
@@ -70,6 +70,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .ThenInclude(r => r.RolePermissions)
+            .Where(u => !u.IsDeleted)
             .AsNoTracking()
             .ToListAsync();
     }
@@ -81,11 +82,58 @@ public class UserRepository : Repository<User, string>, IUserRepository
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .ThenInclude(r => r.RolePermissions)
-            .Where(u => u.Id == id);
+            .Where(u => u.Id == id && !u.IsDeleted);
 
         return track
             ? await query.AsTracking().FirstOrDefaultAsync()
             : await query.AsNoTracking().FirstOrDefaultAsync();
+    }
+
+    public async Task<User?> GetByIdWithProfileAsync(string id, bool track = false)
+    {
+        var query = _context.Users
+            .Include(u => u.Profile)
+            .Include(u => u.UserPermissions)
+            .Include(u => u.UserRoles)
+            .ThenInclude(ur => ur.Role)
+            .ThenInclude(r => r.RolePermissions)
+            .Where(u => u.Id == id && !u.IsDeleted);
+
+        return track
+            ? await query.AsTracking().FirstOrDefaultAsync()
+            : await query.AsNoTracking().FirstOrDefaultAsync();
+    }
+
+    public async Task AddProfileAsync(UserProfile profile)
+    {
+        await _context.UserProfiles.AddAsync(profile);
+    }
+
+    public async Task<bool> IsUsernameTakenAsync(string username, string? excludeUserId = null)
+    {
+        var normalized = username.Trim().ToLowerInvariant();
+        return await _context.Users.AnyAsync(u =>
+            (excludeUserId == null || u.Id != excludeUserId) &&
+            u.Username != null &&
+            u.Username.ToLower() == normalized);
+    }
+
+    public async Task<bool> IsEmailTakenAsync(string email, string? excludeUserId = null)
+    {
+        var normalized = email.Trim().ToLowerInvariant();
+        return await _context.Users.AnyAsync(u =>
+            (excludeUserId == null || u.Id != excludeUserId) &&
+            u.Email != null &&
+            u.Email.ToLower() == normalized);
+    }
+
+    public async Task<bool> IsPhoneNumberTakenAsync(string phoneNumber, string? excludeUserId = null)
+    {
+        var normalized = phoneNumber.Trim();
+        return await _context.Users.AnyAsync(u =>
+            !u.IsDeleted &&
+            (excludeUserId == null || u.Id != excludeUserId) &&
+            u.PhoneNumber == normalized);
     }
 
     public async Task ReplaceUserPermissionsAsync(string userId, IEnumerable<string> permissionKeys, string? grantedBy)

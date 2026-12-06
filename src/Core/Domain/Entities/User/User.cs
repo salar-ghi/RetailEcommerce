@@ -23,6 +23,7 @@ public class User : BaseModel<string>
 
     //public int SupplierId { get; set; }
     public Supplier Supplier { get; set; }
+    public UserProfile? Profile { get; set; }
     public ICollection<UserRole> UserRoles { get; set; } = new List<UserRole>();
     public ICollection<UserPermission> UserPermissions { get; set; } = new List<UserPermission>();
     public ICollection<UserAddress> Addresses { get; set; } = new List<UserAddress>();
