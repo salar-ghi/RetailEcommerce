@@ -151,6 +151,14 @@ public static class DependencyInjection
         services.AddScoped<RedisCacheService>();
 
         services.AddScoped<IImageHelper, ImageHelper>();
+        services.AddHttpClient(SafeExternalHttpClient.HttpClientName, SafeExternalHttpClient.ConfigureClient)
+            .ConfigurePrimaryHttpMessageHandler(SafeExternalHttpClient.CreateSocketsHttpHandler);
+        services.AddScoped<ISafeExternalHttpClient>(sp =>
+        {
+            var factory = sp.GetRequiredService<System.Net.Http.IHttpClientFactory>();
+            return new SafeExternalHttpClient(factory.CreateClient(SafeExternalHttpClient.HttpClientName));
+        });
+        services.AddScoped<IProductUrlImportService, ProductUrlImportService>();
         services.AddSingleton<IActivityIngestionQueue>(_ =>
             new ActivityIngestionQueue(configuration.GetValue<int?>("ActivityTracking:QueueCapacity") ?? ActivityIngestionQueue.DefaultCapacity));
         services.AddSingleton<IActivityAnalyticsCache, ActivityAnalyticsCache>();

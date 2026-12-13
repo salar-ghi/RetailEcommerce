@@ -87,11 +87,20 @@ builder.Services.AddRateLimiter(options =>
         context.HttpContext.Response.Headers.RetryAfter = "60";
         context.HttpContext.Response.ContentType = "application/json";
 
+        var isProductImportEndpoint = context.HttpContext.Request.Path.StartsWithSegments(
+            "/api/product/import-from-url",
+            StringComparison.OrdinalIgnoreCase) ||
+            context.HttpContext.Request.Path.StartsWithSegments(
+            "/api/products/import-from-url",
+            StringComparison.OrdinalIgnoreCase);
+
         var response = new ApiErrorResponse
         {
             StatusCode = StatusCodes.Status429TooManyRequests,
             ErrorCode = ErrorCodes.BadRequest,
-            Message = "Too many activity batch requests. Please retry shortly.",
+            Message = isProductImportEndpoint
+                ? "تعداد درخواست‌های واکشی محصول از لینک بیش از حد مجاز است (حداکثر ۱۵ درخواست در دقیقه). لطفاً کمی صبر کرده و دوباره تلاش نمایید."
+                : "Too many activity batch requests. Please retry shortly.",
             TraceId = context.HttpContext.TraceIdentifier,
             Path = context.HttpContext.Request.Path
         };
@@ -121,6 +130,27 @@ builder.Services.AddRateLimiter(options =>
                 AutoReplenishment = true
             });
     });
+
+    options.AddPolicy("ProductUrlImportPolicy", httpContext =>
+    {
+        var userId = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                     ?? httpContext.User?.FindFirst("sub")?.Value;
+        var partitionKey = !string.IsNullOrWhiteSpace(userId)
+            ? $"user:{userId.Trim()}"
+            : $"ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+
+        return System.Threading.RateLimiting.RateLimitPartition.GetSlidingWindowLimiter(
+            partitionKey,
+            _ => new System.Threading.RateLimiting.SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = builder.Configuration.GetValue<int?>("CatalogImport:RateLimitPerMinute") ?? 15,
+                Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6,
+                QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
 });
 
 // Add CORS configuration supporting both bazarazad.shop and bzarazad.shop domains
@@ -133,6 +163,7 @@ builder.Services.AddCors(options =>
                 "https://www.bazarazad.shop",
                 "https://api.bazarazad.shop",
                 "https://admin.bazarazad.shop",
+                "https://panel.bazarazad.shop",
                 "http://localhost:8080",
                 "http://localhost:8081"
             )
@@ -343,8 +374,8 @@ app.UseResponseCompression();
 
 app.UseRouting();
 app.UseCors("AllowSpecificOrigins");
-app.UseRateLimiter();
 app.UseAuthentication();
+app.UseRateLimiter();
 app.UseAuthorization();
 app.MapControllers();
 

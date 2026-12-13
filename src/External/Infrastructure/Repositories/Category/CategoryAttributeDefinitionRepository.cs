@@ -67,6 +67,20 @@ public class CategoryAttributeDefinitionRepository : Repository<CategoryAttribut
             .FirstOrDefaultAsync(ca => ca.Id == id && !ca.IsDeleted && !ca.AttributeDefinition.IsDeleted);
     }
 
+    public async Task<List<CategoryAttributeDefinition>> GetActiveByCategoryIdsTrackedAsync(
+        IEnumerable<int> categoryIds,
+        CancellationToken cancellationToken = default)
+    {
+        var idList = categoryIds?.Distinct().ToList() ?? new List<int>();
+        if (idList.Count == 0)
+            return new List<CategoryAttributeDefinition>();
+
+        return await _context.CategoryAttributeDefinitions
+            .AsTracking()
+            .Where(ca => idList.Contains(ca.CategoryId) && !ca.IsDeleted)
+            .ToListAsync(cancellationToken);
+    }
+
     private static IQueryable<CategoryAttributeDefinition> IncludeActiveAttributeDefinition(IQueryable<CategoryAttributeDefinition> query)
     {
         return query

@@ -1,4 +1,4 @@
-﻿namespace Domain.IRepositories;
+namespace Domain.IRepositories;
 
 public interface ICategoryAttributeDefinitionRepository : IRepository<CategoryAttributeDefinition, int>
 {
@@ -9,4 +9,5 @@ public interface ICategoryAttributeDefinitionRepository : IRepository<CategoryAt
     Task<bool> ActiveAttributeDefinitionExistsAsync(int attributeDefinitionId);
     Task<CategoryAttributeDefinition?> GetActiveWithAttributeDefinitionAsync(int categoryId, int id, bool trackChanges = false);
     Task<CategoryAttributeDefinition?> GetActiveWithAttributeDefinitionAsync(int id);
+    Task<List<CategoryAttributeDefinition>> GetActiveByCategoryIdsTrackedAsync(IEnumerable<int> categoryIds, CancellationToken cancellationToken = default);
 }

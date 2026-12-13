@@ -1,4 +1,7 @@
 
+using Microsoft.AspNetCore.RateLimiting;
+using Presentation.Helpers;
+
 namespace Presentation.Controllers;
 
 [ApiController]
@@ -50,6 +53,84 @@ public class ProductController : ControllerBase
     }
 
     // Product CRUD Operations
+    [Authorize]
+    [EnableRateLimiting("ProductUrlImportPolicy")]
+    [HttpPost("import-from-url")]
+    [HttpPost("/api/products/import-from-url")]
+    public async Task<IActionResult> ImportFromUrl(
+        [FromBody] ImportProductFromUrlRequestDto? request,
+        [FromServices] IProductUrlImportService importService,
+        [FromServices] IUserService userService,
+        [FromServices] ICurrentUserService? currentUserService = null,
+        CancellationToken cancellationToken = default)
+    {
+        var denied = await PermissionAuthorizationHelper.RequirePermissionAsync(
+            this,
+            userService,
+            currentUserService,
+            PermissionCatalog.CatalogProductsWrite);
+        if (denied != null)
+            return denied;
+
+        if (request == null || string.IsNullOrWhiteSpace(request.Url))
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = "آدرس لینک محصول الزامی است.",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+
+        try
+        {
+            var imported = await importService.ImportFromUrlAsync(request, cancellationToken);
+            return Ok(ApiResponse<ImportProductFromUrlResponseDto>.Ok(
+                imported,
+                "اطلاعات محصول با موفقیت واکشی شد.",
+                HttpContext?.TraceIdentifier ?? string.Empty));
+        }
+        catch (SsrfValidationException ex)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = ex.Message,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = ex.Message,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+        catch (HttpRequestException ex)
+        {
+            var statusCode = ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500
+                ? StatusCodes.Status400BadRequest
+                : StatusCodes.Status502BadGateway;
+
+            return StatusCode(statusCode, new ApiErrorResponse
+            {
+                StatusCode = statusCode,
+                ErrorCode = statusCode == StatusCodes.Status400BadRequest ? ErrorCodes.BadRequest : ErrorCodes.DependencyFailure,
+                Message = $"خطا در واکشی لینک محصول از منبع خارجی: {ex.Message}",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+    }
+
     [HttpGet("products")]
     public async Task<IActionResult> GetAllProducts([FromQuery] ProductCatalogQueryParams? query = null)
     {

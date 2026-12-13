@@ -1,3 +1,5 @@
+using Presentation.Helpers;
+
 namespace Presentation.Controllers;
 
 [ApiController]
@@ -93,6 +95,106 @@ public class MediaController : ControllerBase
         }
 
         return Ok(new MediaBatchUploadResponseDto(items));
+    }
+
+    [Authorize]
+    [HttpPost("upload-from-url")]
+    public async Task<IActionResult> UploadFromUrl(
+        [FromBody] UploadMediaFromUrlRequestDto? request,
+        [FromServices] IProductUrlImportService importService,
+        [FromServices] IUserService userService,
+        [FromServices] ICurrentUserService? currentUserService = null,
+        CancellationToken cancellationToken = default)
+    {
+        if (request == null || string.IsNullOrWhiteSpace(request.ImageUrl))
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = "آدرس تصویر خارجی الزامی است.",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+
+        var acceptedPermissions = ResolveRequiredMediaPermissions(request.EntityType, request.Folder);
+        var denied = await PermissionAuthorizationHelper.RequireAnyPermissionAsync(
+            this,
+            userService,
+            currentUserService,
+            acceptedPermissions);
+        if (denied != null)
+            return denied;
+
+        try
+        {
+            var saved = await importService.UploadMediaFromUrlAsync(request, cancellationToken);
+            return Ok(new MediaUploadResponseDto(saved.Url, saved.ThumbUrl));
+        }
+        catch (SsrfValidationException ex)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = ex.Message,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = ex.Message,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+        catch (HttpRequestException ex)
+        {
+            var statusCode = ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500
+                ? StatusCodes.Status400BadRequest
+                : StatusCodes.Status502BadGateway;
+
+            return StatusCode(statusCode, new ApiErrorResponse
+            {
+                StatusCode = statusCode,
+                ErrorCode = statusCode == StatusCodes.Status400BadRequest ? ErrorCodes.BadRequest : ErrorCodes.DependencyFailure,
+                Message = $"خطا در دانلود تصویر از منبع خارجی: {ex.Message}",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+    }
+
+    private static string[] ResolveRequiredMediaPermissions(string? entityType, string? folder)
+    {
+        var normalizedEntity = entityType?.Trim().ToLowerInvariant() ?? string.Empty;
+        var normalizedFolder = folder?.Trim().Replace('\\', '/').Trim('/').ToLowerInvariant() ?? string.Empty;
+
+        if (normalizedEntity is "brand" or "brands" ||
+            normalizedFolder is "brand" or "brands" or "images/brands")
+        {
+            return new[] { PermissionCatalog.CatalogBrandsWrite, PermissionCatalog.CatalogProductsWrite };
+        }
+
+        if (normalizedEntity is "category" or "categories" ||
+            normalizedFolder is "category" or "categories" or "images/categories")
+        {
+            return new[] { PermissionCatalog.CatalogCategoriesWrite, PermissionCatalog.CatalogProductsWrite };
+        }
+
+        if (normalizedEntity is "banner" or "banners" or "banner-desktop" or "banner-mobile" ||
+            normalizedFolder is "banner" or "banners" or "images/banners")
+        {
+            return new[] { PermissionCatalog.MarketingBannersWrite, PermissionCatalog.CatalogProductsWrite };
+        }
+
+        return new[] { PermissionCatalog.CatalogProductsWrite };
     }
 
     internal static (string SubFolder, string Prefix, ImageSaveOptions Options) ResolveUploadTarget(

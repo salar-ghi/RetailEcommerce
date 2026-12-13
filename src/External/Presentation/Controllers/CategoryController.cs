@@ -1,3 +1,4 @@
+using Presentation.Helpers;
 using Presentation.Services;
 
 namespace Presentation.Controllers;
@@ -192,6 +193,68 @@ public class CategoryController : ControllerBase
         await _categoryAttributeService.RemoveCategoryAttributeDefinitionAsync(categoryId, id);
         _homeCacheService.Invalidate();
         return NoContent();
+    }
+
+    [Authorize]
+    [HttpPost("categories/{categoryId:int}/attributes/bulk-sync")]
+    public async Task<IActionResult> BulkSyncCategoryAttributes(
+        int categoryId,
+        [FromBody] BulkSyncCategoryAttributesRequestDto? request,
+        [FromServices] IUserService userService,
+        [FromServices] ICurrentUserService? currentUserService = null,
+        CancellationToken cancellationToken = default)
+    {
+        var denied = await PermissionAuthorizationHelper.RequirePermissionAsync(
+            this,
+            userService,
+            currentUserService,
+            PermissionCatalog.CatalogCategoriesWrite);
+        if (denied != null)
+            return denied;
+
+        if (request == null)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = "بدنه درخواست همگام‌سازی ویژگی‌ها الزامی است.",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+
+        try
+        {
+            var resolved = await _categoryAttributeService.BulkSyncCategoryAttributesAsync(
+                categoryId,
+                request,
+                cancellationToken);
+            _homeCacheService.Invalidate();
+            return Ok(resolved);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status404NotFound,
+                ErrorCode = ErrorCodes.NotFound,
+                Message = ex.Message,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = ex.Message,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
     }
 
     [HttpGet("category-attributes")]

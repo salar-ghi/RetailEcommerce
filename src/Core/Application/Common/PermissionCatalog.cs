@@ -15,6 +15,20 @@ public static class PermissionCatalog
     public const string RolesUpdate = "users.roles.update";
     public const string RolesDelete = "users.roles.delete";
 
+    public const string CatalogProductsRead = "catalog.products.read";
+    public const string CatalogProductsWrite = "catalog.products.write";
+    public const string CatalogProductsUpdate = "catalog.products.update";
+    public const string CatalogBrandsWrite = "catalog.brands.write";
+    public const string CatalogCategoriesWrite = "catalog.categories.write";
+    public const string MarketingBannersWrite = "marketing.banners.write";
+
+    //public const string CatalogProductsRead = "catalog.products.read";
+    //public const string CatalogProductsWrite = "catalog.products.write";
+    //public const string CatalogProductsUpdate = "catalog.products.update";
+    //public const string CatalogBrandsWrite = "catalog.brands.write";
+    //public const string CatalogCategoriesWrite = "catalog.categories.write";
+    //public const string MarketingBannersWrite = "marketing.banners.write";
+
     private static readonly string[] Actions = { "read", "write", "update", "delete" };
 
     private static readonly (string Module, string[] Features)[] Modules =

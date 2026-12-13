@@ -41,4 +41,7 @@ public interface IUnitOfWork : IDisposable
     IFinanceRepository Finance { get; }
 
     Task<int> SaveChangesAsync();
+    Task<TResult> ExecuteInTransactionAsync<TResult>(
+        Func<CancellationToken, Task<TResult>> operation,
+        CancellationToken cancellationToken = default);
 }

@@ -1,4 +1,4 @@
-﻿namespace Infrastructure.Repositories;
+namespace Infrastructure.Repositories;
 
 public class CategoryRepository : Repository<Category, int>, ICategoryRepository
 {
@@ -45,5 +45,31 @@ public class CategoryRepository : Repository<Category, int>, ICategoryRepository
                 !category.IsDeleted &&
                 (excludedId == null || category.Id != excludedId.Value) &&
                 category.Name.Trim().ToLower() == normalizedName);
+    }
+
+    public async Task<IReadOnlyList<int>> GetCategoryAndAncestorIdsAsync(
+        int categoryId,
+        CancellationToken cancellationToken = default)
+    {
+        var nodes = await _context.Categories
+            .AsNoTracking()
+            .Where(c => !c.IsDeleted)
+            .Select(c => new { c.Id, c.ParentId })
+            .ToDictionaryAsync(c => c.Id, c => c.ParentId, cancellationToken);
+
+        if (!nodes.ContainsKey(categoryId))
+            return Array.Empty<int>();
+
+        var chain = new List<int>();
+        var visited = new HashSet<int>();
+        int? current = categoryId;
+
+        while (current.HasValue && visited.Add(current.Value) && nodes.TryGetValue(current.Value, out var parentId))
+        {
+            chain.Add(current.Value);
+            current = parentId;
+        }
+
+        return chain;
     }
 }

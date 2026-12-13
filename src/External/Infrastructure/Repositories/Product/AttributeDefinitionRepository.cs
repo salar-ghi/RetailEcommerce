@@ -47,6 +47,13 @@ public class AttributeDefinitionRepository : Repository<AttributeDefinition, int
                 (excludedId == null || attribute.Id != excludedId.Value));
     }
 
+    public async Task<List<AttributeDefinition>> GetAllActiveTrackedWithOptionsAsync(CancellationToken cancellationToken = default)
+    {
+        return await IncludeActiveOptions(_context.AttributeDefinitions.AsTracking())
+            .Where(attribute => !attribute.IsDeleted)
+            .ToListAsync(cancellationToken);
+    }
+
     private static IQueryable<AttributeDefinition> IncludeActiveOptions(IQueryable<AttributeDefinition> query)
     {
         return query.Include(attribute => attribute.Options.Where(option => !option.IsDeleted));
