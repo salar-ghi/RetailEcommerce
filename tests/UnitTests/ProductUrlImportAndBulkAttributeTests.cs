@@ -1498,6 +1498,206 @@ public class ProductUrlImportAndBulkAttributeTests : IDisposable
     }
 
     [Fact]
+    public async Task ProductUrlImportService_ExtractsDigikalaProductFromNextJsAppRouterFlightChunks()
+    {
+        var fullDigikalaJson = BuildFullDigikalaV2SampleJson();
+        using var productDoc = JsonDocument.Parse(fullDigikalaJson);
+        var dataRaw = productDoc.RootElement.GetProperty("data").GetRawText();
+
+        // Next.js App Router streams React Server Components payload inside self.__next_f.push([1, "..."])
+        var rawFlightPayload = $"1a:[\"$\",\"$L12\",null,{dataRaw}]\n";
+        var half = rawFlightPayload.Length / 2;
+        var chunk1 = JsonSerializer.Serialize(rawFlightPayload[..half]);
+        var chunk2 = JsonSerializer.Serialize(rawFlightPayload[half..]);
+        var nextFlightHtml = $$"""
+            <!doctype html>
+            <html lang="fa">
+            <head><title>خرید و قیمت گوشی | دیجی‌کالا</title></head>
+            <body>
+            <script>self.__next_f.push([1,{{chunk1}}])</script>
+            <script>self.__next_f.push([1,{{chunk2}}])</script>
+            </body>
+            </html>
+            """;
+
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(new Uri("https://api.digikala.com/v2/product/20672612/"), ProductUrlImportService.MaxJsonBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden));
+        mockSafeClient
+            .Setup(c => c.GetAsync(new Uri("https://www.digikala.com/product/dkp-20672612/"), ProductUrlImportService.MaxHtmlBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SafeExternalHttpResponse(
+                HttpStatusCode.OK,
+                "text/html",
+                Encoding.UTF8.GetBytes(nextFlightHtml),
+                new Uri("https://www.digikala.com/product/dkp-20672612/")));
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(mockSafeClient.Object, _imageHelper, memoryCache);
+
+        var res = await importService.ImportFromUrlAsync(new ImportProductFromUrlRequestDto
+        {
+            Url = "https://www.digikala.com/product/dkp-20672612/slug/?variant_id=83017022"
+        });
+
+        Assert.Equal(ProductUrlImportService.StrategyDigikalaHtmlNextFlight, res.FetchStrategy);
+        Assert.Equal("application/json", res.ContentType);
+        Assert.NotNull(res.NormalizedProduct);
+        Assert.Equal("20672612", res.NormalizedProduct!.ExternalProductId);
+        Assert.Equal("83017022", res.NormalizedProduct.SelectedVariant!.Id);
+        Assert.Equal(3, res.NormalizedProduct.GalleryImages.Count);
+    }
+
+    [Fact]
+    public async Task ProductController_ImportFromUrl_FallsBackToHeadlessBrowserCdp_WhenApiAndHtmlHitWafChallenge()
+    {
+        var fullDigikalaJson = BuildFullDigikalaV2SampleJson();
+        const string arvanChallengeHtml = "<!doctype html><html><head><title>Just a moment</title></head><body><script>window._arvan_challenge=1;</script></body></html>";
+
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(new Uri("https://api.digikala.com/v2/product/20672612/"), ProductUrlImportService.MaxJsonBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden));
+        mockSafeClient
+            .Setup(c => c.GetAsync(new Uri("https://www.digikala.com/product/dkp-20672612/"), ProductUrlImportService.MaxHtmlBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SafeExternalHttpResponse(
+                HttpStatusCode.OK,
+                "text/html",
+                Encoding.UTF8.GetBytes(arvanChallengeHtml),
+                new Uri("https://www.digikala.com/product/dkp-20672612/")));
+
+        var mockBrowserFetcher = new Mock<IBrowserProductFetcher>();
+        mockBrowserFetcher.SetupGet(b => b.IsAvailable).Returns(true);
+        mockBrowserFetcher
+            .Setup(b => b.FetchDigikalaProductAsync(
+                new Uri("https://www.digikala.com/product/dkp-20672612/"),
+                "20672612",
+                It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BrowserFetchResult(true, "application/json", fullDigikalaJson, HttpStatusCode.OK));
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(
+            mockSafeClient.Object,
+            _imageHelper,
+            memoryCache,
+            browserFetcher: mockBrowserFetcher.Object);
+
+        var controller = CreateProductController();
+        controller.ControllerContext = BuildControllerContext(authenticated: true, userId: "editor-1");
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        var okAction = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20672612/test/?product_id=20672612&variant_id=83017022"
+            },
+            importService,
+            userService.Object);
+
+        var ok = Assert.IsType<OkObjectResult>(okAction);
+        var env = Assert.IsType<ApiResponse<ImportProductFromUrlResponseDto>>(ok.Value);
+        Assert.Equal(ProductUrlImportService.StrategyDigikalaBrowserCdp, env.Data!.FetchStrategy);
+        Assert.Equal("83017022", env.Data.NormalizedProduct!.SelectedVariant!.Id);
+
+        // When browser also returns 403 challenge (e.g. geo-blocked host IP), diagnostics record all 3 attempted strategies and WAF reason
+        var failingBrowserMock = new Mock<IBrowserProductFetcher>();
+        failingBrowserMock.SetupGet(b => b.IsAvailable).Returns(true);
+        failingBrowserMock
+            .Setup(b => b.FetchDigikalaProductAsync(It.IsAny<Uri>(), "20672699", It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new BrowserFetchResult(false, "text/plain", string.Empty, HttpStatusCode.Forbidden, "browser upstream HTTP 403"));
+
+        mockSafeClient
+            .Setup(c => c.GetAsync(new Uri("https://api.digikala.com/v2/product/20672699/"), ProductUrlImportService.MaxJsonBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden));
+        mockSafeClient
+            .Setup(c => c.GetAsync(new Uri("https://www.digikala.com/product/dkp-20672699/"), ProductUrlImportService.MaxHtmlBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SafeExternalHttpResponse(
+                HttpStatusCode.OK,
+                "text/html",
+                Encoding.UTF8.GetBytes(arvanChallengeHtml),
+                new Uri("https://www.digikala.com/product/dkp-20672699/")));
+
+        var failingService = new ProductUrlImportService(
+            mockSafeClient.Object,
+            _imageHelper,
+            memoryCache,
+            browserFetcher: failingBrowserMock.Object);
+
+        var errAction = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto { Url = "https://www.digikala.com/product/dkp-20672699/" },
+            failingService,
+            userService.Object);
+
+        var obj = Assert.IsType<ObjectResult>(errAction);
+        Assert.Equal(StatusCodes.Status502BadGateway, obj.StatusCode);
+        var apiError = Assert.IsType<ApiErrorResponse>(obj.Value);
+        Assert.Equal(
+            new[]
+            {
+                ProductUrlImportService.StrategyDigikalaV2Api,
+                ProductUrlImportService.StrategyDigikalaHtml,
+                ProductUrlImportService.StrategyDigikalaBrowserCdp
+            },
+            apiError.AttemptedStrategies);
+        Assert.Contains("arvancloud WAF/JS challenge", apiError.Details);
+    }
+
+    [Fact]
+    public async Task HeadlessBrowserProductFetcher_BuildsProxyArgs_EnforcesSsrf_AndNegotiatesHttp2InSafeClient()
+    {
+        var opts = new CatalogImportOptions
+        {
+            EnableHeadlessBrowserFallback = true,
+            BrowserExecutablePath = "/custom/chrome",
+            ProxyUrl = "socks5://proxy-user:proxy-pass@185.55.225.10:1080"
+        };
+
+        var resolved = HeadlessBrowserProductFetcher.ResolveBrowserExecutablePath(
+            opts,
+            p => string.Equals(p, "/custom/chrome", StringComparison.Ordinal));
+        Assert.Equal("/custom/chrome", resolved);
+
+        var args = HeadlessBrowserProductFetcher.BuildBrowserArguments(
+            "C:\\temp\\cdp-test",
+            opts,
+            out var pUser,
+            out var pPass);
+        Assert.Contains("--headless=new", args);
+        Assert.Contains("--proxy-server=socks5://185.55.225.10:1080", args);
+        Assert.Equal("proxy-user", pUser);
+        Assert.Equal("proxy-pass", pPass);
+
+        var fetcher = new HeadlessBrowserProductFetcher(
+            Options.Create(opts),
+            fileExists: p => string.Equals(p, "/custom/chrome", StringComparison.Ordinal));
+        Assert.True(fetcher.IsAvailable);
+
+        await Assert.ThrowsAsync<SsrfValidationException>(() =>
+            fetcher.FetchDigikalaProductAsync(new Uri("http://127.0.0.1/admin"), "123"));
+
+        // Verify SafeExternalHttpClient sets HTTP/2 RequestVersionOrHigher
+        Version? capturedVersion = null;
+        HttpVersionPolicy? capturedPolicy = null;
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((req, _) =>
+        {
+            capturedVersion = req.Version;
+            capturedPolicy = req.VersionPolicy;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Encoding.UTF8.GetBytes("{}"))
+            });
+        }));
+
+        var safeClient = new SafeExternalHttpClient(
+            httpClient,
+            dnsResolver: (_, _) => Task.FromResult(new[] { IPAddress.Parse("185.143.234.10") }));
+        await safeClient.GetAsync(new Uri("https://api.digikala.com/v2/product/20672612/"), 1024, "application/json");
+
+        Assert.Equal(HttpVersion.Version20, capturedVersion);
+        Assert.Equal(HttpVersionPolicy.RequestVersionOrHigher, capturedPolicy);
+    }
+
+    [Fact]
     public async Task CategoryController_BulkSyncCategoryAttributes_RelationalTransaction_UpsertsDefinitionsOptionsAndRespectsParentInheritance()
     {
         await using var connection = new SqliteConnection("DataSource=:memory:");

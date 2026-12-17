@@ -21,6 +21,22 @@ internal static class DigikalaPayloadExtractor
         @"<script\b(?=[^>]*\btype\s*=\s*(?:""application/ld\+json""|'application/ld\+json'|application/ld\+json))[^>]*>(?<json>.*?)</script>",
         RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
 
+    private static readonly Regex AppJsonScriptRegex = new(
+        @"<script\b(?=[^>]*\btype\s*=\s*(?:""application/json""|'application/json'|application/json))[^>]*>(?<json>.*?)</script>",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex NextFlightPushRegex = new(
+        @"__next_f\.push\(\s*\[\s*\d+\s*,\s*(?<str>""(?:[^""\\]+|\\.)*"")\s*\]\s*\)",
+        RegexOptions.Singleline | RegexOptions.Compiled);
+
+    private static readonly Regex FlightMarkerRegex = new(
+        @"""(?<key>data|product)""\s*:\s*\{",
+        RegexOptions.Compiled);
+
+    private static readonly Regex HtmlTitleRegex = new(
+        @"<title[^>]*>(?<title>.*?)</title>",
+        RegexOptions.IgnoreCase | RegexOptions.Singleline | RegexOptions.Compiled);
+
     private static readonly Regex HtmlImgSrcRegex = new(
         @"<img\b[^>]*\bsrc\s*=\s*(?:""(?<src>[^""]+)""|'(?<src>[^']+)')",
         RegexOptions.IgnoreCase | RegexOptions.Compiled);
@@ -84,7 +100,43 @@ internal static class DigikalaPayloadExtractor
             }
         }
 
-        // 2. Fallback to Schema.org JSON-LD (@type: Product)
+        // 2. Check Next.js App Router RSC Flight chunks (self.__next_f.push([1, "..."]))
+        if (TryExtractFromNextFlightScripts(html, out var flightPayload))
+        {
+            normalizedRawPayload = flightPayload;
+            normalizedProduct = ExtractFromDigikalaJson(
+                normalizedRawPayload,
+                externalProductId,
+                externalVariantId);
+            fetchStrategy = "digikala-html-next-flight";
+            return true;
+        }
+
+        // 3. Check any other embedded <script type="application/json"> hydration payload
+        foreach (Match match in AppJsonScriptRegex.Matches(html))
+        {
+            var rawJson = match.Groups["json"].Value.Trim();
+            if (!TryParseScriptJson(rawJson, out var appJsonDoc))
+                continue;
+
+            using (appJsonDoc)
+            {
+                if (TryBuildDigikalaPayloadFromNextData(
+                        appJsonDoc.RootElement,
+                        out var wrappedPayload))
+                {
+                    normalizedRawPayload = wrappedPayload;
+                    normalizedProduct = ExtractFromDigikalaJson(
+                        normalizedRawPayload,
+                        externalProductId,
+                        externalVariantId);
+                    fetchStrategy = "digikala-html-next-data";
+                    return true;
+                }
+            }
+        }
+
+        // 4. Fallback to Schema.org JSON-LD (@type: Product)
         JsonElement? productLd = null;
         JsonElement? breadcrumbLd = null;
         var parsedLdDocs = new List<JsonDocument>();
@@ -119,6 +171,171 @@ internal static class DigikalaPayloadExtractor
         {
             foreach (var doc in parsedLdDocs)
                 doc.Dispose();
+        }
+
+        return false;
+    }
+
+    public static string ClassifyHtmlDiagnostic(string? html)
+    {
+        if (string.IsNullOrWhiteSpace(html))
+            return "empty HTML response";
+
+        var titleMatch = HtmlTitleRegex.Match(html);
+        var title = titleMatch.Success
+            ? Regex.Replace(WebUtility.HtmlDecode(titleMatch.Groups["title"].Value), @"\s+", " ").Trim()
+            : string.Empty;
+        if (title.Length > 80)
+            title = title[..80];
+
+        var titleSuffix = string.IsNullOrWhiteSpace(title) ? string.Empty : $" (title=\"{title}\")";
+
+        if (html.Contains("arvancloud", StringComparison.OrdinalIgnoreCase) ||
+            html.Contains("_arvan", StringComparison.OrdinalIgnoreCase) ||
+            html.Contains("arvan", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"arvancloud WAF/JS challenge{titleSuffix}";
+        }
+
+        if (html.Contains("cf-browser-verification", StringComparison.OrdinalIgnoreCase) ||
+            html.Contains("__cf_chl", StringComparison.OrdinalIgnoreCase) ||
+            html.Contains("Just a moment", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"cloudflare JS challenge{titleSuffix}";
+        }
+
+        if (html.Contains("captcha", StringComparison.OrdinalIgnoreCase) ||
+            html.Contains("g-recaptcha", StringComparison.OrdinalIgnoreCase) ||
+            html.Contains("hcaptcha", StringComparison.OrdinalIgnoreCase))
+        {
+            return $"captcha challenge{titleSuffix}";
+        }
+
+        if (html.Contains("__next_f", StringComparison.Ordinal))
+            return $"Next.js RSC page without product payload{titleSuffix}";
+
+        if (html.Length < 4096)
+            return $"minimal HTML shell ({html.Length} bytes){titleSuffix}";
+
+        return $"HTML lacked __NEXT_DATA__, __next_f product, and JSON-LD Product{titleSuffix}";
+    }
+
+    private static bool TryExtractFromNextFlightScripts(string html, out JsonElement wrappedPayload)
+    {
+        wrappedPayload = default;
+        var matches = NextFlightPushRegex.Matches(html);
+        if (matches.Count == 0)
+            return false;
+
+        var flightBuilder = new System.Text.StringBuilder();
+        foreach (Match match in matches)
+        {
+            var stringLiteral = match.Groups["str"].Value;
+            try
+            {
+                var decoded = JsonSerializer.Deserialize<string>(stringLiteral);
+                if (!string.IsNullOrEmpty(decoded))
+                    flightBuilder.Append(decoded);
+            }
+            catch (JsonException)
+            {
+                // Ignore malformed flight string chunk
+            }
+        }
+
+        var flightText = flightBuilder.ToString();
+        if (string.IsNullOrWhiteSpace(flightText))
+            return false;
+
+        // Scan for "data": { ... } or "product": { ... } blocks in the unescaped Flight stream
+        foreach (Match markerMatch in FlightMarkerRegex.Matches(flightText))
+        {
+            var key = markerMatch.Groups["key"].Value;
+            var braceStart = markerMatch.Index + markerMatch.Length - 1;
+            if (!TryExtractBalancedJsonObject(flightText, braceStart, out var candidate))
+                continue;
+
+            if (key == "data")
+            {
+                if (candidate.TryGetProperty("product", out var innerProd) &&
+                    LooksLikeDigikalaProductObject(innerProd))
+                {
+                    wrappedPayload = WrapProductElement(innerProd, candidate);
+                    return true;
+                }
+            }
+            else if (LooksLikeDigikalaProductObject(candidate))
+            {
+                wrappedPayload = WrapProductElement(candidate, null);
+                return true;
+            }
+        }
+
+        return false;
+    }
+
+    private static bool TryExtractBalancedJsonObject(string text, int openBraceIndex, out JsonElement parsedObject)
+    {
+        parsedObject = default;
+        if (openBraceIndex < 0 || openBraceIndex >= text.Length || text[openBraceIndex] != '{')
+            return false;
+
+        var depth = 0;
+        var inString = false;
+        var escaped = false;
+        var maxScanEnd = Math.Min(text.Length, openBraceIndex + 2 * 1024 * 1024);
+
+        for (var i = openBraceIndex; i < maxScanEnd; i++)
+        {
+            var ch = text[i];
+            if (inString)
+            {
+                if (escaped)
+                {
+                    escaped = false;
+                }
+                else if (ch == '\\')
+                {
+                    escaped = true;
+                }
+                else if (ch == '"')
+                {
+                    inString = false;
+                }
+                continue;
+            }
+
+            if (ch == '"')
+            {
+                inString = true;
+            }
+            else if (ch == '{')
+            {
+                depth++;
+            }
+            else if (ch == '}')
+            {
+                depth--;
+                if (depth == 0)
+                {
+                    var slice = text.Substring(openBraceIndex, i - openBraceIndex + 1);
+                    try
+                    {
+                        using var doc = JsonDocument.Parse(slice);
+                        if (doc.RootElement.ValueKind == JsonValueKind.Object)
+                        {
+                            parsedObject = doc.RootElement.Clone();
+                            return true;
+                        }
+                    }
+                    catch (JsonException)
+                    {
+                        return false;
+                    }
+
+                    return false;
+                }
+            }
         }
 
         return false;

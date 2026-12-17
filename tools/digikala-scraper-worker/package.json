@@ -1,0 +1,13 @@
+{
+  "name": "digikala-scraper-worker",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Lightweight Playwright fallback worker for Strategy 3 of RetailEcommerce CatalogImport.",
+  "main": "server.js",
+  "scripts": {
+    "start": "node server.js"
+  },
+  "dependencies": {
+    "playwright": "^1.50.0"
+  }
+}

@@ -181,6 +181,7 @@ public static class DependencyInjection
                 options: options,
                 logger: logger);
         });
+        services.AddSingleton<IBrowserProductFetcher, HeadlessBrowserProductFetcher>();
         services.AddScoped<IProductUrlImportService, ProductUrlImportService>();
         services.AddSingleton<IActivityIngestionQueue>(_ =>
             new ActivityIngestionQueue(configuration.GetValue<int?>("ActivityTracking:QueueCapacity") ?? ActivityIngestionQueue.DefaultCapacity));

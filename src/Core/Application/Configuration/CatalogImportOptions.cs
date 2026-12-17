@@ -31,4 +31,13 @@ public sealed class CatalogImportOptions
 
     /// <summary>Sliding-window rate limit per minute for product URL import requests.</summary>
     public int RateLimitPerMinute { get; set; } = 15;
+
+    /// <summary>
+    /// Enables automatic local headless Chromium/Edge fallback (via Chrome DevTools Protocol)
+    /// when HTTP API/HTML strategies hit WAF 403 or JS challenges and a browser binary is installed.
+    /// </summary>
+    public bool EnableHeadlessBrowserFallback { get; set; } = true;
+
+    /// <summary>Optional explicit path to chrome.exe / msedge.exe / chromium binary.</summary>
+    public string? BrowserExecutablePath { get; set; }
 }

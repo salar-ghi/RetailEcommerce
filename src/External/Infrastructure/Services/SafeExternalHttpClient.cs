@@ -272,7 +272,11 @@ public sealed class SafeExternalHttpClient : ISafeExternalHttpClient
         {
             await EnsureHostResolvesToPublicIpsAsync(currentUri, cancellationToken);
 
-            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
+            using var request = new HttpRequestMessage(HttpMethod.Get, currentUri)
+            {
+                Version = HttpVersion.Version20,
+                VersionPolicy = HttpVersionPolicy.RequestVersionOrHigher
+            };
             ApplyRequestHeaders(request, currentUri, acceptHeader, extraHeaders);
 
             using var response = await _httpClient.SendAsync(

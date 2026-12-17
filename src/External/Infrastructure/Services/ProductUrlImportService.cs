@@ -29,7 +29,9 @@ public sealed class ProductUrlImportService : IProductUrlImportService
     public const string StrategyDigikalaV2Api = "digikala-v2-api";
     public const string StrategyDigikalaHtml = "digikala-html";
     public const string StrategyDigikalaHtmlNextData = "digikala-html-next-data";
+    public const string StrategyDigikalaHtmlNextFlight = "digikala-html-next-flight";
     public const string StrategyDigikalaHtmlJsonLd = "digikala-html-json-ld";
+    public const string StrategyDigikalaBrowserCdp = "digikala-browser-cdp";
     public const string StrategyScraperWorker = "scraper-worker";
     public const string StrategyDirectHttp = "direct-http";
     public const string StrategyClientPayload = "client-payload";
@@ -66,6 +68,7 @@ public sealed class ProductUrlImportService : IProductUrlImportService
     private readonly ILogger<ProductUrlImportService>? _logger;
     private readonly CatalogImportOptions _options;
     private readonly IHttpClientFactory? _httpClientFactory;
+    private readonly IBrowserProductFetcher? _browserFetcher;
 
     public ProductUrlImportService(
         ISafeExternalHttpClient externalHttpClient,
@@ -73,7 +76,8 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         IMemoryCache memoryCache,
         ILogger<ProductUrlImportService>? logger = null,
         IOptions<CatalogImportOptions>? options = null,
-        IHttpClientFactory? httpClientFactory = null)
+        IHttpClientFactory? httpClientFactory = null,
+        IBrowserProductFetcher? browserFetcher = null)
     {
         _externalHttpClient = externalHttpClient ?? throw new ArgumentNullException(nameof(externalHttpClient));
         _imageHelper = imageHelper ?? throw new ArgumentNullException(nameof(imageHelper));
@@ -81,6 +85,7 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         _logger = logger;
         _options = options?.Value ?? new CatalogImportOptions();
         _httpClientFactory = httpClientFactory;
+        _browserFetcher = browserFetcher;
     }
 
     public async Task<ImportProductFromUrlResponseDto> ImportFromUrlAsync(
@@ -184,6 +189,20 @@ public sealed class ProductUrlImportService : IProductUrlImportService
 
         if (strategy2Result is not null)
             return strategy2Result;
+
+        // Strategy 2.5 (Fallback — Local Headless Chromium/Edge via CDP to bypass TLS/WAF JS challenges)
+        if (_browserFetcher is not null && _browserFetcher.IsAvailable)
+        {
+            var browserResult = await TryExecuteHeadlessBrowserStrategyAsync(
+                htmlUri,
+                externalProductId,
+                externalVariantId,
+                tracker,
+                cancellationToken);
+
+            if (browserResult is not null)
+                return browserResult;
+        }
 
         // Strategy 3 (Fallback — Optional Headless/Edge Worker)
         if (IsScraperWorkerConfigured())
@@ -319,16 +338,18 @@ public sealed class ProductUrlImportService : IProductUrlImportService
                 };
             }
 
+            var diagnosticSummary = DigikalaPayloadExtractor.ClassifyHtmlDiagnostic(html);
             _logger?.LogWarning(
-                "Digikala Strategy 2 ({HtmlUri}) returned HTML without __NEXT_DATA__ or JSON-LD Product data.",
-                htmlUri);
+                "Digikala Strategy 2 ({HtmlUri}) returned HTML without structured product data: {Diagnostic}.",
+                htmlUri,
+                diagnosticSummary);
 
             tracker.RecordFailure(
                 StrategyDigikalaHtml,
                 htmlUri.DnsSafeHost,
                 HttpStatusCode.BadGateway,
                 isTimeout: false,
-                "HTML lacked __NEXT_DATA__ and JSON-LD Product",
+                diagnosticSummary,
                 preserveExistingStatusIfSet: true);
         }
         catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
@@ -358,6 +379,103 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         }
 
         return null;
+    }
+
+    private async Task<ImportProductFromUrlResponseDto?> TryExecuteHeadlessBrowserStrategyAsync(
+        Uri htmlUri,
+        string externalProductId,
+        string? externalVariantId,
+        StrategyAttemptTracker tracker,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var browserRes = await _browserFetcher!.FetchDigikalaProductAsync(
+                htmlUri,
+                externalProductId,
+                cancellationToken);
+
+            if (browserRes.Success && !string.IsNullOrWhiteSpace(browserRes.Body))
+            {
+                if (browserRes.ContentType.Contains("json", StringComparison.OrdinalIgnoreCase))
+                {
+                    using var doc = JsonDocument.Parse(browserRes.Body);
+                    if (DigikalaPayloadExtractor.HasDigikalaProductNode(doc.RootElement))
+                    {
+                        var cloned = doc.RootElement.Clone();
+                        var normalized = DigikalaPayloadExtractor.ExtractFromDigikalaJson(
+                            cloned,
+                            externalProductId,
+                            externalVariantId);
+
+                        return new ImportProductFromUrlResponseDto
+                        {
+                            Platform = "digikala",
+                            ContentType = "application/json",
+                            RawPayload = cloned,
+                            ExternalProductId = externalProductId,
+                            ExternalVariantId = externalVariantId,
+                            FetchStrategy = StrategyDigikalaBrowserCdp,
+                            NormalizedProduct = normalized
+                        };
+                    }
+                }
+                else if (DigikalaPayloadExtractor.TryExtractFromHtml(
+                             browserRes.Body,
+                             externalProductId,
+                             externalVariantId,
+                             out _,
+                             out var normalizedPayload,
+                             out var normalizedProduct))
+                {
+                    return new ImportProductFromUrlResponseDto
+                    {
+                        Platform = "digikala",
+                        ContentType = "application/json",
+                        RawPayload = normalizedPayload,
+                        ExternalProductId = externalProductId,
+                        ExternalVariantId = externalVariantId,
+                        FetchStrategy = StrategyDigikalaBrowserCdp,
+                        NormalizedProduct = normalizedProduct
+                    };
+                }
+
+                var htmlDiag = DigikalaPayloadExtractor.ClassifyHtmlDiagnostic(browserRes.Body);
+                tracker.RecordFailure(
+                    StrategyDigikalaBrowserCdp,
+                    htmlUri.DnsSafeHost,
+                    browserRes.StatusCode,
+                    isTimeout: false,
+                    htmlDiag,
+                    preserveExistingStatusIfSet: true);
+                return null;
+            }
+
+            tracker.RecordFailure(
+                StrategyDigikalaBrowserCdp,
+                htmlUri.DnsSafeHost,
+                browserRes.StatusCode,
+                isTimeout: browserRes.StatusCode == HttpStatusCode.GatewayTimeout,
+                browserRes.ErrorDetail ?? "headless browser returned no product data",
+                preserveExistingStatusIfSet: !browserRes.StatusCode.HasValue);
+            return null;
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (Exception ex) when (ex is not SsrfValidationException)
+        {
+            _logger?.LogWarning(ex, "Digikala headless browser CDP fallback failed for {HtmlUri}.", htmlUri);
+            tracker.RecordFailure(
+                StrategyDigikalaBrowserCdp,
+                htmlUri.DnsSafeHost,
+                HttpStatusCode.BadGateway,
+                isTimeout: false,
+                ex.Message,
+                preserveExistingStatusIfSet: true);
+            return null;
+        }
     }
 
     private async Task<ImportProductFromUrlResponseDto> ImportGenericOrFallbackAsync(
