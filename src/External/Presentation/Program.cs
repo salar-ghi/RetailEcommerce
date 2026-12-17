@@ -164,6 +164,8 @@ builder.Services.AddCors(options =>
                 "https://api.bazarazad.shop",
                 "https://admin.bazarazad.shop",
                 "https://panel.bazarazad.shop",
+                "https://api.digikala.com",
+                "https://digikala.com",
                 "http://localhost:8080",
                 "http://localhost:8081"
             )

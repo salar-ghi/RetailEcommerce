@@ -116,15 +116,22 @@ public class ProductController : ControllerBase
         }
         catch (HttpRequestException ex)
         {
-            var statusCode = ex.StatusCode.HasValue && (int)ex.StatusCode.Value is >= 400 and < 500
-                ? StatusCodes.Status400BadRequest
-                : StatusCodes.Status502BadGateway;
+            var (statusCode, errorCode) = ex.StatusCode switch
+            {
+                HttpStatusCode.NotFound or HttpStatusCode.Gone => (StatusCodes.Status404NotFound, ErrorCodes.NotFound),
+                HttpStatusCode.TooManyRequests => (StatusCodes.Status429TooManyRequests, ErrorCodes.DependencyFailure),
+                HttpStatusCode.BadRequest => (StatusCodes.Status400BadRequest, ErrorCodes.BadRequest),
+                _ => (StatusCodes.Status502BadGateway, ErrorCodes.DependencyFailure)
+            };
 
             return StatusCode(statusCode, new ApiErrorResponse
             {
                 StatusCode = statusCode,
-                ErrorCode = statusCode == StatusCodes.Status400BadRequest ? ErrorCodes.BadRequest : ErrorCodes.DependencyFailure,
-                Message = $"خطا در واکشی لینک محصول از منبع خارجی: {ex.Message}",
+                ErrorCode = errorCode,
+                Message = ex.Message,
+                Details = ex.StatusCode.HasValue
+                    ? $"UpstreamStatus={(int)ex.StatusCode.Value} ({ex.StatusCode.Value})"
+                    : null,
                 TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
                 Path = HttpContext?.Request.Path.ToString() ?? string.Empty
             });

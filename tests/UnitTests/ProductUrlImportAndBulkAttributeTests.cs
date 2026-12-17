@@ -361,6 +361,105 @@ public class ProductUrlImportAndBulkAttributeTests : IDisposable
         Assert.Equal(StatusCodes.Status400BadRequest, err.StatusCode);
     }
 
+    [Theory]
+    [InlineData(HttpStatusCode.Forbidden, StatusCodes.Status502BadGateway, ErrorCodes.DependencyFailure, "۴۰۳")]
+    [InlineData(HttpStatusCode.Unauthorized, StatusCodes.Status502BadGateway, ErrorCodes.DependencyFailure, "۴۰۱")]
+    [InlineData(HttpStatusCode.NotFound, StatusCodes.Status404NotFound, ErrorCodes.NotFound, "۴۰۴")]
+    [InlineData(HttpStatusCode.TooManyRequests, StatusCodes.Status429TooManyRequests, ErrorCodes.DependencyFailure, "۴۲۹")]
+    public async Task ProductController_ImportFromUrl_MapsUpstreamHttpStatusAccurately(
+        HttpStatusCode upstreamStatus,
+        int expectedHttpStatus,
+        string expectedErrorCode,
+        string expectedMessageFragment)
+    {
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(It.IsAny<Uri>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException(
+                $"Upstream failed {(int)upstreamStatus}",
+                null,
+                upstreamStatus));
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(mockSafeClient.Object, _imageHelper, memoryCache);
+        var controller = CreateProductController();
+        controller.ControllerContext = BuildControllerContext(authenticated: true, userId: "editor-1");
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        var result = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20481188/test/?variant_id=74886919"
+            },
+            importService,
+            userService.Object);
+
+        var objResult = Assert.IsType<ObjectResult>(result);
+        Assert.Equal(expectedHttpStatus, objResult.StatusCode);
+        var apiError = Assert.IsType<ApiErrorResponse>(objResult.Value);
+        Assert.Equal(expectedErrorCode, apiError.ErrorCode);
+        Assert.Contains(expectedMessageFragment, apiError.Message);
+        Assert.Contains($"UpstreamStatus={(int)upstreamStatus}", apiError.Details);
+    }
+
+    [Fact]
+    public async Task ProductController_ImportFromUrl_AcceptsClientSuppliedPayloadFallback_WithoutOutboundHttpCall()
+    {
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>(MockBehavior.Strict);
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(mockSafeClient.Object, _imageHelper, memoryCache);
+        var controller = CreateProductController();
+        controller.ControllerContext = BuildControllerContext(authenticated: true, userId: "editor-1");
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        using var doc = JsonDocument.Parse("""{"status":200,"data":{"product":{"id":20481188,"title_fa":"iPhone 17 Pro Max"}}}""");
+        var jsonAction = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20481188/?product_id=20481188&variant_id=74886919",
+                RawPayload = doc.RootElement.Clone()
+            },
+            importService,
+            userService.Object);
+
+        var ok = Assert.IsType<OkObjectResult>(jsonAction);
+        var envelope = Assert.IsType<ApiResponse<ImportProductFromUrlResponseDto>>(ok.Value);
+        Assert.Equal("digikala", envelope.Data!.Platform);
+        Assert.Equal("application/json", envelope.Data.ContentType);
+        Assert.Equal("20481188", envelope.Data.ExternalProductId);
+        Assert.Equal("74886919", envelope.Data.ExternalVariantId);
+        var raw = Assert.IsType<JsonElement>(envelope.Data.RawPayload);
+        Assert.Equal("iPhone 17 Pro Max", raw.GetProperty("data").GetProperty("product").GetProperty("title_fa").GetString());
+
+        // Subsequent normal call hits cache from fallback import without external HTTP
+        var cachedAction = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20481188/?variant_id=999"
+            },
+            importService,
+            userService.Object);
+
+        var okCached = Assert.IsType<OkObjectResult>(cachedAction);
+        var cachedEnv = Assert.IsType<ApiResponse<ImportProductFromUrlResponseDto>>(okCached.Value);
+        Assert.Equal("999", cachedEnv.Data!.ExternalVariantId);
+
+        // Client-supplied RawHtml fallback for another platform
+        var htmlAction = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://torob.com/p/555/phone/",
+                RawHtml = "<html><title>Torob Phone</title></html>"
+            },
+            importService,
+            userService.Object);
+
+        var okHtml = Assert.IsType<OkObjectResult>(htmlAction);
+        var htmlEnv = Assert.IsType<ApiResponse<ImportProductFromUrlResponseDto>>(okHtml.Value);
+        Assert.Equal("torob", htmlEnv.Data!.Platform);
+        Assert.Equal("text/html", htmlEnv.Data.ContentType);
+    }
+
     [Fact]
     public async Task MediaController_UploadFromUrl_ValidatesPermissions_ResizesToWebpWithThumb_AndBlocksSvgOrFakeBytes()
     {

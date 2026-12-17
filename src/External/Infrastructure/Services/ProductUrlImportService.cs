@@ -1,9 +1,11 @@
 using System.Buffers.Binary;
+using System.Net;
 using System.Security.Cryptography;
 using System.Text;
 using Application.Common;
 using Application.DTOs;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Logging;
 
 namespace Infrastructure.Services;
 
@@ -34,15 +36,18 @@ public sealed class ProductUrlImportService : IProductUrlImportService
     private readonly ISafeExternalHttpClient _externalHttpClient;
     private readonly IImageHelper _imageHelper;
     private readonly IMemoryCache _memoryCache;
+    private readonly ILogger<ProductUrlImportService>? _logger;
 
     public ProductUrlImportService(
         ISafeExternalHttpClient externalHttpClient,
         IImageHelper imageHelper,
-        IMemoryCache memoryCache)
+        IMemoryCache memoryCache,
+        ILogger<ProductUrlImportService>? logger = null)
     {
         _externalHttpClient = externalHttpClient ?? throw new ArgumentNullException(nameof(externalHttpClient));
         _imageHelper = imageHelper ?? throw new ArgumentNullException(nameof(imageHelper));
         _memoryCache = memoryCache ?? throw new ArgumentNullException(nameof(memoryCache));
+        _logger = logger;
     }
 
     public async Task<ImportProductFromUrlResponseDto> ImportFromUrlAsync(
@@ -78,6 +83,20 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         var normalizedCacheUrl = NormalizeUrlForCacheKey(fetchUri);
         var cacheKey = BuildCacheKey(normalizedCacheUrl);
 
+        if (TryBuildClientSuppliedResponse(
+                request,
+                platform,
+                externalProductId,
+                externalVariantId,
+                out var clientSuppliedResult))
+        {
+            _memoryCache.Set(cacheKey, clientSuppliedResult, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = ImportCacheDuration
+            });
+            return clientSuppliedResult;
+        }
+
         if (_memoryCache.TryGetValue<ImportProductFromUrlResponseDto>(cacheKey, out var cached) && cached is not null)
         {
             return string.Equals(cached.ExternalVariantId, externalVariantId, StringComparison.Ordinal)
@@ -85,11 +104,50 @@ public sealed class ProductUrlImportService : IProductUrlImportService
                 : cached with { ExternalVariantId = externalVariantId };
         }
 
-        var response = await _externalHttpClient.GetAsync(
-            fetchUri,
-            maxBytes,
-            acceptHeader,
-            cancellationToken);
+        SafeExternalHttpResponse response;
+        try
+        {
+            response = await _externalHttpClient.GetAsync(
+                fetchUri,
+                maxBytes,
+                acceptHeader,
+                cancellationToken);
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger?.LogWarning(
+                ex,
+                "External product URL fetch failed for platform {Platform} ({FetchUri}) with status {StatusCode}.",
+                platform,
+                fetchUri,
+                ex.StatusCode);
+
+            if (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
+            {
+                throw new HttpRequestException(
+                    $"سایت مقصد ({fetchUri.DnsSafeHost}) دسترسی خودکار از سمت سرور را محدود کرده است (کد {(int)ex.StatusCode.Value}). لطفاً از ارسال مستقیم JSON/HTML صفحه محصول یا ثبت دستی استفاده کنید.",
+                    ex,
+                    ex.StatusCode);
+            }
+
+            if (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            {
+                throw new HttpRequestException(
+                    $"محصول یا صفحه مورد نظر در سایت مقصد ({fetchUri.DnsSafeHost}) یافت نشد (کد {(int)ex.StatusCode.Value}).",
+                    ex,
+                    ex.StatusCode);
+            }
+
+            if (ex.StatusCode == HttpStatusCode.TooManyRequests)
+            {
+                throw new HttpRequestException(
+                    $"سایت مقصد ({fetchUri.DnsSafeHost}) به‌دلیل محدودیت نرخ درخواست پاسخ نداد (کد ۴۲۹). لطفاً کمی بعد دوباره تلاش کنید.",
+                    ex,
+                    ex.StatusCode);
+            }
+
+            throw;
+        }
 
         var (contentType, payload) = ParseFetchedPayload(platform, response);
         var result = new ImportProductFromUrlResponseDto
@@ -107,6 +165,56 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         });
 
         return result;
+    }
+
+    private static bool TryBuildClientSuppliedResponse(
+        ImportProductFromUrlRequestDto request,
+        string platform,
+        string? externalProductId,
+        string? externalVariantId,
+        out ImportProductFromUrlResponseDto result)
+    {
+        result = null!;
+
+        if (request.RawPayload is { ValueKind: not JsonValueKind.Null and not JsonValueKind.Undefined } jsonPayload)
+        {
+            var rawJsonText = jsonPayload.GetRawText();
+            if (Encoding.UTF8.GetByteCount(rawJsonText) > MaxJsonBytes)
+                throw new ArgumentException("حجم JSON ارسالی بیش از سقف مجاز (۸ مگابایت) است.");
+
+            result = new ImportProductFromUrlResponseDto
+            {
+                Platform = platform,
+                ContentType = "application/json",
+                RawPayload = jsonPayload.Clone(),
+                ExternalProductId = externalProductId,
+                ExternalVariantId = externalVariantId
+            };
+            return true;
+        }
+
+        if (!string.IsNullOrWhiteSpace(request.RawHtml))
+        {
+            var rawBytes = Encoding.UTF8.GetBytes(request.RawHtml.Trim());
+            if (rawBytes.Length > MaxHtmlBytes)
+                throw new ArgumentException("حجم محتوای ارسالی بیش از سقف مجاز (۵ مگابایت) است.");
+
+            var (contentType, payload) = ParseFetchedPayload(
+                platform,
+                new SafeExternalHttpResponse(HttpStatusCode.OK, "text/html", rawBytes, new Uri("https://client-supplied.invalid/")));
+
+            result = new ImportProductFromUrlResponseDto
+            {
+                Platform = platform,
+                ContentType = contentType,
+                RawPayload = payload,
+                ExternalProductId = externalProductId,
+                ExternalVariantId = externalVariantId
+            };
+            return true;
+        }
+
+        return false;
     }
 
     public async Task<SavedImageResult> UploadMediaFromUrlAsync(

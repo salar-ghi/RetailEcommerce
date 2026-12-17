@@ -1,4 +1,5 @@
 using System.ComponentModel.DataAnnotations;
+using System.Text.Json;
 using System.Text.Json.Serialization;
 
 namespace Application.DTOs;
@@ -16,6 +17,12 @@ public sealed record ImportProductFromUrlRequestDto
 
     /// <summary>e.g. "73610868" from ?variant_id=73610868</summary>
     public string? ExternalVariantId { get; init; }
+
+    /// <summary>Optional pre-fetched JSON payload provided by the client when remote edge blocks server requests (HTTP 403).</summary>
+    public JsonElement? RawPayload { get; init; }
+
+    /// <summary>Optional pre-fetched HTML/JSON text provided by the client as a fallback.</summary>
+    public string? RawHtml { get; init; }
 }
 
 public sealed record ImportProductFromUrlResponseDto
