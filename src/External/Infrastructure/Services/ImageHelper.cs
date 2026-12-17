@@ -1,4 +1,5 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
 using System.Text;
 using System.Xml;
 using Microsoft.AspNetCore.Http;
@@ -10,6 +11,8 @@ public class ImageHelper : IImageHelper
     private const float DefaultWebpQuality = 75f;
     private const int DefaultThumbnailMaxSize = 400;
     private const long MaxUploadFileSizeBytes = 10 * 1024 * 1024; // 10 MB
+    private static readonly ConcurrentDictionary<string, SemaphoreSlim> FolderWriteLocks =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
     private static readonly Regex DataUrlRegex = new(
         @"^data:(?<mime>[a-z0-9.+-]+/[a-z0-9.+-]+)?(?:;[^;,]+)*;base64,(?<data>.+)$",
@@ -359,39 +362,49 @@ public class ImageHelper : IImageHelper
         var folderPath = ResolvePathInsideRoot(webRoot, normalizedSubFolder);
         Directory.CreateDirectory(folderPath);
 
-        var existingRelativePath = await FindExistingImagePathAsync(
-            folderPath,
-            normalizedSubFolder,
-            parsedImage.Bytes,
-            parsedImage.Hash,
-            parsedImage.Extension,
-            imagePrefix);
-
-        string relativeUrl;
-        if (existingRelativePath != null)
+        // Serialize disk enumeration/writes per target folder so concurrent batch image uploads cannot race.
+        var folderLock = FolderWriteLocks.GetOrAdd(folderPath, _ => new SemaphoreSlim(1, 1));
+        await folderLock.WaitAsync();
+        try
         {
-            relativeUrl = existingRelativePath;
-        }
-        else
-        {
-            var fileName = $"{imagePrefix}-{parsedImage.Hash}{parsedImage.Extension}";
-            var filePath = Path.Combine(folderPath, fileName);
+            var existingRelativePath = await FindExistingImagePathAsync(
+                folderPath,
+                normalizedSubFolder,
+                parsedImage.Bytes,
+                parsedImage.Hash,
+                parsedImage.Extension,
+                imagePrefix);
 
-            if (!File.Exists(filePath))
+            string relativeUrl;
+            if (existingRelativePath != null)
             {
-                await File.WriteAllBytesAsync(filePath, parsedImage.Bytes);
+                relativeUrl = existingRelativePath;
+            }
+            else
+            {
+                var fileName = $"{imagePrefix}-{parsedImage.Hash}{parsedImage.Extension}";
+                var filePath = Path.Combine(folderPath, fileName);
+
+                if (!File.Exists(filePath))
+                {
+                    await File.WriteAllBytesAsync(filePath, parsedImage.Bytes);
+                }
+
+                relativeUrl = BuildRelativePath(normalizedSubFolder, fileName);
             }
 
-            relativeUrl = BuildRelativePath(normalizedSubFolder, fileName);
-        }
+            string? thumbUrl = null;
+            if (options.GenerateThumbnail && parsedImage.ThumbnailBytes != null)
+            {
+                thumbUrl = await EnsureThumbnailFileForExistingAsync(relativeUrl, parsedImage.ThumbnailBytes);
+            }
 
-        string? thumbUrl = null;
-        if (options.GenerateThumbnail && parsedImage.ThumbnailBytes != null)
+            return new SavedImageResult(relativeUrl, thumbUrl);
+        }
+        finally
         {
-            thumbUrl = await EnsureThumbnailFileForExistingAsync(relativeUrl, parsedImage.ThumbnailBytes);
+            folderLock.Release();
         }
-
-        return new SavedImageResult(relativeUrl, thumbUrl);
     }
 
     private async Task<string?> EnsureThumbnailFileForExistingAsync(string relativeUrl, byte[] thumbnailBytes)

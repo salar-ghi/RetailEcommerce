@@ -171,6 +171,79 @@ public class MediaController : ControllerBase
         }
     }
 
+    [Authorize]
+    [HttpPost("upload-batch-from-urls")]
+    public async Task<IActionResult> UploadBatchFromUrls(
+        [FromBody] UploadMediaBatchFromUrlsRequestDto? request,
+        [FromServices] IProductUrlImportService importService,
+        [FromServices] IUserService userService,
+        [FromServices] ICurrentUserService? currentUserService = null,
+        CancellationToken cancellationToken = default)
+    {
+        var hasUrls = request is not null &&
+                      ((request.Items?.Any(i => i is not null && !string.IsNullOrWhiteSpace(i.ImageUrl)) ?? false) ||
+                       (request.ImageUrls?.Any(u => !string.IsNullOrWhiteSpace(u)) ?? false) ||
+                       (request.Urls?.Any(u => !string.IsNullOrWhiteSpace(u)) ?? false));
+
+        if (!hasUrls)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = "حداقل یک آدرس تصویر خارجی الزامی است.",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+
+        var permissionPairs = new List<(string? EntityType, string? Folder)>
+        {
+            (request!.EntityType, request.Folder)
+        };
+        if (request.Items is { Count: > 0 })
+        {
+            foreach (var item in request.Items)
+            {
+                if (item is not null && !string.IsNullOrWhiteSpace(item.ImageUrl))
+                {
+                    permissionPairs.Add((
+                        string.IsNullOrWhiteSpace(item.EntityType) ? request.EntityType : item.EntityType,
+                        string.IsNullOrWhiteSpace(item.Folder) ? request.Folder : item.Folder));
+                }
+            }
+        }
+
+        foreach (var (entityType, folder) in permissionPairs.Distinct())
+        {
+            var acceptedPermissions = ResolveRequiredMediaPermissions(entityType, folder);
+            var denied = await PermissionAuthorizationHelper.RequireAnyPermissionAsync(
+                this,
+                userService,
+                currentUserService,
+                acceptedPermissions);
+            if (denied != null)
+                return denied;
+        }
+
+        try
+        {
+            var result = await importService.UploadMediaBatchFromUrlsAsync(request, cancellationToken);
+            return Ok(result);
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = ex.Message,
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+    }
+
     private static string[] ResolveRequiredMediaPermissions(string? entityType, string? folder)
     {
         var normalizedEntity = entityType?.Trim().ToLowerInvariant() ?? string.Empty;

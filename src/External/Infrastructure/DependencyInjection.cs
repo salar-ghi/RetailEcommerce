@@ -2,6 +2,7 @@ using Infrastructure.Persistence;
 using Infrastructure.Services;
 using Mapster;
 using MapsterMapper;
+using Microsoft.Extensions.Options;
 
 namespace Infrastructure;
 public static class DependencyInjection
@@ -151,12 +152,34 @@ public static class DependencyInjection
         services.AddScoped<RedisCacheService>();
 
         services.AddScoped<IImageHelper, ImageHelper>();
-        services.AddHttpClient(SafeExternalHttpClient.HttpClientName, SafeExternalHttpClient.ConfigureClient)
-            .ConfigurePrimaryHttpMessageHandler(SafeExternalHttpClient.CreateSocketsHttpHandler);
+        services.Configure<CatalogImportOptions>(configuration.GetSection(CatalogImportOptions.SectionName));
+        services.AddHttpClient(SafeExternalHttpClient.HttpClientName, (sp, client) =>
+            {
+                var options = sp.GetRequiredService<IOptions<CatalogImportOptions>>().Value;
+                SafeExternalHttpClient.ConfigureClient(client, options);
+            })
+            .ConfigurePrimaryHttpMessageHandler(sp =>
+            {
+                var options = sp.GetRequiredService<IOptions<CatalogImportOptions>>().Value;
+                return SafeExternalHttpClient.CreateSocketsHttpHandler(options);
+            });
+        services.AddHttpClient(ProductUrlImportService.ScraperWorkerHttpClientName, (sp, client) =>
+        {
+            var options = sp.GetRequiredService<IOptions<CatalogImportOptions>>().Value;
+            var timeoutSeconds = options.TimeoutSeconds > 0 ? Math.Clamp(options.TimeoutSeconds, 5, 120) : 15;
+            client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
+        });
         services.AddScoped<ISafeExternalHttpClient>(sp =>
         {
             var factory = sp.GetRequiredService<System.Net.Http.IHttpClientFactory>();
-            return new SafeExternalHttpClient(factory.CreateClient(SafeExternalHttpClient.HttpClientName));
+            var options = sp.GetRequiredService<IOptions<CatalogImportOptions>>();
+            var logger = sp.GetService<ILogger<SafeExternalHttpClient>>();
+            return new SafeExternalHttpClient(
+                factory.CreateClient(SafeExternalHttpClient.HttpClientName),
+                dnsResolver: null,
+                options: options,
+                logger: logger);
         });
         services.AddScoped<IProductUrlImportService, ProductUrlImportService>();
         services.AddSingleton<IActivityIngestionQueue>(_ =>

@@ -1,20 +1,47 @@
 using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
+using System.Net.Http;
 using System.Security.Cryptography;
 using System.Text;
+using System.Text.Json;
+using System.Text.RegularExpressions;
 using Application.Common;
+using Application.Configuration;
 using Application.DTOs;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Infrastructure.Services;
 
 public sealed class ProductUrlImportService : IProductUrlImportService
 {
-    public const int MaxHtmlBytes = 5 * 1024 * 1024;  // 5 MB
-    public const int MaxJsonBytes = 8 * 1024 * 1024;  // 8 MB
+    public const string ScraperWorkerHttpClientName = "CatalogScraperWorkerClient";
+    public const int MaxHtmlBytes = 5 * 1024 * 1024;   // 5 MB
+    public const int MaxJsonBytes = 8 * 1024 * 1024;   // 8 MB
     public const int MaxImageBytes = 10 * 1024 * 1024; // 10 MB
+    public const int MaxBatchImageConcurrency = 4;
+    public const int MaxBatchImageCount = 40;
     public static readonly TimeSpan ImportCacheDuration = TimeSpan.FromMinutes(30);
+
+    public const string StrategyDigikalaV2Api = "digikala-v2-api";
+    public const string StrategyDigikalaHtml = "digikala-html";
+    public const string StrategyDigikalaHtmlNextData = "digikala-html-next-data";
+    public const string StrategyDigikalaHtmlJsonLd = "digikala-html-json-ld";
+    public const string StrategyScraperWorker = "scraper-worker";
+    public const string StrategyDirectHttp = "direct-http";
+    public const string StrategyClientPayload = "client-payload";
+    public const string StrategyClientHtml = "client-html";
+
+    private static readonly JsonSerializerOptions WorkerJsonOptions = new(JsonSerializerDefaults.Web);
+
+    private static readonly Lazy<HttpClient> FallbackWorkerHttpClient = new(() => new HttpClient(new SocketsHttpHandler
+    {
+        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+        UseCookies = false
+    }));
 
     private static readonly Regex DigikalaProductIdRegex = new(
         @"dkp-(?<id>\d{1,20})",
@@ -37,17 +64,23 @@ public sealed class ProductUrlImportService : IProductUrlImportService
     private readonly IImageHelper _imageHelper;
     private readonly IMemoryCache _memoryCache;
     private readonly ILogger<ProductUrlImportService>? _logger;
+    private readonly CatalogImportOptions _options;
+    private readonly IHttpClientFactory? _httpClientFactory;
 
     public ProductUrlImportService(
         ISafeExternalHttpClient externalHttpClient,
         IImageHelper imageHelper,
         IMemoryCache memoryCache,
-        ILogger<ProductUrlImportService>? logger = null)
+        ILogger<ProductUrlImportService>? logger = null,
+        IOptions<CatalogImportOptions>? options = null,
+        IHttpClientFactory? httpClientFactory = null)
     {
         _externalHttpClient = externalHttpClient ?? throw new ArgumentNullException(nameof(externalHttpClient));
         _imageHelper = imageHelper ?? throw new ArgumentNullException(nameof(imageHelper));
         _memoryCache = memoryCache ?? throw new ArgumentNullException(nameof(memoryCache));
         _logger = logger;
+        _options = options?.Value ?? new CatalogImportOptions();
+        _httpClientFactory = httpClientFactory;
     }
 
     public async Task<ImportProductFromUrlResponseDto> ImportFromUrlAsync(
@@ -63,24 +96,11 @@ public sealed class ProductUrlImportService : IProductUrlImportService
             ? TryExtractQueryParam(sourceUri, "variant_id")
             : request.ExternalVariantId.Trim();
 
-        Uri fetchUri;
-        int maxBytes;
-        string acceptHeader;
+        var cacheTargetUri = platform == "digikala" && !string.IsNullOrEmpty(externalProductId)
+            ? new Uri($"https://api.digikala.com/v2/product/{externalProductId}/")
+            : StripFragment(sourceUri);
 
-        if (platform == "digikala" && !string.IsNullOrEmpty(externalProductId))
-        {
-            fetchUri = new Uri($"https://api.digikala.com/v2/product/{externalProductId}/");
-            maxBytes = MaxJsonBytes;
-            acceptHeader = "application/json, text/plain;q=0.8";
-        }
-        else
-        {
-            fetchUri = StripFragment(sourceUri);
-            maxBytes = MaxHtmlBytes;
-            acceptHeader = "application/json, text/html, application/xhtml+xml;q=0.9";
-        }
-
-        var normalizedCacheUrl = NormalizeUrlForCacheKey(fetchUri);
+        var normalizedCacheUrl = NormalizeUrlForCacheKey(cacheTargetUri);
         var cacheKey = BuildCacheKey(normalizedCacheUrl);
 
         if (TryBuildClientSuppliedResponse(
@@ -90,10 +110,7 @@ public sealed class ProductUrlImportService : IProductUrlImportService
                 externalVariantId,
                 out var clientSuppliedResult))
         {
-            _memoryCache.Set(cacheKey, clientSuppliedResult, new MemoryCacheEntryOptions
-            {
-                AbsoluteExpirationRelativeToNow = ImportCacheDuration
-            });
+            CacheImportResponse(cacheKey, clientSuppliedResult);
             return clientSuppliedResult;
         }
 
@@ -101,20 +118,324 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         {
             return string.Equals(cached.ExternalVariantId, externalVariantId, StringComparison.Ordinal)
                 ? cached
-                : cached with { ExternalVariantId = externalVariantId };
+                : cached with
+                {
+                    ExternalVariantId = externalVariantId,
+                    NormalizedProduct = DigikalaPayloadExtractor.ApplySelectedVariant(
+                        cached.NormalizedProduct,
+                        externalVariantId)
+                };
         }
 
-        SafeExternalHttpResponse response;
+        ImportProductFromUrlResponseDto result;
+        if (platform == "digikala" && !string.IsNullOrEmpty(externalProductId))
+        {
+            result = await ImportDigikalaWithStrategiesAsync(
+                sourceUri,
+                externalProductId,
+                externalVariantId,
+                cancellationToken);
+        }
+        else
+        {
+            result = await ImportGenericOrFallbackAsync(
+                sourceUri,
+                platform,
+                externalProductId,
+                externalVariantId,
+                cancellationToken);
+        }
+
+        CacheImportResponse(cacheKey, result);
+        return result;
+    }
+
+    private async Task<ImportProductFromUrlResponseDto> ImportDigikalaWithStrategiesAsync(
+        Uri sourceUri,
+        string externalProductId,
+        string? externalVariantId,
+        CancellationToken cancellationToken)
+    {
+        var tracker = new StrategyAttemptTracker();
+
+        // Strategy 1 (Primary): Digikala v2 Product API
+        var apiUri = new Uri($"https://api.digikala.com/v2/product/{externalProductId}/");
+        var strategy1Result = await TryExecuteDigikalaApiStrategyAsync(
+            apiUri,
+            externalProductId,
+            externalVariantId,
+            tracker,
+            cancellationToken);
+
+        if (strategy1Result is not null)
+            return strategy1Result;
+
+        if (tracker.IsHardNotFound)
+            throw tracker.BuildException();
+
+        // Strategy 2 (Fallback — HTML / __NEXT_DATA__ / JSON-LD)
+        var htmlUri = new Uri($"https://www.digikala.com/product/dkp-{externalProductId}/");
+        var strategy2Result = await TryExecuteDigikalaHtmlStrategyAsync(
+            htmlUri,
+            externalProductId,
+            externalVariantId,
+            tracker,
+            cancellationToken);
+
+        if (strategy2Result is not null)
+            return strategy2Result;
+
+        // Strategy 3 (Fallback — Optional Headless/Edge Worker)
+        if (IsScraperWorkerConfigured())
+        {
+            var strategy3Result = await TryExecuteScraperWorkerStrategyAsync(
+                StripFragment(sourceUri),
+                "digikala",
+                externalProductId,
+                externalVariantId,
+                tracker,
+                cancellationToken);
+
+            if (strategy3Result is not null)
+                return strategy3Result;
+        }
+
+        throw tracker.BuildException();
+    }
+
+    private async Task<ImportProductFromUrlResponseDto?> TryExecuteDigikalaApiStrategyAsync(
+        Uri apiUri,
+        string externalProductId,
+        string? externalVariantId,
+        StrategyAttemptTracker tracker,
+        CancellationToken cancellationToken)
+    {
         try
         {
-            response = await _externalHttpClient.GetAsync(
-                fetchUri,
-                maxBytes,
-                acceptHeader,
+            var response = await _externalHttpClient.GetAsync(
+                apiUri,
+                MaxJsonBytes,
+                "application/json, text/plain;q=0.8",
                 cancellationToken);
+
+            var (contentType, payload) = ParseFetchedPayload("digikala", response);
+            if (payload is JsonElement rootElement &&
+                DigikalaPayloadExtractor.HasDigikalaProductNode(rootElement))
+            {
+                var normalized = DigikalaPayloadExtractor.ExtractFromDigikalaJson(
+                    rootElement,
+                    externalProductId,
+                    externalVariantId);
+
+                return new ImportProductFromUrlResponseDto
+                {
+                    Platform = "digikala",
+                    ContentType = contentType,
+                    RawPayload = rootElement,
+                    ExternalProductId = externalProductId,
+                    ExternalVariantId = externalVariantId,
+                    FetchStrategy = StrategyDigikalaV2Api,
+                    NormalizedProduct = normalized
+                };
+            }
+
+            _logger?.LogWarning(
+                "Digikala Strategy 1 ({ApiUri}) returned HTTP {StatusCode} without data.product; falling back.",
+                apiUri,
+                (int)response.StatusCode);
+
+            tracker.RecordFailure(
+                StrategyDigikalaV2Api,
+                apiUri.DnsSafeHost,
+                HttpStatusCode.BadGateway,
+                isTimeout: false,
+                "missing data.product in v2 API response",
+                preserveExistingStatusIfSet: false);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger?.LogWarning(ex, "Digikala Strategy 1 ({ApiUri}) timed out.", apiUri);
+            tracker.RecordFailure(StrategyDigikalaV2Api, apiUri.DnsSafeHost, HttpStatusCode.GatewayTimeout, isTimeout: true, "timeout");
+        }
+        catch (TimeoutException ex)
+        {
+            _logger?.LogWarning(ex, "Digikala Strategy 1 ({ApiUri}) timed out.", apiUri);
+            tracker.RecordFailure(StrategyDigikalaV2Api, apiUri.DnsSafeHost, HttpStatusCode.GatewayTimeout, isTimeout: true, "timeout");
         }
         catch (HttpRequestException ex)
         {
+            _logger?.LogWarning(
+                ex,
+                "Digikala Strategy 1 ({ApiUri}) failed with status {StatusCode}.",
+                apiUri,
+                ex.StatusCode);
+
+            var isNotFound = ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone;
+            tracker.RecordFailure(
+                StrategyDigikalaV2Api,
+                apiUri.DnsSafeHost,
+                ex.StatusCode,
+                isTimeout: false,
+                ex.StatusCode.HasValue ? $"HTTP {(int)ex.StatusCode.Value}" : ex.Message,
+                isHardNotFound: isNotFound);
+        }
+
+        return null;
+    }
+
+    private async Task<ImportProductFromUrlResponseDto?> TryExecuteDigikalaHtmlStrategyAsync(
+        Uri htmlUri,
+        string externalProductId,
+        string? externalVariantId,
+        StrategyAttemptTracker tracker,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var response = await _externalHttpClient.GetAsync(
+                htmlUri,
+                MaxHtmlBytes,
+                "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
+                cancellationToken);
+
+            var html = DecodeUtf8WithoutBom(response.BodyBytes);
+            if (DigikalaPayloadExtractor.TryExtractFromHtml(
+                    html,
+                    externalProductId,
+                    externalVariantId,
+                    out var htmlStrategy,
+                    out var normalizedRawPayload,
+                    out var normalizedProduct))
+            {
+                return new ImportProductFromUrlResponseDto
+                {
+                    Platform = "digikala",
+                    ContentType = "application/json",
+                    RawPayload = normalizedRawPayload,
+                    ExternalProductId = externalProductId,
+                    ExternalVariantId = externalVariantId,
+                    FetchStrategy = htmlStrategy,
+                    NormalizedProduct = normalizedProduct
+                };
+            }
+
+            _logger?.LogWarning(
+                "Digikala Strategy 2 ({HtmlUri}) returned HTML without __NEXT_DATA__ or JSON-LD Product data.",
+                htmlUri);
+
+            tracker.RecordFailure(
+                StrategyDigikalaHtml,
+                htmlUri.DnsSafeHost,
+                HttpStatusCode.BadGateway,
+                isTimeout: false,
+                "HTML lacked __NEXT_DATA__ and JSON-LD Product",
+                preserveExistingStatusIfSet: true);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            _logger?.LogWarning(ex, "Digikala Strategy 2 ({HtmlUri}) timed out.", htmlUri);
+            tracker.RecordFailure(StrategyDigikalaHtml, htmlUri.DnsSafeHost, HttpStatusCode.GatewayTimeout, isTimeout: true, "timeout");
+        }
+        catch (TimeoutException ex)
+        {
+            _logger?.LogWarning(ex, "Digikala Strategy 2 ({HtmlUri}) timed out.", htmlUri);
+            tracker.RecordFailure(StrategyDigikalaHtml, htmlUri.DnsSafeHost, HttpStatusCode.GatewayTimeout, isTimeout: true, "timeout");
+        }
+        catch (HttpRequestException ex)
+        {
+            _logger?.LogWarning(
+                ex,
+                "Digikala Strategy 2 ({HtmlUri}) failed with status {StatusCode}.",
+                htmlUri,
+                ex.StatusCode);
+
+            tracker.RecordFailure(
+                StrategyDigikalaHtml,
+                htmlUri.DnsSafeHost,
+                ex.StatusCode,
+                isTimeout: false,
+                ex.StatusCode.HasValue ? $"HTTP {(int)ex.StatusCode.Value}" : ex.Message);
+        }
+
+        return null;
+    }
+
+    private async Task<ImportProductFromUrlResponseDto> ImportGenericOrFallbackAsync(
+        Uri sourceUri,
+        string platform,
+        string? externalProductId,
+        string? externalVariantId,
+        CancellationToken cancellationToken)
+    {
+        var fetchUri = StripFragment(sourceUri);
+        var tracker = new StrategyAttemptTracker();
+
+        try
+        {
+            var response = await _externalHttpClient.GetAsync(
+                fetchUri,
+                MaxHtmlBytes,
+                "application/json, text/html, application/xhtml+xml;q=0.9",
+                cancellationToken);
+
+            var (contentType, payload) = ParseFetchedPayload(platform, response);
+            NormalizedImportedProductDto? normalized = null;
+            var fetchStrategy = StrategyDirectHttp;
+
+            if (platform == "digikala" && payload is string htmlText &&
+                DigikalaPayloadExtractor.TryExtractFromHtml(
+                    htmlText,
+                    externalProductId,
+                    externalVariantId,
+                    out var extractedStrategy,
+                    out var extractedPayload,
+                    out var extractedProduct))
+            {
+                contentType = "application/json";
+                payload = extractedPayload;
+                normalized = extractedProduct;
+                fetchStrategy = extractedStrategy;
+            }
+            else if (payload is JsonElement jsonEl)
+            {
+                normalized = DigikalaPayloadExtractor.ExtractFromWorkerOrDigikalaJson(
+                    jsonEl,
+                    externalProductId,
+                    externalVariantId);
+            }
+
+            return new ImportProductFromUrlResponseDto
+            {
+                Platform = platform,
+                ContentType = contentType,
+                RawPayload = payload,
+                ExternalProductId = externalProductId,
+                ExternalVariantId = externalVariantId,
+                FetchStrategy = fetchStrategy,
+                NormalizedProduct = normalized
+            };
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested)
+        {
+            tracker.RecordFailure(StrategyDirectHttp, fetchUri.DnsSafeHost, HttpStatusCode.GatewayTimeout, isTimeout: true, "timeout");
+            _logger?.LogWarning(ex, "External fetch ({FetchUri}) timed out.", fetchUri);
+        }
+        catch (TimeoutException ex)
+        {
+            tracker.RecordFailure(StrategyDirectHttp, fetchUri.DnsSafeHost, HttpStatusCode.GatewayTimeout, isTimeout: true, "timeout");
+            _logger?.LogWarning(ex, "External fetch ({FetchUri}) timed out.", fetchUri);
+        }
+        catch (HttpRequestException ex)
+        {
+            var isNotFound = ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone;
+            tracker.RecordFailure(
+                StrategyDirectHttp,
+                fetchUri.DnsSafeHost,
+                ex.StatusCode,
+                isTimeout: false,
+                ex.StatusCode.HasValue ? $"HTTP {(int)ex.StatusCode.Value}" : ex.Message,
+                isHardNotFound: isNotFound);
+
             _logger?.LogWarning(
                 ex,
                 "External product URL fetch failed for platform {Platform} ({FetchUri}) with status {StatusCode}.",
@@ -122,49 +443,145 @@ public sealed class ProductUrlImportService : IProductUrlImportService
                 fetchUri,
                 ex.StatusCode);
 
-            if (ex.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
-            {
-                throw new HttpRequestException(
-                    $"سایت مقصد ({fetchUri.DnsSafeHost}) دسترسی خودکار از سمت سرور را محدود کرده است (کد {(int)ex.StatusCode.Value}). لطفاً از ارسال مستقیم JSON/HTML صفحه محصول یا ثبت دستی استفاده کنید.",
-                    ex,
-                    ex.StatusCode);
-            }
-
-            if (ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.Gone)
-            {
-                throw new HttpRequestException(
-                    $"محصول یا صفحه مورد نظر در سایت مقصد ({fetchUri.DnsSafeHost}) یافت نشد (کد {(int)ex.StatusCode.Value}).",
-                    ex,
-                    ex.StatusCode);
-            }
-
-            if (ex.StatusCode == HttpStatusCode.TooManyRequests)
-            {
-                throw new HttpRequestException(
-                    $"سایت مقصد ({fetchUri.DnsSafeHost}) به‌دلیل محدودیت نرخ درخواست پاسخ نداد (کد ۴۲۹). لطفاً کمی بعد دوباره تلاش کنید.",
-                    ex,
-                    ex.StatusCode);
-            }
-
-            throw;
+            if (isNotFound)
+                throw tracker.BuildException();
         }
 
-        var (contentType, payload) = ParseFetchedPayload(platform, response);
-        var result = new ImportProductFromUrlResponseDto
+        if (IsScraperWorkerConfigured())
         {
-            Platform = platform,
-            ContentType = contentType,
-            RawPayload = payload,
-            ExternalProductId = externalProductId,
-            ExternalVariantId = externalVariantId
-        };
+            var workerResult = await TryExecuteScraperWorkerStrategyAsync(
+                fetchUri,
+                platform,
+                externalProductId,
+                externalVariantId,
+                tracker,
+                cancellationToken);
 
+            if (workerResult is not null)
+                return workerResult;
+        }
+
+        throw tracker.BuildException();
+    }
+
+    private async Task<ImportProductFromUrlResponseDto?> TryExecuteScraperWorkerStrategyAsync(
+        Uri targetUrl,
+        string platform,
+        string? externalProductId,
+        string? externalVariantId,
+        StrategyAttemptTracker tracker,
+        CancellationToken cancellationToken)
+    {
+        if (!Uri.TryCreate(_options.ScraperWorkerUrl?.Trim(), UriKind.Absolute, out var workerUri) ||
+            (workerUri.Scheme != Uri.UriSchemeHttp && workerUri.Scheme != Uri.UriSchemeHttps))
+        {
+            tracker.RecordFailure(
+                StrategyScraperWorker,
+                "scraper-worker",
+                HttpStatusCode.BadGateway,
+                isTimeout: false,
+                "invalid ScraperWorkerUrl configuration",
+                preserveExistingStatusIfSet: true);
+            return null;
+        }
+
+        try
+        {
+            var client = _httpClientFactory?.CreateClient(ScraperWorkerHttpClientName) ?? FallbackWorkerHttpClient.Value;
+            var payloadObject = new
+            {
+                url = targetUrl.AbsoluteUri,
+                platform,
+                externalProductId,
+                externalVariantId
+            };
+
+            using var request = new HttpRequestMessage(HttpMethod.Post, workerUri)
+            {
+                Content = new StringContent(
+                    JsonSerializer.Serialize(payloadObject, WorkerJsonOptions),
+                    Encoding.UTF8,
+                    "application/json")
+            };
+            request.Headers.TryAddWithoutValidation("Accept", "application/json");
+
+            if (!string.IsNullOrWhiteSpace(_options.ScraperWorkerApiKey))
+                request.Headers.TryAddWithoutValidation("X-API-Key", _options.ScraperWorkerApiKey.Trim());
+
+            var timeoutSeconds = _options.TimeoutSeconds > 0 ? Math.Clamp(_options.TimeoutSeconds, 5, 120) : 15;
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(TimeSpan.FromSeconds(timeoutSeconds));
+
+            using var response = await client.SendAsync(
+                request,
+                HttpCompletionOption.ResponseHeadersRead,
+                timeoutCts.Token);
+
+            if (!response.IsSuccessStatusCode)
+            {
+                tracker.RecordFailure(
+                    StrategyScraperWorker,
+                    workerUri.DnsSafeHost,
+                    response.StatusCode,
+                    isTimeout: false,
+                    $"worker HTTP {(int)response.StatusCode}");
+                return null;
+            }
+
+            var bytes = await ReadContentWithLimitAsync(response.Content, MaxJsonBytes, timeoutCts.Token);
+            using var doc = JsonDocument.Parse(bytes);
+            var root = doc.RootElement.Clone();
+
+            var normalized = DigikalaPayloadExtractor.ExtractFromWorkerOrDigikalaJson(
+                root,
+                externalProductId,
+                externalVariantId);
+
+            return new ImportProductFromUrlResponseDto
+            {
+                Platform = platform,
+                ContentType = "application/json",
+                RawPayload = root,
+                ExternalProductId = normalized?.ExternalProductId ?? externalProductId,
+                ExternalVariantId = externalVariantId,
+                FetchStrategy = StrategyScraperWorker,
+                NormalizedProduct = normalized
+            };
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException ex)
+        {
+            _logger?.LogWarning(ex, "Scraper worker Strategy 3 ({WorkerUri}) timed out.", workerUri);
+            tracker.RecordFailure(StrategyScraperWorker, workerUri.DnsSafeHost, HttpStatusCode.GatewayTimeout, isTimeout: true, "worker timeout");
+            return null;
+        }
+        catch (TimeoutException ex)
+        {
+            _logger?.LogWarning(ex, "Scraper worker Strategy 3 ({WorkerUri}) timed out.", workerUri);
+            tracker.RecordFailure(StrategyScraperWorker, workerUri.DnsSafeHost, HttpStatusCode.GatewayTimeout, isTimeout: true, "worker timeout");
+            return null;
+        }
+        catch (Exception ex) when (ex is HttpRequestException or JsonException or ArgumentException)
+        {
+            _logger?.LogWarning(ex, "Scraper worker Strategy 3 ({WorkerUri}) failed.", workerUri);
+            var status = ex is HttpRequestException hre ? hre.StatusCode : HttpStatusCode.BadGateway;
+            tracker.RecordFailure(StrategyScraperWorker, workerUri.DnsSafeHost, status, isTimeout: false, ex.Message);
+            return null;
+        }
+    }
+
+    private bool IsScraperWorkerConfigured() =>
+        !string.IsNullOrWhiteSpace(_options.ScraperWorkerUrl);
+
+    private void CacheImportResponse(string cacheKey, ImportProductFromUrlResponseDto result)
+    {
         _memoryCache.Set(cacheKey, result, new MemoryCacheEntryOptions
         {
             AbsoluteExpirationRelativeToNow = ImportCacheDuration
         });
-
-        return result;
     }
 
     private static bool TryBuildClientSuppliedResponse(
@@ -182,22 +599,53 @@ public sealed class ProductUrlImportService : IProductUrlImportService
             if (Encoding.UTF8.GetByteCount(rawJsonText) > MaxJsonBytes)
                 throw new ArgumentException("حجم JSON ارسالی بیش از سقف مجاز (۸ مگابایت) است.");
 
+            var cloned = jsonPayload.Clone();
+            var normalized = DigikalaPayloadExtractor.ExtractFromWorkerOrDigikalaJson(
+                cloned,
+                externalProductId,
+                externalVariantId);
+
             result = new ImportProductFromUrlResponseDto
             {
                 Platform = platform,
                 ContentType = "application/json",
-                RawPayload = jsonPayload.Clone(),
+                RawPayload = cloned,
                 ExternalProductId = externalProductId,
-                ExternalVariantId = externalVariantId
+                ExternalVariantId = externalVariantId,
+                FetchStrategy = StrategyClientPayload,
+                NormalizedProduct = normalized
             };
             return true;
         }
 
         if (!string.IsNullOrWhiteSpace(request.RawHtml))
         {
-            var rawBytes = Encoding.UTF8.GetBytes(request.RawHtml.Trim());
+            var trimmedHtml = request.RawHtml.Trim();
+            var rawBytes = Encoding.UTF8.GetBytes(trimmedHtml);
             if (rawBytes.Length > MaxHtmlBytes)
                 throw new ArgumentException("حجم محتوای ارسالی بیش از سقف مجاز (۵ مگابایت) است.");
+
+            if (platform == "digikala" &&
+                DigikalaPayloadExtractor.TryExtractFromHtml(
+                    trimmedHtml,
+                    externalProductId,
+                    externalVariantId,
+                    out var extractedStrategy,
+                    out var extractedPayload,
+                    out var extractedProduct))
+            {
+                result = new ImportProductFromUrlResponseDto
+                {
+                    Platform = platform,
+                    ContentType = "application/json",
+                    RawPayload = extractedPayload,
+                    ExternalProductId = externalProductId,
+                    ExternalVariantId = externalVariantId,
+                    FetchStrategy = extractedStrategy,
+                    NormalizedProduct = extractedProduct
+                };
+                return true;
+            }
 
             var (contentType, payload) = ParseFetchedPayload(
                 platform,
@@ -209,7 +657,8 @@ public sealed class ProductUrlImportService : IProductUrlImportService
                 ContentType = contentType,
                 RawPayload = payload,
                 ExternalProductId = externalProductId,
-                ExternalVariantId = externalVariantId
+                ExternalVariantId = externalVariantId,
+                FetchStrategy = StrategyClientHtml
             };
             return true;
         }
@@ -223,14 +672,140 @@ public sealed class ProductUrlImportService : IProductUrlImportService
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        var imageUri = SafeExternalUrlValidator.ValidateUrl(request.ImageUrl);
-        var (subFolder, prefix, saveOptions) = ResolveRemoteMediaTarget(request.EntityType, request.Folder);
-
-        var response = await _externalHttpClient.GetAsync(
-            imageUri,
-            MaxImageBytes,
-            "image/webp,image/avif,image/apng,image/*,*/*;q=0.8",
+        var (saved, _) = await UploadSingleMediaInternalAsync(
+            request.ImageUrl,
+            request.EntityType,
+            request.Folder,
             cancellationToken);
+        return saved;
+    }
+
+    public async Task<UploadMediaBatchFromUrlsResponseDto> UploadMediaBatchFromUrlsAsync(
+        UploadMediaBatchFromUrlsRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        ArgumentNullException.ThrowIfNull(request);
+
+        var normalizedRequests = FlattenBatchRequests(request);
+        if (normalizedRequests.Count == 0)
+            throw new ArgumentException("حداقل یک آدرس تصویر الزامی است.");
+
+        if (normalizedRequests.Count > MaxBatchImageCount)
+        {
+            throw new ArgumentException(
+                $"تعداد تصاویر ارسالی در هر دسته نباید بیشتر از {MaxBatchImageCount} مورد باشد.");
+        }
+
+        // Validate target folder/entity options upfront so bad targets fail fast with 400
+        foreach (var item in normalizedRequests)
+            _ = ResolveRemoteMediaTarget(item.EntityType, item.Folder);
+
+        using var semaphore = new SemaphoreSlim(MaxBatchImageConcurrency, MaxBatchImageConcurrency);
+        var inFlight = new ConcurrentDictionary<string, Task<BatchDownloadOutcome>>(StringComparer.OrdinalIgnoreCase);
+
+        var itemTasks = normalizedRequests.Select(async item =>
+        {
+            var cleanedUrl = DigikalaPayloadExtractor.CleanDigikalaImageUrl(item.ImageUrl);
+            var dedupeKey = $"{item.EntityType.Trim().ToLowerInvariant()}|{item.Folder.Trim().ToLowerInvariant()}|{cleanedUrl}";
+
+            var outcomeTask = inFlight.GetOrAdd(dedupeKey, _ => ExecuteBoundedDownloadAsync(item, cleanedUrl, semaphore, cancellationToken));
+            var outcome = await outcomeTask;
+
+            return new UploadMediaBatchFromUrlItemResultDto
+            {
+                SourceUrl = item.ImageUrl,
+                CleanedUrl = outcome.CleanedUrl,
+                Success = outcome.Success,
+                Url = outcome.Saved?.Url,
+                ThumbUrl = outcome.Saved?.ThumbUrl,
+                Error = outcome.Error
+            };
+        });
+
+        var results = await Task.WhenAll(itemTasks);
+        var succeeded = results.Count(r => r.Success);
+
+        return new UploadMediaBatchFromUrlsResponseDto
+        {
+            TotalCount = results.Length,
+            SucceededCount = succeeded,
+            FailedCount = results.Length - succeeded,
+            Items = results
+        };
+    }
+
+    private async Task<BatchDownloadOutcome> ExecuteBoundedDownloadAsync(
+        UploadMediaFromUrlRequestDto item,
+        string cleanedUrl,
+        SemaphoreSlim semaphore,
+        CancellationToken cancellationToken)
+    {
+        await semaphore.WaitAsync(cancellationToken);
+        try
+        {
+            var (saved, effectiveCleanedUrl) = await UploadSingleMediaInternalAsync(
+                item.ImageUrl,
+                item.EntityType,
+                item.Folder,
+                cancellationToken);
+            return new BatchDownloadOutcome(true, effectiveCleanedUrl, saved, null);
+        }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
+        catch (OperationCanceledException)
+        {
+            return new BatchDownloadOutcome(false, cleanedUrl, null, "درخواست دانلود تصویر با وقفه زمانی (Timeout) مواجه شد.");
+        }
+        catch (Exception ex) when (ex is SsrfValidationException or ArgumentException or HttpRequestException or TimeoutException)
+        {
+            _logger?.LogWarning(ex, "Batch image ingestion failed for URL {ImageUrl}.", item.ImageUrl);
+            return new BatchDownloadOutcome(false, cleanedUrl, null, ex.Message);
+        }
+        finally
+        {
+            semaphore.Release();
+        }
+    }
+
+    private async Task<(SavedImageResult Saved, string CleanedUrl)> UploadSingleMediaInternalAsync(
+        string rawImageUrl,
+        string? entityType,
+        string? folder,
+        CancellationToken cancellationToken)
+    {
+        var originalUri = SafeExternalUrlValidator.ValidateUrl(rawImageUrl);
+        var cleanedUrl = DigikalaPayloadExtractor.CleanDigikalaImageUrl(originalUri.AbsoluteUri);
+        var downloadUri = string.Equals(cleanedUrl, originalUri.AbsoluteUri, StringComparison.Ordinal)
+            ? originalUri
+            : SafeExternalUrlValidator.ValidateUrl(cleanedUrl);
+
+        var (subFolder, prefix, saveOptions) = ResolveRemoteMediaTarget(entityType, folder);
+        var extraHeaders = SafeExternalHttpClient.IsDigikalaHost(downloadUri.DnsSafeHost)
+            ? new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+            {
+                ["Referer"] = "https://www.digikala.com/"
+            }
+            : null;
+
+        const string imageAccept = "image/webp,image/avif,image/apng,image/*,*/*;q=0.8";
+        SafeExternalHttpResponse response;
+        try
+        {
+            response = extraHeaders is null
+                ? await _externalHttpClient.GetAsync(downloadUri, MaxImageBytes, imageAccept, cancellationToken)
+                : await _externalHttpClient.GetAsync(downloadUri, MaxImageBytes, imageAccept, extraHeaders, cancellationToken);
+        }
+        catch (HttpRequestException ex) when (
+            ex.StatusCode is HttpStatusCode.NotFound or HttpStatusCode.BadRequest &&
+            !string.Equals(downloadUri.AbsoluteUri, originalUri.AbsoluteUri, StringComparison.Ordinal))
+        {
+            // Fallback to the original OSS-parameterized URL if a specific CDN path rejects the stripped URL
+            response = extraHeaders is null
+                ? await _externalHttpClient.GetAsync(originalUri, MaxImageBytes, imageAccept, cancellationToken)
+                : await _externalHttpClient.GetAsync(originalUri, MaxImageBytes, imageAccept, extraHeaders, cancellationToken);
+        }
 
         if (response.BodyBytes.Length == 0)
             throw new ArgumentException("فایل تصویر دریافت‌شده از آدرس خارجی خالی است.");
@@ -238,12 +813,55 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         ValidateImageContentTypeHeader(response.ContentType);
         var verifiedMimeType = DetectAllowedRemoteImageFormat(response.BodyBytes);
 
-        return await _imageHelper.SaveImageBytesAsync(
+        var saved = await _imageHelper.SaveImageBytesAsync(
             response.BodyBytes,
             verifiedMimeType,
             subFolder,
             prefix,
             saveOptions);
+
+        return (saved, downloadUri.AbsoluteUri);
+    }
+
+    private static List<UploadMediaFromUrlRequestDto> FlattenBatchRequests(UploadMediaBatchFromUrlsRequestDto request)
+    {
+        var items = new List<UploadMediaFromUrlRequestDto>();
+        if (request.Items is { Count: > 0 })
+        {
+            foreach (var item in request.Items)
+            {
+                if (item is not null && !string.IsNullOrWhiteSpace(item.ImageUrl))
+                {
+                    items.Add(new UploadMediaFromUrlRequestDto
+                    {
+                        ImageUrl = item.ImageUrl.Trim(),
+                        EntityType = string.IsNullOrWhiteSpace(item.EntityType) ? request.EntityType : item.EntityType,
+                        Folder = string.IsNullOrWhiteSpace(item.Folder) ? request.Folder : item.Folder
+                    });
+                }
+            }
+        }
+
+        IEnumerable<string> flatUrls = Enumerable.Empty<string>();
+        if (request.ImageUrls is { Count: > 0 })
+            flatUrls = flatUrls.Concat(request.ImageUrls);
+        if (request.Urls is { Count: > 0 })
+            flatUrls = flatUrls.Concat(request.Urls);
+
+        foreach (var rawUrl in flatUrls)
+        {
+            if (!string.IsNullOrWhiteSpace(rawUrl))
+            {
+                items.Add(new UploadMediaFromUrlRequestDto
+                {
+                    ImageUrl = rawUrl.Trim(),
+                    EntityType = request.EntityType,
+                    Folder = request.Folder
+                });
+            }
+        }
+
+        return items;
     }
 
     public string BuildCacheKey(string normalizedUrl)
@@ -475,6 +1093,16 @@ public sealed class ProductUrlImportService : IProductUrlImportService
             var match = DigikalaProductIdRegex.Match(Uri.UnescapeDataString(sourceUri.AbsolutePath));
             if (match.Success)
                 return match.Groups["id"].Value;
+
+            var queryProductId = TryExtractQueryParam(sourceUri, "product_id");
+            if (!string.IsNullOrWhiteSpace(queryProductId))
+            {
+                var cleanedQueryId = queryProductId.StartsWith("dkp-", StringComparison.OrdinalIgnoreCase)
+                    ? queryProductId[4..]
+                    : queryProductId;
+                if (DigitsOnlyRegex.IsMatch(cleanedQueryId))
+                    return cleanedQueryId;
+            }
         }
 
         return null;
@@ -531,6 +1159,39 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         return (effectiveContentType, text);
     }
 
+    private static async Task<byte[]> ReadContentWithLimitAsync(
+        HttpContent content,
+        int maxBytes,
+        CancellationToken cancellationToken)
+    {
+        await using var stream = await content.ReadAsStreamAsync(cancellationToken);
+        using var memory = new MemoryStream(
+            content.Headers.ContentLength is > 0 and var len && len <= maxBytes
+                ? (int)len
+                : Math.Min(maxBytes, 64 * 1024));
+
+        var buffer = new byte[16 * 1024];
+        var totalRead = 0;
+
+        while (true)
+        {
+            var read = await stream.ReadAsync(buffer, cancellationToken);
+            if (read == 0)
+                break;
+
+            totalRead += read;
+            if (totalRead > maxBytes)
+            {
+                throw new ArgumentException(
+                    $"حجم پاسخ دریافتی بیش از سقف مجاز ({maxBytes / (1024.0 * 1024.0):F0} مگابایت) است.");
+            }
+
+            memory.Write(buffer, 0, read);
+        }
+
+        return memory.ToArray();
+    }
+
     private static byte FirstNonWhitespaceByte(byte[] bytes)
     {
         for (var i = 0; i < bytes.Length; i++)
@@ -579,5 +1240,119 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         }
 
         return builder.Uri.AbsoluteUri;
+    }
+
+    private static string ToPersianDigits(int value)
+    {
+        var s = value.ToString(CultureInfo.InvariantCulture);
+        var chars = new char[s.Length];
+        for (var i = 0; i < s.Length; i++)
+        {
+            chars[i] = s[i] is >= '0' and <= '9'
+                ? (char)('۰' + (s[i] - '0'))
+                : s[i];
+        }
+
+        return new string(chars);
+    }
+
+    private sealed record BatchDownloadOutcome(
+        bool Success,
+        string CleanedUrl,
+        SavedImageResult? Saved,
+        string? Error);
+
+    private sealed class StrategyAttemptTracker
+    {
+        private readonly List<string> _attemptedStrategies = new();
+        private readonly List<string> _traceEntries = new();
+
+        public string? LastHost { get; private set; }
+        public HttpStatusCode? LastStatusCode { get; private set; }
+        public bool LastWasTimeout { get; private set; }
+        public bool IsHardNotFound { get; private set; }
+
+        public void RecordFailure(
+            string strategy,
+            string host,
+            HttpStatusCode? statusCode,
+            bool isTimeout,
+            string detail,
+            bool isHardNotFound = false,
+            bool preserveExistingStatusIfSet = false)
+        {
+            if (!_attemptedStrategies.Contains(strategy, StringComparer.Ordinal))
+                _attemptedStrategies.Add(strategy);
+
+            _traceEntries.Add($"{strategy} ({host} -> {detail})");
+
+            if (isHardNotFound)
+                IsHardNotFound = true;
+
+            if (!preserveExistingStatusIfSet || !LastStatusCode.HasValue)
+            {
+                LastHost = host;
+                LastStatusCode = statusCode;
+                LastWasTimeout = isTimeout;
+            }
+            else if (!string.IsNullOrWhiteSpace(host) && string.IsNullOrWhiteSpace(LastHost))
+            {
+                LastHost = host;
+            }
+        }
+
+        public ProductUrlImportException BuildException()
+        {
+            var host = string.IsNullOrWhiteSpace(LastHost) ? "upstream" : LastHost!;
+            var status = LastStatusCode;
+
+            string message;
+            if (status is HttpStatusCode.Forbidden or HttpStatusCode.Unauthorized)
+            {
+                var codePersian = ToPersianDigits((int)status.Value);
+                message =
+                    $"سایت مقصد ({host}) دسترسی خودکار از سمت سرور را محدود کرده است (کد {codePersian}). لطفاً از ارسال مستقیم JSON/HTML صفحه محصول یا ثبت دستی استفاده کنید.";
+            }
+            else if (status is HttpStatusCode.NotFound or HttpStatusCode.Gone)
+            {
+                var codePersian = ToPersianDigits((int)status.Value);
+                message = $"محصول یا صفحه مورد نظر در سایت مقصد ({host}) یافت نشد (کد {codePersian}).";
+            }
+            else if (status == HttpStatusCode.TooManyRequests)
+            {
+                message =
+                    $"سایت مقصد ({host}) به‌دلیل محدودیت نرخ درخواست پاسخ نداد (کد ۴۲۹). لطفاً کمی بعد دوباره تلاش کنید.";
+            }
+            else if (LastWasTimeout || status == HttpStatusCode.GatewayTimeout)
+            {
+                message =
+                    $"درخواست واکشی از سایت مقصد ({host}) با وقفه زمانی (Timeout) مواجه شد. لطفاً دوباره تلاش کنید یا از ثبت دستی استفاده نمایید.";
+            }
+            else if (status.HasValue)
+            {
+                var codePersian = ToPersianDigits((int)status.Value);
+                message =
+                    $"واکشی اطلاعات محصول از سایت مقصد ({host}) ناموفق بود (کد {codePersian}). لطفاً از ارسال مستقیم JSON/HTML یا ثبت دستی استفاده کنید.";
+            }
+            else
+            {
+                message =
+                    $"امکان برقراری ارتباط با سایت مقصد ({host}) وجود نداشت. لطفاً از ارسال مستقیم JSON/HTML یا ثبت دستی استفاده کنید.";
+            }
+
+            var statusSummary = status.HasValue
+                ? $"UpstreamStatus={(int)status.Value} ({status.Value})"
+                : "UpstreamStatus=Unavailable";
+            var details = $"{statusSummary}; Attempts={string.Join("; ", _traceEntries)}";
+
+            return new ProductUrlImportException(
+                message,
+                status,
+                host,
+                _attemptedStrategies.ToArray(),
+                canUseManualFallback: true,
+                diagnosticDetails: details,
+                isTimeout: LastWasTimeout);
+        }
     }
 }

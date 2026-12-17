@@ -1,9 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Net.Sockets;
 using System.Security.Claims;
 using System.Text;
 using System.Text.Json;
 using Application.Common;
+using Application.Configuration;
 using Presentation.Models;
 using Application.DTOs;
 using Application.Helper;
@@ -11,6 +13,7 @@ using Application.Interfaces;
 using Application.Mapping;
 using Application.Services;
 using Domain.Entities;
+using Infrastructure;
 using Infrastructure.Data;
 using Infrastructure.Repositories;
 using Infrastructure.Services;
@@ -23,6 +26,9 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Options;
 using Moq;
 using Presentation.Controllers;
 using Presentation.Services;
@@ -400,6 +406,20 @@ public class ProductUrlImportAndBulkAttributeTests : IDisposable
         Assert.Equal(expectedErrorCode, apiError.ErrorCode);
         Assert.Contains(expectedMessageFragment, apiError.Message);
         Assert.Contains($"UpstreamStatus={(int)upstreamStatus}", apiError.Details);
+        Assert.Equal((int)upstreamStatus, apiError.UpstreamStatusCode);
+        Assert.True(apiError.CanUseManualFallback);
+        Assert.NotNull(apiError.AttemptedStrategies);
+        Assert.Contains(ProductUrlImportService.StrategyDigikalaV2Api, apiError.AttemptedStrategies!);
+        if (upstreamStatus == HttpStatusCode.NotFound)
+        {
+            Assert.Equal("api.digikala.com", apiError.UpstreamHost);
+            Assert.Single(apiError.AttemptedStrategies!);
+        }
+        else
+        {
+            Assert.Equal("www.digikala.com", apiError.UpstreamHost);
+            Assert.Contains(ProductUrlImportService.StrategyDigikalaHtml, apiError.AttemptedStrategies!);
+        }
     }
 
     [Fact]
@@ -467,12 +487,26 @@ public class ProductUrlImportAndBulkAttributeTests : IDisposable
         var largeBrandJpeg = CreateRasterBytes(800, 600, SKEncodedImageFormat.Jpeg);
         var svgBytes = Encoding.UTF8.GetBytes("<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"100\" height=\"100\"></svg>");
 
+        Dictionary<string, string>? capturedProdHeaders = null;
+        Dictionary<string, string>? capturedBrandHeaders = null;
         var mockSafeClient = new Mock<ISafeExternalHttpClient>();
         mockSafeClient
-            .Setup(c => c.GetAsync(new Uri("https://dkstatics-public.digikala.com/digikala-products/prod.png"), ProductUrlImportService.MaxImageBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Setup(c => c.GetAsync(
+                new Uri("https://dkstatics-public.digikala.com/digikala-products/prod.png"),
+                ProductUrlImportService.MaxImageBytes,
+                It.IsAny<string>(),
+                It.IsAny<Dictionary<string, string>?>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((Uri _, int _, string _, Dictionary<string, string>? headers, CancellationToken _) => capturedProdHeaders = headers)
             .ReturnsAsync(new SafeExternalHttpResponse(HttpStatusCode.OK, "image/png", largeProductPng, new Uri("https://dkstatics-public.digikala.com/digikala-products/prod.png")));
         mockSafeClient
-            .Setup(c => c.GetAsync(new Uri("https://dkstatics-public.digikala.com/digikala-brands/logo.jpg"), ProductUrlImportService.MaxImageBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .Setup(c => c.GetAsync(
+                new Uri("https://dkstatics-public.digikala.com/digikala-brands/logo.jpg"),
+                ProductUrlImportService.MaxImageBytes,
+                It.IsAny<string>(),
+                It.IsAny<Dictionary<string, string>?>(),
+                It.IsAny<CancellationToken>()))
+            .Callback((Uri _, int _, string _, Dictionary<string, string>? headers, CancellationToken _) => capturedBrandHeaders = headers)
             .ReturnsAsync(new SafeExternalHttpResponse(HttpStatusCode.OK, "image/jpeg", largeBrandJpeg, new Uri("https://dkstatics-public.digikala.com/digikala-brands/logo.jpg")));
         mockSafeClient
             .Setup(c => c.GetAsync(new Uri("https://cdn.example.com/spoofed.png"), ProductUrlImportService.MaxImageBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
@@ -500,16 +534,19 @@ public class ProductUrlImportAndBulkAttributeTests : IDisposable
         var forbidden = Assert.IsType<ObjectResult>(deniedProductMedia);
         Assert.Equal(StatusCodes.Status403Forbidden, forbidden.StatusCode);
 
-        // 2. Same user with catalog.brands.write CAN upload brand logo -> resized <= 400x400 WebP + 300px thumb
+        // 2. Same user with catalog.brands.write CAN upload brand logo (OSS query stripped + Digikala Referer passed) -> resized <= 400x400 WebP + 300px thumb
         var brandUploadRes = await mediaController.UploadFromUrl(
             new UploadMediaFromUrlRequestDto
             {
-                ImageUrl = "https://dkstatics-public.digikala.com/digikala-brands/logo.jpg",
+                ImageUrl = "https://dkstatics-public.digikala.com/digikala-brands/logo.jpg?x-oss-process=image/resize,m_lfit,h_200,w_200/quality,q_80",
                 EntityType = "brand",
                 Folder = "brands"
             },
             importService,
             brandOnlyUserService.Object);
+
+        Assert.NotNull(capturedBrandHeaders);
+        Assert.Equal("https://www.digikala.com/", capturedBrandHeaders!["Referer"]);
 
         var brandOk = Assert.IsType<OkObjectResult>(brandUploadRes);
         var brandDto = Assert.IsType<MediaUploadResponseDto>(brandOk.Value);
@@ -526,17 +563,20 @@ public class ProductUrlImportAndBulkAttributeTests : IDisposable
             Assert.Equal(300, brandCodec.Info.Height);
         }
 
-        // 3. User with catalog.products.write uploads 1800x1200 product image -> resized to 1200x800 WebP + 300x200 thumb
+        // 3. User with catalog.products.write uploads 1800x1200 product image (OSS query stripped + Referer passed) -> resized to 1200x800 WebP + 300x200 thumb
         var productUserService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
         var productUploadRes = await mediaController.UploadFromUrl(
             new UploadMediaFromUrlRequestDto
             {
-                ImageUrl = "https://dkstatics-public.digikala.com/digikala-products/prod.png",
+                ImageUrl = "https://dkstatics-public.digikala.com/digikala-products/prod.png?x-oss-process=image/resize,w_400",
                 EntityType = "product",
                 Folder = "products"
             },
             importService,
             productUserService.Object);
+
+        Assert.NotNull(capturedProdHeaders);
+        Assert.Equal("https://www.digikala.com/", capturedProdHeaders!["Referer"]);
 
         var prodOk = Assert.IsType<OkObjectResult>(productUploadRes);
         var prodDto = Assert.IsType<MediaUploadResponseDto>(prodOk.Value);
@@ -590,6 +630,871 @@ public class ProductUrlImportAndBulkAttributeTests : IDisposable
         Assert.Equal("image/webp", ProductUrlImportService.DetectAllowedRemoteImageFormat(webp));
         Assert.Equal("image/avif", ProductUrlImportService.DetectAllowedRemoteImageFormat(avif));
         Assert.Throws<ArgumentException>(() => ProductUrlImportService.DetectAllowedRemoteImageFormat(html));
+    }
+
+    [Fact]
+    public async Task SafeExternalHttpClient_AttachesDigikalaBrowserHeaders_AndExtraHeaders_AndRetriesTransientFailures()
+    {
+        var seenHeadersPerHost = new Dictionary<string, HttpRequestHeaders>(StringComparer.OrdinalIgnoreCase);
+        var delays = new List<TimeSpan>();
+        var apiAttempts = 0;
+
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((req, _) =>
+        {
+            var host = req.RequestUri!.DnsSafeHost;
+            if (host == "api.digikala.com")
+            {
+                apiAttempts++;
+                if (apiAttempts == 1)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.ServiceUnavailable));
+                if (apiAttempts == 2)
+                    return Task.FromResult(new HttpResponseMessage(HttpStatusCode.TooManyRequests));
+            }
+
+            seenHeadersPerHost[host] = req.Headers;
+            var ok = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Encoding.UTF8.GetBytes("""{"ok":true}"""))
+            };
+            ok.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            return Task.FromResult(ok);
+        }));
+
+        var options = Options.Create(new CatalogImportOptions
+        {
+            TimeoutSeconds = 15,
+            RetryCount = 2
+        });
+
+        var safeClient = new SafeExternalHttpClient(
+            httpClient,
+            dnsResolver: (_, _) => Task.FromResult(new[] { IPAddress.Parse("185.143.234.10") }),
+            options: options,
+            delayAsync: (delay, _) =>
+            {
+                delays.Add(delay);
+                return Task.CompletedTask;
+            });
+
+        // 1. api.digikala.com retries 503 -> 429 -> 200 with exponential backoff and full browser headers
+        var apiResponse = await safeClient.GetAsync(
+            new Uri("https://api.digikala.com/v2/product/20672612/"),
+            ProductUrlImportService.MaxJsonBytes,
+            "application/json");
+
+        Assert.Equal(HttpStatusCode.OK, apiResponse.StatusCode);
+        Assert.Equal(3, apiAttempts);
+        Assert.Equal(2, delays.Count);
+        Assert.True(delays[1] > delays[0], "Exponential backoff should increase retry delay.");
+
+        foreach (var target in new[]
+        {
+            "https://www.digikala.com/product/dkp-20672612/",
+            "https://dkstatics-public.digikala.com/digikala-products/sample.jpg"
+        })
+        {
+            await safeClient.GetAsync(
+                new Uri(target),
+                ProductUrlImportService.MaxHtmlBytes,
+                "*/*",
+                new Dictionary<string, string> { ["X-Custom-Probe"] = "1" });
+        }
+
+        foreach (var dkHost in new[] { "api.digikala.com", "www.digikala.com", "dkstatics-public.digikala.com" })
+        {
+            Assert.True(seenHeadersPerHost.TryGetValue(dkHost, out var headers));
+            Assert.Equal("https://www.digikala.com", headers!.GetValues("Origin").Single());
+            Assert.Equal("https://www.digikala.com/", headers.GetValues("Referer").Single());
+            Assert.Equal("same-site", headers.GetValues("Sec-Fetch-Site").Single());
+            Assert.Equal("cors", headers.GetValues("Sec-Fetch-Mode").Single());
+            Assert.Equal("empty", headers.GetValues("Sec-Fetch-Dest").Single());
+            Assert.True(headers.Contains("sec-ch-ua"));
+            Assert.Equal("?0", headers.GetValues("sec-ch-ua-mobile").Single());
+            Assert.Equal("\"Windows\"", headers.GetValues("sec-ch-ua-platform").Single());
+            Assert.Equal("desktop", headers.GetValues("x-web-client").Single());
+        }
+
+        Assert.Equal("1", seenHeadersPerHost["www.digikala.com"].GetValues("X-Custom-Probe").Single());
+
+        // Non-Digikala host must NOT get Digikala-specific Origin/x-web-client headers
+        await safeClient.GetAsync(new Uri("https://torob.com/p/123/test/"), ProductUrlImportService.MaxHtmlBytes, "text/html");
+        Assert.False(seenHeadersPerHost["torob.com"].Contains("x-web-client"));
+        Assert.False(seenHeadersPerHost["torob.com"].Contains("Origin"));
+    }
+
+    [Fact]
+    public async Task SafeExternalHttpClient_RetriesOnTimeouts_AndDoesNotRetry403()
+    {
+        var timeoutCalls = 0;
+        var forbiddenCalls = 0;
+        var delays = new List<TimeSpan>();
+
+        using var httpClient = new HttpClient(new StubHttpMessageHandler((req, _) =>
+        {
+            if (req.RequestUri!.AbsolutePath.Contains("timeout", StringComparison.Ordinal))
+            {
+                timeoutCalls++;
+                if (timeoutCalls < 3)
+                    throw new TaskCanceledException("Simulated HTTP timeout", new TimeoutException());
+                return Task.FromResult(new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(Encoding.UTF8.GetBytes("{}"))
+                });
+            }
+
+            forbiddenCalls++;
+            return Task.FromResult(new HttpResponseMessage(HttpStatusCode.Forbidden));
+        }));
+
+        var safeClient = new SafeExternalHttpClient(
+            httpClient,
+            dnsResolver: (_, _) => Task.FromResult(new[] { IPAddress.Parse("93.184.216.34") }),
+            options: Options.Create(new CatalogImportOptions { RetryCount = 2 }),
+            delayAsync: (d, _) =>
+            {
+                delays.Add(d);
+                return Task.CompletedTask;
+            });
+
+        var res = await safeClient.GetAsync(new Uri("https://public.example.com/timeout-test"), 1024, "application/json");
+        Assert.Equal(HttpStatusCode.OK, res.StatusCode);
+        Assert.Equal(3, timeoutCalls);
+        Assert.Equal(2, delays.Count);
+
+        var ex = await Assert.ThrowsAsync<HttpRequestException>(() =>
+            safeClient.GetAsync(new Uri("https://public.example.com/blocked"), 1024, "application/json"));
+        Assert.Equal(HttpStatusCode.Forbidden, ex.StatusCode);
+        Assert.Equal(1, forbiddenCalls);
+    }
+
+    [Fact]
+    public async Task SafeExternalHttpClient_ProxyMode_ConfiguresWebProxy_AndPreservesSsrfValidation()
+    {
+        var proxyOptions = new CatalogImportOptions
+        {
+            ProxyUrl = "socks5://185.55.225.10:1080",
+            ProxyUsername = "ir-user",
+            ProxyPassword = "ir-password",
+            TimeoutSeconds = 20,
+            RetryCount = 1
+        };
+
+        using var proxiedHandler = SafeExternalHttpClient.CreateSocketsHttpHandler(proxyOptions);
+        Assert.True(proxiedHandler.UseProxy);
+        Assert.NotNull(proxiedHandler.Proxy);
+        Assert.Null(proxiedHandler.ConnectCallback);
+        var webProxy = Assert.IsType<WebProxy>(proxiedHandler.Proxy);
+        Assert.Equal("socks5://185.55.225.10:1080/", webProxy.Address!.AbsoluteUri);
+        var creds = Assert.IsType<NetworkCredential>(webProxy.Credentials);
+        Assert.Equal("ir-user", creds.UserName);
+        Assert.Equal("ir-password", creds.Password);
+
+        using var directHandler = SafeExternalHttpClient.CreateSocketsHttpHandler(new CatalogImportOptions());
+        Assert.False(directHandler.UseProxy);
+        Assert.Null(directHandler.Proxy);
+        Assert.NotNull(directHandler.ConnectCallback);
+
+        // Even with ProxyUrl enabled, SSRF targets & redirects to private/metadata IPs MUST still be blocked before sending
+        var handlerCalled = false;
+        using var stubClient = new HttpClient(new StubHttpMessageHandler((req, _) =>
+        {
+            handlerCalled = true;
+            if (req.RequestUri!.AbsolutePath.Contains("redir", StringComparison.Ordinal))
+            {
+                var redirect = new HttpResponseMessage(HttpStatusCode.Found);
+                redirect.Headers.Location = new Uri("http://192.168.10.1/admin");
+                return Task.FromResult(redirect);
+            }
+
+            var ok = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Encoding.UTF8.GetBytes("""{"status":200}"""))
+            };
+            ok.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            return Task.FromResult(ok);
+        }));
+
+        // Simulate local DNS failure (e.g. isolated server deferring DNS resolution to Iran proxy)
+        var proxiedSafeClient = new SafeExternalHttpClient(
+            stubClient,
+            dnsResolver: (_, _) => throw new SocketException((int)SocketError.HostNotFound),
+            options: Options.Create(proxyOptions));
+
+        await Assert.ThrowsAsync<SsrfValidationException>(() =>
+            proxiedSafeClient.GetAsync(new Uri("http://169.254.169.254/latest/meta-data/"), 1024, "application/json"));
+        await Assert.ThrowsAsync<SsrfValidationException>(() =>
+            proxiedSafeClient.GetAsync(new Uri("http://127.0.0.1/secret"), 1024, "application/json"));
+        Assert.False(handlerCalled);
+
+        // Public target redirects to RFC1918 private IP -> blocked
+        await Assert.ThrowsAsync<SsrfValidationException>(() =>
+            proxiedSafeClient.GetAsync(new Uri("https://www.digikala.com/redir"), 1024, "text/html"));
+        Assert.True(handlerCalled);
+
+        // Public target succeeds even when local DNS fails (proxy resolves remotely)
+        var publicRes = await proxiedSafeClient.GetAsync(
+            new Uri("https://api.digikala.com/v2/product/20672612/"),
+            1024,
+            "application/json");
+        Assert.Equal(HttpStatusCode.OK, publicRes.StatusCode);
+
+        // If local DNS resolves to a private/metadata IP while proxy is enabled -> still blocked
+        var rebindProxiedClient = new SafeExternalHttpClient(
+            stubClient,
+            dnsResolver: (_, _) => Task.FromResult(new[] { IPAddress.Parse("10.0.0.5") }),
+            options: Options.Create(proxyOptions));
+        await Assert.ThrowsAsync<SsrfValidationException>(() =>
+            rebindProxiedClient.GetAsync(new Uri("https://rebind.attacker.example/item"), 1024, "application/json"));
+    }
+
+    [Fact]
+    public async Task ProductController_ImportFromUrl_Strategy1_ExtractsFullDigikalaProduct_Dkp20672612_AndVariant83017022()
+    {
+        var fullDigikalaJson = BuildFullDigikalaV2SampleJson();
+        Uri? capturedApiUri = null;
+
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(It.IsAny<Uri>(), ProductUrlImportService.MaxJsonBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync((Uri uri, int _, string _, CancellationToken _) =>
+            {
+                capturedApiUri = uri;
+                return new SafeExternalHttpResponse(
+                    HttpStatusCode.OK,
+                    "application/json",
+                    Encoding.UTF8.GetBytes(fullDigikalaJson),
+                    uri);
+            });
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(mockSafeClient.Object, _imageHelper, memoryCache);
+        var controller = CreateProductController();
+        controller.ControllerContext = BuildControllerContext(authenticated: true, userId: "catalog-editor");
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        var actionResult = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20672612/smartphone-flagship/?product_id=20672612&variant_id=83017022"
+            },
+            importService,
+            userService.Object);
+
+        var ok = Assert.IsType<OkObjectResult>(actionResult);
+        var envelope = Assert.IsType<ApiResponse<ImportProductFromUrlResponseDto>>(ok.Value);
+        var dto = envelope.Data!;
+
+        Assert.Equal("digikala", dto.Platform);
+        Assert.Equal("application/json", dto.ContentType);
+        Assert.Equal("20672612", dto.ExternalProductId);
+        Assert.Equal("83017022", dto.ExternalVariantId);
+        Assert.Equal(ProductUrlImportService.StrategyDigikalaV2Api, dto.FetchStrategy);
+        Assert.Equal("https://api.digikala.com/v2/product/20672612/", capturedApiUri?.ToString());
+
+        var normalized = dto.NormalizedProduct;
+        Assert.NotNull(normalized);
+        Assert.Equal("20672612", normalized!.ExternalProductId);
+        Assert.Equal("83017022", normalized.SelectedVariantId);
+        Assert.Equal("گوشی موبایل سامسونگ مدل Galaxy S25 Ultra ظرفیت 512 گیگابایت", normalized.TitleFa);
+        Assert.Equal("Samsung Galaxy S25 Ultra 512GB", normalized.TitleEn);
+
+        // Brand + cleaned logo
+        Assert.NotNull(normalized.Brand);
+        Assert.Equal("سامسونگ", normalized.Brand!.TitleFa);
+        Assert.Equal("Samsung", normalized.Brand.TitleEn);
+        Assert.Equal("https://dkstatics-public.digikala.com/digikala-brands/samsung.png", normalized.Brand.LogoUrl);
+
+        // Category + Breadcrumbs
+        Assert.NotNull(normalized.Category);
+        Assert.Equal("گوشی موبایل", normalized.Category!.TitleFa);
+        Assert.Equal(3, normalized.Breadcrumbs.Count);
+        Assert.Equal("کالای دیجیتال", normalized.Breadcrumbs[0].Title);
+
+        // All variants + prices + matched variant 83017022
+        Assert.Equal(2, normalized.Variants.Count);
+        Assert.NotNull(normalized.SelectedVariant);
+        Assert.Equal("83017022", normalized.SelectedVariant!.Id);
+        Assert.True(normalized.SelectedVariant.IsSelected);
+        Assert.Equal("مشکی تیتانیوم", normalized.SelectedVariant.ColorTitle);
+        Assert.Equal("#1F1F1F", normalized.SelectedVariant.ColorHex);
+        Assert.Equal(845000000m, normalized.SelectedVariant.SellingPrice);
+        Assert.Equal(890000000m, normalized.SelectedVariant.RrpPrice);
+        Assert.Equal(5, normalized.SelectedVariant.DiscountPercent);
+
+        // Specifications
+        Assert.Equal(2, normalized.Specifications.Count);
+        Assert.Contains(normalized.Specifications, g => g.Title == "مشخصات فیزیکی");
+
+        // Full description + Expert reviews + review images
+        Assert.Contains("پرچمدار سامسونگ", normalized.Description);
+        Assert.NotNull(normalized.ExpertReviews);
+        Assert.Equal("بررسی تخصصی کوتاه", normalized.ExpertReviews!.ShortReview);
+        Assert.Contains("صفحه‌نمایش فوق‌العاده", normalized.ExpertReviews.Advantages);
+        Assert.Contains("قیمت بالا", normalized.ExpertReviews.Disadvantages);
+        Assert.Equal(2, normalized.ExpertReviews.Sections.Count);
+        Assert.Single(normalized.ReviewImageUrls);
+        Assert.Equal("https://dkstatics-public.digikala.com/digikala-review/s25-camera.jpg", normalized.ReviewImageUrls[0]);
+
+        // Dimensions parsed from Persian digits
+        Assert.NotNull(normalized.Dimensions);
+        Assert.Equal(162.8m, normalized.Dimensions!.Length);
+        Assert.Equal(77.6m, normalized.Dimensions.Width);
+        Assert.Equal(8.2m, normalized.Dimensions.Height);
+        Assert.Equal(218m, normalized.Dimensions.Weight);
+        Assert.Equal("mm", normalized.Dimensions.DimensionUnit);
+        Assert.Equal("g", normalized.Dimensions.WeightUnit);
+
+        // Gallery images cleaned without x-oss-process
+        Assert.Equal("https://dkstatics-public.digikala.com/digikala-products/main-s25.jpg", normalized.MainImageUrl);
+        Assert.Equal(3, normalized.GalleryImages.Count);
+        Assert.All(normalized.GalleryImages, url => Assert.DoesNotContain("x-oss-process", url));
+    }
+
+    [Fact]
+    public async Task ProductController_ImportFromUrl_Strategy1Forbidden_FallsBackToStrategy2NextData_AndJsonLd()
+    {
+        var fullDigikalaJson = BuildFullDigikalaV2SampleJson();
+        using var productDoc = JsonDocument.Parse(fullDigikalaJson);
+        var productRaw = productDoc.RootElement.GetProperty("data").GetProperty("product").GetRawText();
+
+        var nextDataHtml = $$"""
+            <!doctype html>
+            <html lang="fa">
+            <head><title>Digikala</title></head>
+            <body>
+            <script id="__NEXT_DATA__" type="application/json">
+            {
+              "props": {
+                "pageProps": {
+                  "dehydratedState": {
+                    "queries": [
+                      {
+                        "state": {
+                          "data": {
+                            "product": {{productRaw}}
+                          }
+                        }
+                      }
+                    ]
+                  }
+                }
+              }
+            }
+            </script>
+            </body>
+            </html>
+            """;
+
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(new Uri("https://api.digikala.com/v2/product/20672612/"), ProductUrlImportService.MaxJsonBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Forbidden", null, HttpStatusCode.Forbidden));
+        mockSafeClient
+            .Setup(c => c.GetAsync(new Uri("https://www.digikala.com/product/dkp-20672612/"), ProductUrlImportService.MaxHtmlBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SafeExternalHttpResponse(
+                HttpStatusCode.OK,
+                "text/html",
+                Encoding.UTF8.GetBytes(nextDataHtml),
+                new Uri("https://www.digikala.com/product/dkp-20672612/")));
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(mockSafeClient.Object, _imageHelper, memoryCache);
+        var controller = CreateProductController();
+        controller.ControllerContext = BuildControllerContext(authenticated: true, userId: "editor-1");
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        var actionRes = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20672612/slug/?product_id=20672612&variant_id=83017022"
+            },
+            importService,
+            userService.Object);
+
+        var ok = Assert.IsType<OkObjectResult>(actionRes);
+        var envelope = Assert.IsType<ApiResponse<ImportProductFromUrlResponseDto>>(ok.Value);
+        Assert.Equal(ProductUrlImportService.StrategyDigikalaHtmlNextData, envelope.Data!.FetchStrategy);
+        Assert.Equal("application/json", envelope.Data.ContentType);
+        Assert.Equal("20672612", envelope.Data.ExternalProductId);
+        Assert.Equal("83017022", envelope.Data.ExternalVariantId);
+        Assert.NotNull(envelope.Data.NormalizedProduct);
+        Assert.Equal("83017022", envelope.Data.NormalizedProduct!.SelectedVariant!.Id);
+        Assert.Equal(3, envelope.Data.NormalizedProduct.GalleryImages.Count);
+
+        // Also test JSON-LD fallback when Strategy 1 returns HTTP 200 challenge without data.product and HTML only contains ld+json
+        const string jsonLdHtml = """
+            <!doctype html>
+            <html>
+            <head>
+              <script type="application/ld+json">
+              {
+                "@context": "https://schema.org",
+                "@type": "BreadcrumbList",
+                "itemListElement": [
+                  { "@type": "ListItem", "position": 1, "name": "کالای دیجیتال", "item": "/main/electronic-devices/" },
+                  { "@type": "ListItem", "position": 2, "name": "گوشی موبایل", "item": "/search/category-mobile-phone/" }
+                ]
+              }
+              </script>
+              <script type="application/ld+json">
+              {
+                "@context": "https://schema.org",
+                "@type": "Product",
+                "sku": "20672612",
+                "name": "گوشی سامسونگ S25",
+                "alternateName": "Samsung S25",
+                "description": "توضیحات کامل محصول از JSON-LD",
+                "brand": { "@type": "Brand", "name": "Samsung", "logo": "https://dkstatics-public.digikala.com/brand.png?x-oss-process=resize,w_100" },
+                "image": ["https://dkstatics-public.digikala.com/img1.jpg?x-oss-process=resize,w_600"],
+                "offers": {
+                  "@type": "Offer",
+                  "sku": "83017022",
+                  "price": 750000000,
+                  "priceCurrency": "IRR",
+                  "availability": "https://schema.org/InStock"
+                }
+              }
+              </script>
+            </head>
+            <body></body>
+            </html>
+            """;
+
+        var mockJsonLdClient = new Mock<ISafeExternalHttpClient>();
+        mockJsonLdClient
+            .Setup(c => c.GetAsync(new Uri("https://api.digikala.com/v2/product/99900011/"), ProductUrlImportService.MaxJsonBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SafeExternalHttpResponse(HttpStatusCode.OK, "text/html", Encoding.UTF8.GetBytes("<html>Challenge</html>"), new Uri("https://api.digikala.com/v2/product/99900011/")));
+        mockJsonLdClient
+            .Setup(c => c.GetAsync(new Uri("https://www.digikala.com/product/dkp-99900011/"), ProductUrlImportService.MaxHtmlBytes, It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new SafeExternalHttpResponse(HttpStatusCode.OK, "text/html", Encoding.UTF8.GetBytes(jsonLdHtml), new Uri("https://www.digikala.com/product/dkp-99900011/")));
+
+        var jsonLdService = new ProductUrlImportService(mockJsonLdClient.Object, _imageHelper, memoryCache);
+        var jsonLdRes = await jsonLdService.ImportFromUrlAsync(new ImportProductFromUrlRequestDto
+        {
+            Url = "https://www.digikala.com/product/dkp-99900011/?variant_id=83017022"
+        });
+
+        Assert.Equal(ProductUrlImportService.StrategyDigikalaHtmlJsonLd, jsonLdRes.FetchStrategy);
+        Assert.Equal("application/json", jsonLdRes.ContentType);
+        Assert.NotNull(jsonLdRes.NormalizedProduct);
+        Assert.Equal("گوشی سامسونگ S25", jsonLdRes.NormalizedProduct!.TitleFa);
+        Assert.Equal("https://dkstatics-public.digikala.com/brand.png", jsonLdRes.NormalizedProduct.Brand!.LogoUrl);
+        Assert.Equal("83017022", jsonLdRes.NormalizedProduct.SelectedVariant!.Id);
+        Assert.Equal(750000000m, jsonLdRes.NormalizedProduct.SelectedVariant.SellingPrice);
+        Assert.Equal(2, jsonLdRes.NormalizedProduct.Breadcrumbs.Count);
+    }
+
+    [Fact]
+    public async Task ProductController_ImportFromUrl_Strategy3WorkerFallback_ForwardsPayloadAndApiKey_AndAcceptsRawOrNormalizedJson()
+    {
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(It.IsAny<Uri>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Blocked by WAF", null, HttpStatusCode.Forbidden));
+
+        string? capturedWorkerBody = null;
+        string? capturedApiKey = null;
+        var workerShouldReturnNormalized = false;
+
+        using var workerClient = new HttpClient(new StubHttpMessageHandler(async (req, ct) =>
+        {
+            Assert.Equal(HttpMethod.Post, req.Method);
+            Assert.Equal("https://ir-scraper.example.com/scrape", req.RequestUri!.AbsoluteUri);
+            capturedApiKey = req.Headers.TryGetValues("X-API-Key", out var keys) ? keys.Single() : null;
+            capturedWorkerBody = await req.Content!.ReadAsStringAsync(ct);
+
+            var responseBody = workerShouldReturnNormalized
+                ? """
+                  {
+                    "externalProductId": "20672612",
+                    "titleFa": "محصول نرمال‌شده از ورکر",
+                    "titleEn": "Worker Normalized Product",
+                    "brand": { "name": "Apple", "logoUrl": "https://dkstatics-public.digikala.com/apple.png?x-oss-process=resize,w_200" },
+                    "category": { "titleFa": "گوشی موبایل" },
+                    "variants": [
+                      { "id": "83017022", "colorTitle": "سفید", "sellingPrice": 910000000, "rrpPrice": 950000000 }
+                    ],
+                    "galleryImages": ["https://dkstatics-public.digikala.com/w1.jpg?x-oss-process=resize,w_800"]
+                  }
+                  """
+                : BuildFullDigikalaV2SampleJson();
+
+            var msg = new HttpResponseMessage(HttpStatusCode.OK)
+            {
+                Content = new ByteArrayContent(Encoding.UTF8.GetBytes(responseBody))
+            };
+            msg.Content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+            return msg;
+        }));
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        factoryMock.Setup(f => f.CreateClient(ProductUrlImportService.ScraperWorkerHttpClientName)).Returns(workerClient);
+
+        var options = Options.Create(new CatalogImportOptions
+        {
+            ScraperWorkerUrl = "https://ir-scraper.example.com/scrape",
+            ScraperWorkerApiKey = "worker-secret-123",
+            TimeoutSeconds = 15
+        });
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(
+            mockSafeClient.Object,
+            _imageHelper,
+            memoryCache,
+            logger: null,
+            options: options,
+            httpClientFactory: factoryMock.Object);
+
+        var controller = CreateProductController();
+        controller.ControllerContext = BuildControllerContext(authenticated: true, userId: "editor-1");
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        // Case 1: Worker returns raw Digikala v2 JSON
+        var rawWorkerRes = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20672612/test/?product_id=20672612&variant_id=83017022"
+            },
+            importService,
+            userService.Object);
+
+        var ok1 = Assert.IsType<OkObjectResult>(rawWorkerRes);
+        var env1 = Assert.IsType<ApiResponse<ImportProductFromUrlResponseDto>>(ok1.Value);
+        Assert.Equal(ProductUrlImportService.StrategyScraperWorker, env1.Data!.FetchStrategy);
+        Assert.Equal("worker-secret-123", capturedApiKey);
+        Assert.NotNull(capturedWorkerBody);
+        using (var sentDoc = JsonDocument.Parse(capturedWorkerBody!))
+        {
+            Assert.Equal("digikala", sentDoc.RootElement.GetProperty("platform").GetString());
+            Assert.Equal("20672612", sentDoc.RootElement.GetProperty("externalProductId").GetString());
+            Assert.Equal("83017022", sentDoc.RootElement.GetProperty("externalVariantId").GetString());
+        }
+        Assert.Equal("83017022", env1.Data.NormalizedProduct!.SelectedVariant!.Id);
+
+        // Case 2: Worker returns normalized JSON (different product ID so cache isn't hit)
+        workerShouldReturnNormalized = true;
+        var normWorkerRes = await importService.ImportFromUrlAsync(new ImportProductFromUrlRequestDto
+        {
+            Url = "https://www.digikala.com/product/dkp-20672699/test/?variant_id=83017022"
+        });
+
+        Assert.Equal(ProductUrlImportService.StrategyScraperWorker, normWorkerRes.FetchStrategy);
+        Assert.Equal("محصول نرمال‌شده از ورکر", normWorkerRes.NormalizedProduct!.TitleFa);
+        Assert.Equal("https://dkstatics-public.digikala.com/apple.png", normWorkerRes.NormalizedProduct.Brand!.LogoUrl);
+        Assert.Equal("https://dkstatics-public.digikala.com/w1.jpg", normWorkerRes.NormalizedProduct.GalleryImages[0]);
+        Assert.Equal("83017022", normWorkerRes.NormalizedProduct.SelectedVariant!.Id);
+    }
+
+    [Fact]
+    public async Task ProductController_ImportFromUrl_ReturnsStructuredErrorDiagnostics_WhenAllThreeStrategiesFail()
+    {
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(It.IsAny<Uri>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new HttpRequestException("Blocked", null, HttpStatusCode.Forbidden));
+
+        using var failingWorkerClient = new HttpClient(new StubHttpMessageHandler((_, _) =>
+            Task.FromResult(new HttpResponseMessage(HttpStatusCode.BadGateway))));
+
+        var factoryMock = new Mock<IHttpClientFactory>();
+        factoryMock.Setup(f => f.CreateClient(ProductUrlImportService.ScraperWorkerHttpClientName)).Returns(failingWorkerClient);
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(
+            mockSafeClient.Object,
+            _imageHelper,
+            memoryCache,
+            options: Options.Create(new CatalogImportOptions { ScraperWorkerUrl = "https://worker.example.com/scrape" }),
+            httpClientFactory: factoryMock.Object);
+
+        var controller = CreateProductController();
+        controller.ControllerContext = BuildControllerContext(authenticated: true, userId: "editor-1");
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        var actionRes = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20672612/test/?variant_id=83017022"
+            },
+            importService,
+            userService.Object);
+
+        var obj = Assert.IsType<ObjectResult>(actionRes);
+        Assert.Equal(StatusCodes.Status502BadGateway, obj.StatusCode);
+        var err = Assert.IsType<ApiErrorResponse>(obj.Value);
+        Assert.Equal("worker.example.com", err.UpstreamHost);
+        Assert.Equal(502, err.UpstreamStatusCode);
+        Assert.True(err.CanUseManualFallback);
+        Assert.Equal(
+            new[]
+            {
+                ProductUrlImportService.StrategyDigikalaV2Api,
+                ProductUrlImportService.StrategyDigikalaHtml,
+                ProductUrlImportService.StrategyScraperWorker
+            },
+            err.AttemptedStrategies);
+    }
+
+    [Fact]
+    public async Task MediaController_UploadBatchFromUrls_EnforcesMax4Concurrency_StripsOss_PassesReferer_AndHandlesPartialFailures()
+    {
+        var pngBytes = CreateRasterBytes(600, 600, SKEncodedImageFormat.Png);
+        var activeDownloads = 0;
+        var maxObservedConcurrency = 0;
+        var gate = new object();
+        var seenUrls = new List<string>();
+
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(
+                It.IsAny<Uri>(),
+                ProductUrlImportService.MaxImageBytes,
+                It.IsAny<string>(),
+                It.IsAny<Dictionary<string, string>?>(),
+                It.IsAny<CancellationToken>()))
+            .Returns(async (Uri uri, int _, string _, Dictionary<string, string>? headers, CancellationToken _) =>
+            {
+                Assert.NotNull(headers);
+                Assert.Equal("https://www.digikala.com/", headers!["Referer"]);
+                Assert.DoesNotContain("x-oss-process", uri.AbsoluteUri);
+
+                var current = Interlocked.Increment(ref activeDownloads);
+                lock (gate)
+                {
+                    seenUrls.Add(uri.AbsoluteUri);
+                    if (current > maxObservedConcurrency)
+                        maxObservedConcurrency = current;
+                }
+
+                await Task.Delay(35);
+                Interlocked.Decrement(ref activeDownloads);
+
+                if (uri.AbsoluteUri.Contains("missing.jpg", StringComparison.Ordinal))
+                    throw new HttpRequestException("Not Found", null, HttpStatusCode.NotFound);
+
+                return new SafeExternalHttpResponse(HttpStatusCode.OK, "image/png", pngBytes, uri);
+            });
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(mockSafeClient.Object, _imageHelper, memoryCache);
+        var mediaController = new MediaController(_imageHelper)
+        {
+            ControllerContext = BuildControllerContext(authenticated: true, userId: "catalog-editor")
+        };
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        var batchRequest = new UploadMediaBatchFromUrlsRequestDto
+        {
+            EntityType = "product",
+            Folder = "products",
+            ImageUrls = new List<string>
+            {
+                "https://dkstatics-public.digikala.com/digikala-products/1.png?x-oss-process=image/resize,w_800",
+                "https://dkstatics-public.digikala.com/digikala-products/2.png?x-oss-process=image/resize,w_800",
+                "https://dkstatics-public.digikala.com/digikala-products/3.png?x-oss-process=image/resize,w_800",
+                "https://dkstatics-public.digikala.com/digikala-products/4.png?x-oss-process=image/resize,w_800",
+                "https://dkstatics-public.digikala.com/digikala-products/5.png?x-oss-process=image/resize,w_800",
+                "https://dkstatics-public.digikala.com/digikala-products/6.png?x-oss-process=image/resize,w_800",
+                "https://dkstatics-public.digikala.com/digikala-products/missing.jpg",
+                "http://127.0.0.1/ssrf.png"
+            }
+        };
+
+        var actionResult = await mediaController.UploadBatchFromUrls(
+            batchRequest,
+            importService,
+            userService.Object);
+
+        var ok = Assert.IsType<OkObjectResult>(actionResult);
+        var response = Assert.IsType<UploadMediaBatchFromUrlsResponseDto>(ok.Value);
+
+        Assert.Equal(8, response.TotalCount);
+        Assert.Equal(6, response.SucceededCount);
+        Assert.Equal(2, response.FailedCount);
+        Assert.InRange(maxObservedConcurrency, 1, ProductUrlImportService.MaxBatchImageConcurrency);
+        Assert.All(response.Items.Take(6), item =>
+        {
+            Assert.True(item.Success);
+            Assert.StartsWith("images/products/", item.Url!);
+            Assert.EndsWith(".webp", item.Url!);
+            Assert.NotNull(item.ThumbUrl);
+            Assert.DoesNotContain("x-oss-process", item.CleanedUrl);
+        });
+        Assert.False(response.Items[6].Success);
+        Assert.False(response.Items[7].Success);
+    }
+
+    [Fact]
+    public void CatalogImportOptions_BindsConfigurationSection_AndRegistersDependencies()
+    {
+        var config = new ConfigurationBuilder()
+            .AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:DefaultConnection"] = "Server=.;Database=Test;Trusted_Connection=True;",
+                ["ConnectionStrings:RedisConnection"] = "localhost:6379",
+                ["CatalogImport:ProxyUrl"] = "http://iran-proxy.example.com:3128",
+                ["CatalogImport:ProxyUsername"] = "proxyuser",
+                ["CatalogImport:ProxyPassword"] = "proxypass",
+                ["CatalogImport:ScraperWorkerUrl"] = "https://worker.example.com/scrape",
+                ["CatalogImport:ScraperWorkerApiKey"] = "key-999",
+                ["CatalogImport:TimeoutSeconds"] = "22",
+                ["CatalogImport:RetryCount"] = "3"
+            })
+            .Build();
+
+        var services = new ServiceCollection();
+        services.AddApplicationServices(config);
+        using var provider = services.BuildServiceProvider();
+
+        var bound = provider.GetRequiredService<IOptions<CatalogImportOptions>>().Value;
+        Assert.Equal("http://iran-proxy.example.com:3128", bound.ProxyUrl);
+        Assert.Equal("proxyuser", bound.ProxyUsername);
+        Assert.Equal("proxypass", bound.ProxyPassword);
+        Assert.Equal("https://worker.example.com/scrape", bound.ScraperWorkerUrl);
+        Assert.Equal("key-999", bound.ScraperWorkerApiKey);
+        Assert.Equal(22, bound.TimeoutSeconds);
+        Assert.Equal(3, bound.RetryCount);
+    }
+
+    private static string BuildFullDigikalaV2SampleJson() => """
+        {
+          "status": 200,
+          "data": {
+            "product": {
+              "id": 20672612,
+              "title_fa": "گوشی موبایل سامسونگ مدل Galaxy S25 Ultra ظرفیت 512 گیگابایت",
+              "title_en": "Samsung Galaxy S25 Ultra 512GB",
+              "brand": {
+                "id": 18,
+                "code": "samsung",
+                "title_fa": "سامسونگ",
+                "title_en": "Samsung",
+                "logo": {
+                  "url": ["https://dkstatics-public.digikala.com/digikala-brands/samsung.png?x-oss-process=image/resize,m_lfit,h_200,w_200"]
+                }
+              },
+              "category": {
+                "id": 11,
+                "code": "mobile-phone",
+                "title_fa": "گوشی موبایل",
+                "title_en": "Mobile Phone"
+              },
+              "breadcrumb": [
+                { "title": "کالای دیجیتال", "url": { "uri": "/main/electronic-devices/" } },
+                { "title": "موبایل", "url": { "uri": "/main/mobile/" } },
+                { "title": "گوشی موبایل", "url": { "uri": "/search/category-mobile-phone/" } }
+              ],
+              "images": {
+                "main": {
+                  "url": ["https://dkstatics-public.digikala.com/digikala-products/main-s25.jpg?x-oss-process=image/resize,m_lfit,h_800,w_800/quality,q_90"]
+                },
+                "list": [
+                  { "url": ["https://dkstatics-public.digikala.com/digikala-products/gal-1.jpg?x-oss-process=image/resize,w_800"] },
+                  { "url": ["https://dkstatics-public.digikala.com/digikala-products/gal-2.jpg?x-oss-process=image/resize,w_800"] }
+                ]
+              },
+              "default_variant": {
+                "id": 83017021,
+                "color": { "id": 1, "title": "نقره‌ای", "hex_code": "#C0C0C0" },
+                "warranty": { "id": 10, "title_fa": "گارانتی ۱۸ ماهه" },
+                "seller": { "id": 1, "title": "دیجی‌کالا" },
+                "status": "marketable",
+                "price": { "selling_price": 860000000, "rrp_price": 890000000, "discount_percent": 3 }
+              },
+              "variants": [
+                {
+                  "id": 83017021,
+                  "color": { "id": 1, "title": "نقره‌ای", "hex_code": "#C0C0C0" },
+                  "warranty": { "id": 10, "title_fa": "گارانتی ۱۸ ماهه" },
+                  "seller": { "id": 1, "title": "دیجی‌کالا" },
+                  "status": "marketable",
+                  "price": { "selling_price": 860000000, "rrp_price": 890000000, "discount_percent": 3 }
+                },
+                {
+                  "id": 83017022,
+                  "color": { "id": 2, "title": "مشکی تیتانیوم", "hex_code": "#1F1F1F" },
+                  "warranty": { "id": 11, "title_fa": "گارانتی ۲۴ ماهه شرکتی" },
+                  "seller": { "id": 2, "title": "فروشنده برگزیده" },
+                  "status": "marketable",
+                  "price": { "selling_price": 845000000, "rrp_price": 890000000, "discount_percent": 5 }
+                }
+              ],
+              "specifications": [
+                {
+                  "title": "مشخصات فیزیکی",
+                  "attributes": [
+                    { "title": "ابعاد", "values": ["۱۶۲.۸ × ۷۷.۶ × ۸.۲ میلی‌متر"] },
+                    { "title": "وزن", "values": ["۲۱۸ گرم"] }
+                  ]
+                },
+                {
+                  "title": "نمایشگر",
+                  "attributes": [
+                    { "title": "اندازه", "values": ["۶.۹ اینچ"] }
+                  ]
+                }
+              ],
+              "review": {
+                "description": "<p>پرچمدار سامسونگ با پردازنده نسل جدید و دوربین ۲۰۰ مگاپیکسلی</p>"
+              },
+              "expert_reviews": {
+                "short_review": "بررسی تخصصی کوتاه",
+                "technical_properties": {
+                  "advantages": ["صفحه‌نمایش فوق‌العاده", "قلم S Pen"],
+                  "disadvantages": ["قیمت بالا"]
+                },
+                "review_sections": [
+                  {
+                    "title": "طراحی و نمایشگر",
+                    "sections": [
+                      { "template": "text", "text": "بدنه تیتانیومی بسیار مقاوم است." },
+                      { "template": "image", "text": "", "image": "https://dkstatics-public.digikala.com/digikala-review/s25-camera.jpg?x-oss-process=image/resize,w_1200" }
+                    ]
+                  }
+                ]
+              }
+            }
+          }
+        }
+        """;
+
+    [Fact]
+    public async Task ProductController_ImportFromUrl_MapsUpstreamTimeoutsTo504WithDiagnostics()
+    {
+        var mockSafeClient = new Mock<ISafeExternalHttpClient>();
+        mockSafeClient
+            .Setup(c => c.GetAsync(It.IsAny<Uri>(), It.IsAny<int>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ThrowsAsync(new TaskCanceledException("Simulated timeout", new TimeoutException()));
+
+        using var memoryCache = new MemoryCache(new MemoryCacheOptions());
+        var importService = new ProductUrlImportService(mockSafeClient.Object, _imageHelper, memoryCache);
+        var controller = CreateProductController();
+        controller.ControllerContext = BuildControllerContext(authenticated: true, userId: "editor-1");
+        var userService = BuildUserServiceWithPermissions(found: true, PermissionCatalog.CatalogProductsWrite);
+
+        var actionRes = await controller.ImportFromUrl(
+            new ImportProductFromUrlRequestDto
+            {
+                Url = "https://www.digikala.com/product/dkp-20672612/test/?variant_id=83017022"
+            },
+            importService,
+            userService.Object);
+
+        var obj = Assert.IsType<ObjectResult>(actionRes);
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, obj.StatusCode);
+        var err = Assert.IsType<ApiErrorResponse>(obj.Value);
+        Assert.Equal(ErrorCodes.DependencyFailure, err.ErrorCode);
+        Assert.Equal("www.digikala.com", err.UpstreamHost);
+        Assert.Equal(504, err.UpstreamStatusCode);
+        Assert.True(err.CanUseManualFallback);
+        Assert.Equal(
+            new[]
+            {
+                ProductUrlImportService.StrategyDigikalaV2Api,
+                ProductUrlImportService.StrategyDigikalaHtml
+            },
+            err.AttemptedStrategies);
     }
 
     [Fact]

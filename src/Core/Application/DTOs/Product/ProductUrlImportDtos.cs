@@ -36,6 +36,116 @@ public sealed record ImportProductFromUrlResponseDto
 
     [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
     public string? ExternalVariantId { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? FetchStrategy { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public NormalizedImportedProductDto? NormalizedProduct { get; init; }
+}
+
+public sealed record NormalizedImportedProductDto
+{
+    public string? ExternalProductId { get; init; }
+    public string? SelectedVariantId { get; init; }
+    public string? TitleFa { get; init; }
+    public string? TitleEn { get; init; }
+    public ImportedBrandDto? Brand { get; init; }
+    public ImportedCategoryDto? Category { get; init; }
+    public IReadOnlyList<ImportedBreadcrumbDto> Breadcrumbs { get; init; } = Array.Empty<ImportedBreadcrumbDto>();
+    public IReadOnlyList<ImportedVariantDto> Variants { get; init; } = Array.Empty<ImportedVariantDto>();
+    public ImportedVariantDto? SelectedVariant { get; init; }
+    public IReadOnlyList<ImportedSpecificationGroupDto> Specifications { get; init; } = Array.Empty<ImportedSpecificationGroupDto>();
+    public string? Description { get; init; }
+    public string? ShortReview { get; init; }
+    public ImportedExpertReviewsDto? ExpertReviews { get; init; }
+    public ImportedDimensionsDto? Dimensions { get; init; }
+    public string? MainImageUrl { get; init; }
+    public IReadOnlyList<string> GalleryImages { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> ReviewImageUrls { get; init; } = Array.Empty<string>();
+}
+
+public sealed record ImportedBrandDto
+{
+    public string? Id { get; init; }
+    public string? Code { get; init; }
+    public string? TitleFa { get; init; }
+    public string? TitleEn { get; init; }
+    public string? Name { get; init; }
+    public string? LogoUrl { get; init; }
+}
+
+public sealed record ImportedCategoryDto
+{
+    public string? Id { get; init; }
+    public string? Code { get; init; }
+    public string? TitleFa { get; init; }
+    public string? TitleEn { get; init; }
+    public string? Title { get; init; }
+}
+
+public sealed record ImportedBreadcrumbDto
+{
+    public string Title { get; init; } = string.Empty;
+    public string? Url { get; init; }
+}
+
+public sealed record ImportedVariantDto
+{
+    public string Id { get; init; } = string.Empty;
+    public string? ColorTitle { get; init; }
+    public string? ColorHex { get; init; }
+    public string? SizeTitle { get; init; }
+    public string? Warranty { get; init; }
+    public string? SellerName { get; init; }
+    public string? Status { get; init; }
+    public decimal? SellingPrice { get; init; }
+    public decimal? RrpPrice { get; init; }
+    public int? DiscountPercent { get; init; }
+    public string? PriceCurrency { get; init; }
+    public bool IsDefault { get; init; }
+    public bool IsSelected { get; init; }
+}
+
+public sealed record ImportedSpecificationGroupDto
+{
+    public string Title { get; init; } = string.Empty;
+    public IReadOnlyList<ImportedSpecificationItemDto> Attributes { get; init; } = Array.Empty<ImportedSpecificationItemDto>();
+}
+
+public sealed record ImportedSpecificationItemDto
+{
+    public string Title { get; init; } = string.Empty;
+    public IReadOnlyList<string> Values { get; init; } = Array.Empty<string>();
+}
+
+public sealed record ImportedExpertReviewsDto
+{
+    public string? Description { get; init; }
+    public string? ShortReview { get; init; }
+    public IReadOnlyList<string> Advantages { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<string> Disadvantages { get; init; } = Array.Empty<string>();
+    public IReadOnlyList<ImportedReviewSectionDto> Sections { get; init; } = Array.Empty<ImportedReviewSectionDto>();
+}
+
+public sealed record ImportedReviewSectionDto
+{
+    public string? Title { get; init; }
+    public string? Template { get; init; }
+    public string? Text { get; init; }
+    public IReadOnlyList<string> ImageUrls { get; init; } = Array.Empty<string>();
+}
+
+public sealed record ImportedDimensionsDto
+{
+    public decimal? Length { get; init; }
+    public decimal? Width { get; init; }
+    public decimal? Height { get; init; }
+    public decimal? Weight { get; init; }
+    public string? DimensionUnit { get; init; }
+    public string? WeightUnit { get; init; }
+    public string? RawDimensionsText { get; init; }
+    public string? RawWeightText { get; init; }
 }
 
 public sealed record UploadMediaFromUrlRequestDto
@@ -49,6 +159,43 @@ public sealed record UploadMediaFromUrlRequestDto
 
     /// <summary>"products" | "brands" | "categories" | "banners"</summary>
     public string Folder { get; init; } = "products";
+}
+
+public sealed record UploadMediaBatchFromUrlsRequestDto
+{
+    public List<string>? ImageUrls { get; init; }
+    public List<string>? Urls { get; init; }
+    public List<UploadMediaFromUrlRequestDto>? Items { get; init; }
+
+    /// <summary>"product" | "product-introduction" | "brand" | "category" | "banner"</summary>
+    public string EntityType { get; init; } = "product";
+
+    /// <summary>"products" | "products/introduction" | "brands" | "categories" | "banners"</summary>
+    public string Folder { get; init; } = "products";
+}
+
+public sealed record UploadMediaBatchFromUrlItemResultDto
+{
+    public string SourceUrl { get; init; } = string.Empty;
+    public string CleanedUrl { get; init; } = string.Empty;
+    public bool Success { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Url { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? ThumbUrl { get; init; }
+
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)]
+    public string? Error { get; init; }
+}
+
+public sealed record UploadMediaBatchFromUrlsResponseDto
+{
+    public int TotalCount { get; init; }
+    public int SucceededCount { get; init; }
+    public int FailedCount { get; init; }
+    public IReadOnlyList<UploadMediaBatchFromUrlItemResultDto> Items { get; init; } = Array.Empty<UploadMediaBatchFromUrlItemResultDto>();
 }
 
 public sealed record BulkSyncCategoryAttributesRequestDto

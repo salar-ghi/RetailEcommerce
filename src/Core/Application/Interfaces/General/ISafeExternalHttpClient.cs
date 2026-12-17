@@ -14,5 +14,13 @@ public interface ISafeExternalHttpClient
         Uri targetUri,
         int maxResponseBytes,
         string acceptHeader,
+        CancellationToken cancellationToken = default) =>
+        GetAsync(targetUri, maxResponseBytes, acceptHeader, extraHeaders: null, cancellationToken);
+
+    Task<SafeExternalHttpResponse> GetAsync(
+        Uri targetUri,
+        int maxResponseBytes,
+        string acceptHeader,
+        Dictionary<string, string>? extraHeaders,
         CancellationToken cancellationToken = default);
 }

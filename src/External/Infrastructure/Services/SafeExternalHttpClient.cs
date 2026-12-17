@@ -1,79 +1,279 @@
 using System.Net;
 using System.Net.Http;
+using System.Net.Http.Headers;
 using System.Net.Sockets;
 using Application.Common;
+using Application.Configuration;
+using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 
 namespace Infrastructure.Services;
 
 /// <summary>
 /// SSRF-hardened external HTTP client that validates URLs, resolves and pins public DNS IPs inside
-/// SocketsHttpHandler.ConnectCallback (preventing TOCTOU DNS rebinding), re-validates every redirect
-/// target (up to 3 hops), enforces a 12-second timeout, and aborts streaming downloads exceeding maxResponseBytes.
+/// SocketsHttpHandler.ConnectCallback for direct connections (preventing TOCTOU DNS rebinding),
+/// optionally routes through a configured HTTP/HTTPS/SOCKS5 egress proxy while still validating
+/// target and redirect URLs against SafeExternalUrlValidator, attaches browser-grade headers for
+/// Digikala requests, retries transient 429/502/503/504/timeout failures with exponential backoff,
+/// and aborts streaming downloads exceeding maxResponseBytes.
 /// </summary>
 public sealed class SafeExternalHttpClient : ISafeExternalHttpClient
 {
     public const string HttpClientName = "SafeExternalImportClient";
     public const int MaxAutomaticRedirects = 3;
     public const int DefaultBufferCapBytes = 8 * 1024 * 1024;
+    public const int DefaultTimeoutSeconds = 15;
+    public const int DefaultRetryCount = 2;
+
     private const string DefaultUserAgent =
         "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
+    private const string DefaultSecChUa =
+        "\"Google Chrome\";v=\"131\", \"Chromium\";v=\"131\", \"Not_A Brand\";v=\"24\"";
+
+    private static readonly IReadOnlyDictionary<string, string> DigikalaBrowserHeaders =
+        new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            ["Origin"] = "https://www.digikala.com",
+            ["Referer"] = "https://www.digikala.com/",
+            ["Sec-Fetch-Site"] = "same-site",
+            ["Sec-Fetch-Mode"] = "cors",
+            ["Sec-Fetch-Dest"] = "empty",
+            ["sec-ch-ua"] = DefaultSecChUa,
+            ["sec-ch-ua-mobile"] = "?0",
+            ["sec-ch-ua-platform"] = "\"Windows\"",
+            ["x-web-client"] = "desktop"
+        };
+
     private readonly HttpClient _httpClient;
     private readonly Func<string, CancellationToken, Task<IPAddress[]>> _dnsResolver;
+    private readonly CatalogImportOptions _options;
+    private readonly Func<TimeSpan, CancellationToken, Task> _delayAsync;
+    private readonly ILogger<SafeExternalHttpClient>? _logger;
+    private readonly bool _useProxy;
 
     public SafeExternalHttpClient(
         HttpClient httpClient,
-        Func<string, CancellationToken, Task<IPAddress[]>>? dnsResolver = null)
+        Func<string, CancellationToken, Task<IPAddress[]>>? dnsResolver = null,
+        IOptions<CatalogImportOptions>? options = null,
+        Func<TimeSpan, CancellationToken, Task>? delayAsync = null,
+        ILogger<SafeExternalHttpClient>? logger = null)
     {
         _httpClient = httpClient ?? throw new ArgumentNullException(nameof(httpClient));
         _dnsResolver = dnsResolver ?? Dns.GetHostAddressesAsync;
+        _options = options?.Value ?? new CatalogImportOptions();
+        _delayAsync = delayAsync ?? Task.Delay;
+        _logger = logger;
+        _useProxy = !string.IsNullOrWhiteSpace(_options.ProxyUrl);
     }
 
-    public static SocketsHttpHandler CreateSocketsHttpHandler()
+    public static SocketsHttpHandler CreateSocketsHttpHandler(CatalogImportOptions? options = null)
     {
-        return new SocketsHttpHandler
+        var proxy = CreateWebProxy(options);
+        var timeoutSeconds = options?.TimeoutSeconds > 0
+            ? Math.Clamp(options.TimeoutSeconds, 3, 120)
+            : DefaultTimeoutSeconds;
+
+        var handler = new SocketsHttpHandler
         {
             AllowAutoRedirect = false, // Handled manually so every redirect Location is SSRF-validated
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate | DecompressionMethods.Brotli,
             PooledConnectionLifetime = TimeSpan.FromMinutes(5),
-            ConnectTimeout = TimeSpan.FromSeconds(6),
-            UseCookies = false,
-            UseProxy = false,
-            ConnectCallback = ConnectToValidatedPublicIpAsync
+            ConnectTimeout = TimeSpan.FromSeconds(Math.Clamp(timeoutSeconds / 2, 4, 15)),
+            UseCookies = false
         };
+
+        if (proxy is not null)
+        {
+            // When routing through an explicit egress proxy (e.g. Iranian ISP/residential HTTP or SOCKS5 proxy),
+            // let SocketsHttpHandler connect to the proxy endpoint while GetAsync still validates target/redirect URLs.
+            handler.UseProxy = true;
+            handler.Proxy = proxy;
+        }
+        else
+        {
+            handler.UseProxy = false;
+            handler.ConnectCallback = ConnectToValidatedPublicIpAsync;
+        }
+
+        return handler;
     }
 
-    public static void ConfigureClient(HttpClient client)
+    public static IWebProxy? CreateWebProxy(CatalogImportOptions? options)
     {
-        client.Timeout = TimeSpan.FromSeconds(12);
+        if (options is null || string.IsNullOrWhiteSpace(options.ProxyUrl))
+            return null;
+
+        var trimmed = options.ProxyUrl.Trim();
+        if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var proxyUri))
+            throw new InvalidOperationException("تنظیم CatalogImport:ProxyUrl معتبر نیست.");
+
+        var scheme = proxyUri.Scheme.ToLowerInvariant();
+        if (scheme is not ("http" or "https" or "socks4" or "socks4a" or "socks5"))
+        {
+            throw new InvalidOperationException(
+                $"پروتکل پراکسی '{proxyUri.Scheme}' پشتیبانی نمی‌شود. پروتکل‌های مجاز: http, https, socks4, socks4a, socks5.");
+        }
+
+        var cleanBuilder = new UriBuilder(proxyUri)
+        {
+            UserName = string.Empty,
+            Password = string.Empty
+        };
+
+        var webProxy = new WebProxy(cleanBuilder.Uri)
+        {
+            BypassProxyOnLocal = false
+        };
+
+        if (!string.IsNullOrWhiteSpace(options.ProxyUsername))
+        {
+            webProxy.Credentials = new NetworkCredential(
+                options.ProxyUsername.Trim(),
+                options.ProxyPassword ?? string.Empty);
+        }
+        else if (!string.IsNullOrEmpty(proxyUri.UserInfo))
+        {
+            var parts = proxyUri.UserInfo.Split(':', 2);
+            var user = Uri.UnescapeDataString(parts[0]);
+            var pass = parts.Length > 1 ? Uri.UnescapeDataString(parts[1]) : string.Empty;
+            webProxy.Credentials = new NetworkCredential(user, pass);
+        }
+
+        return webProxy;
+    }
+
+    public static void ConfigureClient(HttpClient client, CatalogImportOptions? options = null)
+    {
+        ArgumentNullException.ThrowIfNull(client);
+
+        var timeoutSeconds = options?.TimeoutSeconds > 0
+            ? Math.Clamp(options.TimeoutSeconds, 3, 120)
+            : DefaultTimeoutSeconds;
+
+        client.Timeout = TimeSpan.FromSeconds(timeoutSeconds);
         client.MaxResponseContentBufferSize = DefaultBufferCapBytes;
         client.DefaultRequestHeaders.TryAddWithoutValidation("Accept-Language", "fa-IR,fa;q=0.9,en;q=0.8");
         client.DefaultRequestHeaders.TryAddWithoutValidation("User-Agent", DefaultUserAgent);
     }
 
+    public static bool IsDigikalaHost(string? host)
+    {
+        if (string.IsNullOrWhiteSpace(host))
+            return false;
+
+        var normalized = host.Trim().TrimEnd('.').ToLowerInvariant();
+        return normalized == "digikala.com" ||
+               normalized.EndsWith(".digikala.com", StringComparison.Ordinal);
+    }
+
+    public Task<SafeExternalHttpResponse> GetAsync(
+        Uri targetUri,
+        int maxResponseBytes,
+        string acceptHeader,
+        CancellationToken cancellationToken = default) =>
+        GetAsync(targetUri, maxResponseBytes, acceptHeader, extraHeaders: null, cancellationToken);
+
     public async Task<SafeExternalHttpResponse> GetAsync(
         Uri targetUri,
         int maxResponseBytes,
         string acceptHeader,
+        Dictionary<string, string>? extraHeaders,
         CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(targetUri);
         if (maxResponseBytes <= 0)
             throw new ArgumentOutOfRangeException(nameof(maxResponseBytes));
 
-        var currentUri = SafeExternalUrlValidator.ValidateUrl(targetUri.OriginalString);
+        var initialValidatedUri = SafeExternalUrlValidator.ValidateUrl(targetUri.OriginalString);
+        var maxRetries = Math.Clamp(_options.RetryCount, 0, 5);
+
+        for (var attempt = 0; attempt <= maxRetries; attempt++)
+        {
+            TimeSpan? retryDelay = null;
+            try
+            {
+                return await ExecuteSingleAttemptAsync(
+                    initialValidatedUri,
+                    maxResponseBytes,
+                    acceptHeader,
+                    extraHeaders,
+                    cancellationToken);
+            }
+            catch (TransientHttpRetryException ex) when (attempt < maxRetries)
+            {
+                retryDelay = ex.SuggestedDelay ?? ComputeExponentialBackoff(attempt);
+                _logger?.LogWarning(
+                    ex.InnerException,
+                    "Transient upstream failure ({Reason}) for {TargetUri} on attempt {Attempt}/{MaxAttempts}. Retrying in {DelayMs}ms.",
+                    ex.Message,
+                    initialValidatedUri,
+                    attempt + 1,
+                    maxRetries + 1,
+                    (int)retryDelay.Value.TotalMilliseconds);
+            }
+            catch (TransientHttpRetryException ex)
+            {
+                throw ex.InnerException!;
+            }
+            catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && attempt < maxRetries)
+            {
+                retryDelay = ComputeExponentialBackoff(attempt);
+                _logger?.LogWarning(
+                    ex,
+                    "Request timed out for {TargetUri} on attempt {Attempt}/{MaxAttempts}. Retrying in {DelayMs}ms.",
+                    initialValidatedUri,
+                    attempt + 1,
+                    maxRetries + 1,
+                    (int)retryDelay.Value.TotalMilliseconds);
+            }
+            catch (TimeoutException ex) when (attempt < maxRetries)
+            {
+                retryDelay = ComputeExponentialBackoff(attempt);
+                _logger?.LogWarning(
+                    ex,
+                    "Request timed out for {TargetUri} on attempt {Attempt}/{MaxAttempts}. Retrying in {DelayMs}ms.",
+                    initialValidatedUri,
+                    attempt + 1,
+                    maxRetries + 1,
+                    (int)retryDelay.Value.TotalMilliseconds);
+            }
+            catch (HttpRequestException ex) when (IsTransientNetworkException(ex) && attempt < maxRetries)
+            {
+                retryDelay = ComputeExponentialBackoff(attempt);
+                _logger?.LogWarning(
+                    ex,
+                    "Transient network error for {TargetUri} on attempt {Attempt}/{MaxAttempts}. Retrying in {DelayMs}ms.",
+                    initialValidatedUri,
+                    attempt + 1,
+                    maxRetries + 1,
+                    (int)retryDelay.Value.TotalMilliseconds);
+            }
+
+            if (retryDelay.HasValue)
+            {
+                await _delayAsync(retryDelay.Value, cancellationToken);
+            }
+        }
+
+        throw new HttpRequestException("درخواست خارجی پس از تلاش‌های مجدد با خطا مواجه شد.");
+    }
+
+    private async Task<SafeExternalHttpResponse> ExecuteSingleAttemptAsync(
+        Uri initialValidatedUri,
+        int maxResponseBytes,
+        string acceptHeader,
+        Dictionary<string, string>? extraHeaders,
+        CancellationToken cancellationToken)
+    {
+        var currentUri = initialValidatedUri;
 
         for (var hop = 0; hop <= MaxAutomaticRedirects; hop++)
         {
             await EnsureHostResolvesToPublicIpsAsync(currentUri, cancellationToken);
 
             using var request = new HttpRequestMessage(HttpMethod.Get, currentUri);
-            if (!string.IsNullOrWhiteSpace(acceptHeader))
-                request.Headers.TryAddWithoutValidation("Accept", acceptHeader);
-            if (!request.Headers.Contains("Accept-Language"))
-                request.Headers.TryAddWithoutValidation("Accept-Language", "fa-IR,fa;q=0.9,en;q=0.8");
-            if (!request.Headers.Contains("User-Agent"))
-                request.Headers.TryAddWithoutValidation("User-Agent", DefaultUserAgent);
+            ApplyRequestHeaders(request, currentUri, acceptHeader, extraHeaders);
 
             using var response = await _httpClient.SendAsync(
                 request,
@@ -96,10 +296,21 @@ public sealed class SafeExternalHttpClient : ISafeExternalHttpClient
 
             if (!response.IsSuccessStatusCode)
             {
-                throw new HttpRequestException(
+                var statusException = new HttpRequestException(
                     $"سرور مقصد کد وضعیت ناموفق {(int)response.StatusCode} ({response.StatusCode}) برگرداند.",
                     null,
                     response.StatusCode);
+
+                if (IsTransientStatusCode(response.StatusCode))
+                {
+                    var suggestedDelay = ExtractBoundedRetryAfter(response.Headers.RetryAfter);
+                    throw new TransientHttpRetryException(
+                        $"HTTP {(int)response.StatusCode}",
+                        statusException,
+                        suggestedDelay);
+                }
+
+                throw statusException;
             }
 
             var contentLength = response.Content.Headers.ContentLength;
@@ -116,6 +327,57 @@ public sealed class SafeExternalHttpClient : ISafeExternalHttpClient
         }
 
         throw new ArgumentException("تعداد تغییر مسیرهای (Redirect) لینک بیش از حد مجاز است.");
+    }
+
+    private static void ApplyRequestHeaders(
+        HttpRequestMessage request,
+        Uri currentUri,
+        string acceptHeader,
+        Dictionary<string, string>? extraHeaders)
+    {
+        if (!string.IsNullOrWhiteSpace(acceptHeader))
+            request.Headers.TryAddWithoutValidation("Accept", acceptHeader);
+
+        if (!request.Headers.Contains("Accept-Language"))
+            request.Headers.TryAddWithoutValidation("Accept-Language", "fa-IR,fa;q=0.9,en;q=0.8");
+
+        if (!request.Headers.Contains("User-Agent"))
+            request.Headers.TryAddWithoutValidation("User-Agent", DefaultUserAgent);
+
+        if (IsDigikalaHost(currentUri.DnsSafeHost))
+        {
+            foreach (var (headerName, headerValue) in DigikalaBrowserHeaders)
+            {
+                request.Headers.Remove(headerName);
+                request.Headers.TryAddWithoutValidation(headerName, headerValue);
+            }
+        }
+
+        if (extraHeaders is { Count: > 0 })
+        {
+            foreach (var (key, value) in extraHeaders)
+            {
+                if (string.IsNullOrWhiteSpace(key) || value is null)
+                    continue;
+
+                if (ContainsControlChars(key) || ContainsControlChars(value))
+                    throw new ArgumentException($"هدر ارسالی '{key}' نامعتبر است.");
+
+                request.Headers.Remove(key);
+                request.Headers.TryAddWithoutValidation(key, value);
+            }
+        }
+    }
+
+    private static bool ContainsControlChars(string value)
+    {
+        foreach (var ch in value)
+        {
+            if (ch is '\r' or '\n' or '\0')
+                return true;
+        }
+
+        return false;
     }
 
     private async Task EnsureHostResolvesToPublicIpsAsync(Uri uri, CancellationToken cancellationToken)
@@ -135,11 +397,25 @@ public sealed class SafeExternalHttpClient : ISafeExternalHttpClient
         }
         catch (SocketException ex)
         {
+            if (_useProxy)
+            {
+                _logger?.LogDebug(
+                    ex,
+                    "Local DNS lookup failed for {Host} while proxy mode is active; deferring resolution to proxy.",
+                    host);
+                return;
+            }
+
             throw new SsrfValidationException($"امکان شناسایی دامنه '{host}' وجود ندارد.", ex);
         }
 
         if (addresses == null || addresses.Length == 0)
+        {
+            if (_useProxy)
+                return;
+
             throw new SsrfValidationException($"هیچ رکورد DNS معتبری برای دامنه '{host}' یافت نشد.");
+        }
 
         foreach (var address in addresses)
         {
@@ -236,4 +512,47 @@ public sealed class SafeExternalHttpClient : ISafeExternalHttpClient
             or HttpStatusCode.SeeOther
             or HttpStatusCode.TemporaryRedirect
             or HttpStatusCode.PermanentRedirect;
+
+    private static bool IsTransientStatusCode(HttpStatusCode statusCode) =>
+        statusCode is HttpStatusCode.TooManyRequests
+            or HttpStatusCode.BadGateway
+            or HttpStatusCode.ServiceUnavailable
+            or HttpStatusCode.GatewayTimeout;
+
+    private static bool IsTransientNetworkException(HttpRequestException ex) =>
+        ex is not ProductUrlImportException &&
+        (IsTransientStatusCode(ex.StatusCode ?? default) ||
+         ex.InnerException is TimeoutException or SocketException or IOException);
+
+    private static TimeSpan ComputeExponentialBackoff(int retryIndex)
+    {
+        var ms = 300.0 * Math.Pow(2, retryIndex);
+        return TimeSpan.FromMilliseconds(Math.Min(ms, 5000.0));
+    }
+
+    private static TimeSpan? ExtractBoundedRetryAfter(RetryConditionHeaderValue? retryAfter)
+    {
+        if (retryAfter?.Delta is { } delta && delta > TimeSpan.Zero)
+            return delta <= TimeSpan.FromSeconds(5) ? delta : TimeSpan.FromSeconds(5);
+
+        if (retryAfter?.Date is { } date)
+        {
+            var wait = date - DateTimeOffset.UtcNow;
+            if (wait > TimeSpan.Zero)
+                return wait <= TimeSpan.FromSeconds(5) ? wait : TimeSpan.FromSeconds(5);
+        }
+
+        return null;
+    }
+
+    private sealed class TransientHttpRetryException : Exception
+    {
+        public TimeSpan? SuggestedDelay { get; }
+
+        public TransientHttpRetryException(string message, HttpRequestException inner, TimeSpan? suggestedDelay)
+            : base(message, inner)
+        {
+            SuggestedDelay = suggestedDelay;
+        }
+    }
 }

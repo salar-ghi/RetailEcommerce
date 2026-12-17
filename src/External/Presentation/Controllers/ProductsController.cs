@@ -114,15 +114,29 @@ public class ProductController : ControllerBase
                 Path = HttpContext?.Request.Path.ToString() ?? string.Empty
             });
         }
+        catch (ProductUrlImportException ex)
+        {
+            var (statusCode, errorCode) = MapUpstreamStatus(ex.StatusCode, ex.IsTimeout);
+
+            return StatusCode(statusCode, new ApiErrorResponse
+            {
+                StatusCode = statusCode,
+                ErrorCode = errorCode,
+                Message = ex.Message,
+                Details = ex.DiagnosticDetails ?? (ex.StatusCode.HasValue
+                    ? $"UpstreamStatus={(int)ex.StatusCode.Value} ({ex.StatusCode.Value})"
+                    : null),
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty,
+                UpstreamHost = ex.UpstreamHost,
+                UpstreamStatusCode = ex.UpstreamStatusCode,
+                AttemptedStrategies = ex.AttemptedStrategies,
+                CanUseManualFallback = ex.CanUseManualFallback
+            });
+        }
         catch (HttpRequestException ex)
         {
-            var (statusCode, errorCode) = ex.StatusCode switch
-            {
-                HttpStatusCode.NotFound or HttpStatusCode.Gone => (StatusCodes.Status404NotFound, ErrorCodes.NotFound),
-                HttpStatusCode.TooManyRequests => (StatusCodes.Status429TooManyRequests, ErrorCodes.DependencyFailure),
-                HttpStatusCode.BadRequest => (StatusCodes.Status400BadRequest, ErrorCodes.BadRequest),
-                _ => (StatusCodes.Status502BadGateway, ErrorCodes.DependencyFailure)
-            };
+            var (statusCode, errorCode) = MapUpstreamStatus(ex.StatusCode, isTimeout: false);
 
             return StatusCode(statusCode, new ApiErrorResponse
             {
@@ -133,9 +147,38 @@ public class ProductController : ControllerBase
                     ? $"UpstreamStatus={(int)ex.StatusCode.Value} ({ex.StatusCode.Value})"
                     : null,
                 TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
-                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty,
+                UpstreamStatusCode = ex.StatusCode.HasValue ? (int)ex.StatusCode.Value : null,
+                CanUseManualFallback = true
             });
         }
+        catch (OperationCanceledException) when (!cancellationToken.IsCancellationRequested)
+        {
+            return StatusCode(StatusCodes.Status504GatewayTimeout, new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status504GatewayTimeout,
+                ErrorCode = ErrorCodes.DependencyFailure,
+                Message = "درخواست واکشی اطلاعات محصول از سایت مقصد با وقفه زمانی (Timeout) مواجه شد.",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty,
+                UpstreamStatusCode = StatusCodes.Status504GatewayTimeout,
+                CanUseManualFallback = true
+            });
+        }
+    }
+
+    private static (int StatusCode, string ErrorCode) MapUpstreamStatus(HttpStatusCode? upstreamStatus, bool isTimeout)
+    {
+        if (isTimeout || upstreamStatus == HttpStatusCode.GatewayTimeout)
+            return (StatusCodes.Status504GatewayTimeout, ErrorCodes.DependencyFailure);
+
+        return upstreamStatus switch
+        {
+            HttpStatusCode.NotFound or HttpStatusCode.Gone => (StatusCodes.Status404NotFound, ErrorCodes.NotFound),
+            HttpStatusCode.TooManyRequests => (StatusCodes.Status429TooManyRequests, ErrorCodes.DependencyFailure),
+            HttpStatusCode.BadRequest => (StatusCodes.Status400BadRequest, ErrorCodes.BadRequest),
+            _ => (StatusCodes.Status502BadGateway, ErrorCodes.DependencyFailure)
+        };
     }
 
     [HttpGet("products")]

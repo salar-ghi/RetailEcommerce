@@ -10,5 +10,9 @@ public interface IProductUrlImportService
         UploadMediaFromUrlRequestDto request,
         CancellationToken cancellationToken = default);
 
+    Task<UploadMediaBatchFromUrlsResponseDto> UploadMediaBatchFromUrlsAsync(
+        UploadMediaBatchFromUrlsRequestDto request,
+        CancellationToken cancellationToken = default);
+
     string BuildCacheKey(string normalizedUrl);
 }
