@@ -4,11 +4,17 @@ public sealed class FinanceService : IFinanceService
 {
     private const string RevenueAccountCode = "4000";
     private const string ContraRevenueAccountCode = "4100";
+    private const string ShippingRevenueAccountCode = "4200";
     private const string ExpenseAccountCode = "5000";
     private const string CogsAccountCode = "5300";
     private const string CashOverShortAccountCode = "5900";
     private const string InventoryAccountCode = "1300";
+    private const string AccountsReceivableAccountCode = "1200";
+    private const string AccountsPayableAccountCode = "2100";
+    private const string VatPayableAccountCode = "2200";
     private const string CashAccountCode = "1100";
+    private const string ArSettlementCategory = "AR Settlement";
+    private const string ApSettlementCategory = "AP Settlement";
     private const string TransactionSequenceType = "FT";
     private const string JournalSequenceType = "JE";
     private const string TransferSequenceType = "TR";
@@ -1674,7 +1680,8 @@ public sealed class FinanceService : IFinanceService
         var grossIncome = await tx
             .Where(x => x.Direction == FinanceTransactionDirection.Debit
                         && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund
-                        && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer)
+                        && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer
+                        && x.Category != ArSettlementCategory)
             .SumAsync(x => x.Amount, cancellationToken);
         var refunds = await tx
             .Where(x => x.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund && x.Direction == FinanceTransactionDirection.Credit)
@@ -1682,7 +1689,8 @@ public sealed class FinanceService : IFinanceService
         var expense = await tx
             .Where(x => x.Direction == FinanceTransactionDirection.Credit
                         && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund
-                        && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer)
+                        && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer
+                        && x.Category != ApSettlementCategory)
             .SumAsync(x => x.Amount, cancellationToken);
 
         var pending = _unitOfWork.Finance.FinancialTransactions.Where(x => x.TenantId == tenantId && x.Status == FinancialTransactionStatus.PendingApproval && !x.IsDeleted);
@@ -1772,11 +1780,13 @@ public sealed class FinanceService : IFinanceService
                 BranchId = g.Key,
                 GrossIncome = g.Where(x => x.Direction == FinanceTransactionDirection.Debit
                                              && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund
-                                             && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer).Sum(x => x.Amount),
+                                             && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer
+                                             && x.Category != ArSettlementCategory).Sum(x => x.Amount),
                 Refunds = g.Where(x => x.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund && x.Direction == FinanceTransactionDirection.Credit).Sum(x => x.Amount),
                 Expense = g.Where(x => x.Direction == FinanceTransactionDirection.Credit
                                          && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund
-                                         && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer).Sum(x => x.Amount)
+                                         && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer
+                                         && x.Category != ApSettlementCategory).Sum(x => x.Amount)
             })
             .ToListAsync(cancellationToken);
 
@@ -1850,6 +1860,7 @@ public sealed class FinanceService : IFinanceService
             var ordersDict = new Dictionary<string, Order>(StringComparer.Ordinal);
             var existingPaidByKey = new Dictionary<(string TenantId, string OrderId), decimal>();
             var batchPaidByKey = new Dictionary<(string TenantId, string OrderId), decimal>();
+            var batchSplitTotals = new Dictionary<(string TenantId, string OrderId), (decimal Revenue, decimal Shipping, decimal Tax)>();
             var seenIdempotencyKeys = new Dictionary<(string TenantId, string Key), FinancialTransactionDto>();
             var seenPaymentKeys = new Dictionary<(string TenantId, string OrderId, string PaymentId), FinancialTransactionDto>();
             var createdAny = false;
@@ -1913,13 +1924,17 @@ public sealed class FinanceService : IFinanceService
                 var orderKey = (tenantId, order.Id);
                 if (!existingPaidByKey.TryGetValue(orderKey, out var existingPaid))
                 {
-                    existingPaid = await _unitOfWork.Finance.FinancialTransactions
+                    var existingTxPaid = await _unitOfWork.Finance.FinancialTransactions
                         .Where(x => x.TenantId == tenantId
                                     && x.SourceDocumentType == FinanceSourceDocumentType.SalesOrder
                                     && x.SourceDocumentId == order.Id
                                     && x.Status == FinancialTransactionStatus.Completed
                                     && !x.IsDeleted)
                         .SumAsync(x => x.Amount, ct);
+                    var existingArPaid = await _unitOfWork.Finance.CustomerReceivables
+                        .Where(x => x.TenantId == tenantId && x.OrderId == order.Id && !x.IsDeleted)
+                        .SumAsync(x => x.OriginalAmount, ct);
+                    existingPaid = existingTxPaid + existingArPaid;
                     existingPaidByKey[orderKey] = existingPaid;
                 }
 
@@ -1927,7 +1942,7 @@ public sealed class FinanceService : IFinanceService
                 if (existingPaid + newTotalForOrder > orderFinalAmount)
                 {
                     throw new InvalidOperationException(
-                        $"Total completed payments ({existingPaid + newTotalForOrder}) for order '{order.Id}' would exceed order final amount ({orderFinalAmount}).");
+                        $"Total completed payments and credit ({existingPaid + newTotalForOrder}) for order '{order.Id}' would exceed order final amount ({orderFinalAmount}).");
                 }
 
                 batchPaidByKey[orderKey] = newTotalForOrder;
@@ -1950,10 +1965,12 @@ public sealed class FinanceService : IFinanceService
                     CounterpartyName = request.CounterpartyName,
                     Description = $"Sales order {order.Id}",
                     TransactionDate = order.PaymentDate ?? DateTime.UtcNow,
-                    AutoPost = true
+                    AutoPost = false
                 };
 
                 var tx = await BuildAndPostTransactionAsync(createDto, ct);
+                var split = await ComputeOrderRevenueSplitAsync(tenantId, order, canonicalAmount, batchSplitTotals, ct);
+                await PostSalesOrderTransactionWithSplitAsync(tx, split, ResolveCurrentUserId(), ct);
                 var dto = ToTransactionDto(tx);
                 if (idempotencyKey is not null) seenIdempotencyKeys[(tenantId, idempotencyKey)] = dto;
                 if (paymentId is not null) seenPaymentKeys[(tenantId, order.Id, paymentId)] = dto;
@@ -3066,6 +3083,1255 @@ public sealed class FinanceService : IFinanceService
             Currency = FinanceMoney.CanonicalCurrency,
             TransferDate = transferDate,
             Description = description
+        };
+    }
+
+    // Perpetual Inventory Purchase Posting
+    public async Task<InventoryPurchaseResultDto> RecordInventoryPurchaseAsync(RecordInventoryPurchaseDto request, CancellationToken cancellationToken = default)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var normalizedCost = FinanceMoney.Normalize(request.TotalCost, request.Currency);
+        var canonicalCost = FinanceMoney.ToCanonical(normalizedCost, request.Currency);
+        if (canonicalCost <= 0m)
+        {
+            throw new ArgumentException("Inventory purchase total cost must be greater than zero.");
+        }
+
+        var purchaseDate = request.PurchaseDate ?? DateTime.UtcNow;
+        var actor = ResolveCurrentUserId();
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            await EnsureAccountingPeriodOpenAsync(tenantId, purchaseDate, ct);
+
+            var branchId = NormalizeOptional(request.BranchId);
+            if (request.PaymentMode == InventoryPaymentMode.PaidNow)
+            {
+                if (string.IsNullOrWhiteSpace(request.FinanceAccountId))
+                {
+                    throw new ArgumentException("FinanceAccountId is required when inventory PaymentMode is PaidNow.");
+                }
+
+                var financeAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.FinanceAccountId.Trim(), tenantId, ct)
+                    ?? throw new KeyNotFoundException($"Finance account '{request.FinanceAccountId}' was not found.");
+                if (!financeAccount.IsActive)
+                {
+                    throw new InvalidOperationException($"Finance account '{financeAccount.Name}' is inactive.");
+                }
+
+                branchId ??= financeAccount.BranchId;
+
+                var accounts = await _unitOfWork.Finance.ChartOfAccounts
+                    .Where(a => a.TenantId == tenantId && (a.Code == InventoryAccountCode || a.Id == financeAccount.LedgerAccountId) && !a.IsDeleted)
+                    .ToListAsync(ct);
+                var inventoryLedger = accounts.FirstOrDefault(a => a.Code == InventoryAccountCode)
+                    ?? throw new InvalidOperationException($"Chart of account '{InventoryAccountCode}' (Inventory) was not found.");
+                var cashLedger = accounts.FirstOrDefault(a => a.Id == financeAccount.LedgerAccountId)
+                    ?? throw new InvalidOperationException($"Ledger account '{financeAccount.LedgerAccountId}' was not found.");
+                if (!inventoryLedger.IsActive || !inventoryLedger.IsPostingAllowed)
+                    throw new InvalidOperationException($"Ledger account '{inventoryLedger.Code}' does not allow postings.");
+                if (!cashLedger.IsActive || !cashLedger.IsPostingAllowed)
+                    throw new InvalidOperationException($"Ledger account '{cashLedger.Code}' does not allow postings.");
+
+                var now = DateTime.UtcNow;
+                var description = string.IsNullOrWhiteSpace(request.Notes)
+                    ? $"Inventory purchase batch {request.BatchNumber} (PaidNow)"
+                    : request.Notes.Trim();
+
+                var journal = new JournalEntry
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    TenantId = tenantId,
+                    JournalNumber = await NextJournalNumberAsync(tenantId, ct),
+                    AccountingDate = purchaseDate,
+                    Status = JournalEntryStatus.Posted,
+                    SourceDocumentType = FinanceSourceDocumentType.PurchaseOrder,
+                    SourceDocumentId = request.InventoryBatchId.ToString(),
+                    BranchId = branchId,
+                    Description = description,
+                    PostedOn = now,
+                    PostedBy = actor,
+                    CreatedTime = now,
+                    ModifiedTime = now
+                };
+
+                journal.Lines.Add(new JournalEntryLine
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    JournalEntryId = journal.Id,
+                    LedgerAccountId = inventoryLedger.Id,
+                    BranchId = branchId,
+                    DebitAmount = canonicalCost,
+                    CreditAmount = 0m,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    ExchangeRateToBase = 1m,
+                    Description = $"Inventory received ({request.BatchNumber})",
+                    CreatedTime = now,
+                    ModifiedTime = now
+                });
+                journal.Lines.Add(new JournalEntryLine
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    JournalEntryId = journal.Id,
+                    LedgerAccountId = cashLedger.Id,
+                    BranchId = branchId,
+                    DebitAmount = 0m,
+                    CreditAmount = canonicalCost,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    ExchangeRateToBase = 1m,
+                    Description = $"Cash/Bank paid for batch {request.BatchNumber}",
+                    CreatedTime = now,
+                    ModifiedTime = now
+                });
+
+                var tx = new FinancialTransaction
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    TenantId = tenantId,
+                    Code = await NextTransactionCodeAsync(tenantId, ct),
+                    Status = FinancialTransactionStatus.Completed,
+                    SourceDocumentType = FinanceSourceDocumentType.PurchaseOrder,
+                    SourceDocumentId = request.InventoryBatchId.ToString(),
+                    IdempotencyKey = request.InventoryBatchId > 0 ? $"inv-purchase:{request.InventoryBatchId}" : null,
+                    Direction = FinanceTransactionDirection.Credit,
+                    Amount = canonicalCost,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    PaymentMethod = financeAccount.Type == FinanceAccountType.Cash ? FinancePaymentMethod.Cash : FinancePaymentMethod.BankTransfer,
+                    FinanceAccountId = financeAccount.Id,
+                    BranchId = branchId,
+                    JournalEntryId = journal.Id,
+                    Category = "Inventory Purchase",
+                    Description = description,
+                    TransactionDate = purchaseDate,
+                    IsAutomated = true,
+                    CreatedTime = now,
+                    ModifiedTime = now
+                };
+
+                ApplyAccountBalanceDelta(financeAccount, -canonicalCost, FinanceMoney.CanonicalCurrency);
+                await _unitOfWork.Finance.AddJournalEntryAsync(journal, ct);
+                await _unitOfWork.Finance.AddTransactionAsync(tx, ct);
+                await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+
+                return new InventoryPurchaseResultDto
+                {
+                    JournalEntryId = journal.Id,
+                    JournalNumber = journal.JournalNumber,
+                    TransactionId = tx.Id,
+                    Amount = canonicalCost,
+                    Currency = FinanceMoney.CanonicalCurrency
+                };
+            }
+            else
+            {
+                if (!request.SupplierId.HasValue || request.SupplierId.Value <= 0)
+                {
+                    throw new ArgumentException("SupplierId is required when inventory PaymentMode is SupplierCredit.");
+                }
+
+                var accounts = await _unitOfWork.Finance.ChartOfAccounts
+                    .Where(a => a.TenantId == tenantId && (a.Code == InventoryAccountCode || a.Code == AccountsPayableAccountCode) && !a.IsDeleted)
+                    .ToDictionaryAsync(a => a.Code, StringComparer.Ordinal, ct);
+                if (!accounts.TryGetValue(InventoryAccountCode, out var inventoryLedger) || !inventoryLedger.IsActive || !inventoryLedger.IsPostingAllowed)
+                    throw new InvalidOperationException($"Chart of account '{InventoryAccountCode}' (Inventory) is missing or does not allow postings.");
+                if (!accounts.TryGetValue(AccountsPayableAccountCode, out var apLedger) || !apLedger.IsActive || !apLedger.IsPostingAllowed)
+                    throw new InvalidOperationException($"Chart of account '{AccountsPayableAccountCode}' (Accounts Payable) is missing or does not allow postings.");
+
+                var now = DateTime.UtcNow;
+                var invoiceNumber = NormalizeOptional(request.InvoiceNumber) ?? request.BatchNumber;
+                var description = string.IsNullOrWhiteSpace(request.Notes)
+                    ? $"Inventory purchase batch {request.BatchNumber} (SupplierCredit)"
+                    : request.Notes.Trim();
+
+                var journal = new JournalEntry
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    TenantId = tenantId,
+                    JournalNumber = await NextJournalNumberAsync(tenantId, ct),
+                    AccountingDate = purchaseDate,
+                    Status = JournalEntryStatus.Posted,
+                    SourceDocumentType = FinanceSourceDocumentType.SupplierInvoice,
+                    SourceDocumentId = request.InventoryBatchId.ToString(),
+                    BranchId = branchId,
+                    Description = description,
+                    PostedOn = now,
+                    PostedBy = actor,
+                    CreatedTime = now,
+                    ModifiedTime = now
+                };
+
+                journal.Lines.Add(new JournalEntryLine
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    JournalEntryId = journal.Id,
+                    LedgerAccountId = inventoryLedger.Id,
+                    BranchId = branchId,
+                    DebitAmount = canonicalCost,
+                    CreditAmount = 0m,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    ExchangeRateToBase = 1m,
+                    Description = $"Inventory received ({request.BatchNumber})",
+                    CreatedTime = now,
+                    ModifiedTime = now
+                });
+                journal.Lines.Add(new JournalEntryLine
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    JournalEntryId = journal.Id,
+                    LedgerAccountId = apLedger.Id,
+                    BranchId = branchId,
+                    DebitAmount = 0m,
+                    CreditAmount = canonicalCost,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    ExchangeRateToBase = 1m,
+                    Description = $"Supplier payable ({invoiceNumber})",
+                    CreatedTime = now,
+                    ModifiedTime = now
+                });
+
+                var status = request.DueDate.HasValue && request.DueDate.Value < now
+                    ? SupplierPayableStatus.Overdue
+                    : SupplierPayableStatus.Open;
+
+                var payable = new SupplierPayable
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    TenantId = tenantId,
+                    BranchId = branchId,
+                    SupplierId = request.SupplierId.Value,
+                    InventoryBatchId = request.InventoryBatchId > 0 ? request.InventoryBatchId : null,
+                    InvoiceNumber = invoiceNumber,
+                    JournalEntryId = journal.Id,
+                    OriginalAmount = canonicalCost,
+                    PaidAmount = 0m,
+                    RemainingAmount = canonicalCost,
+                    DueDate = request.DueDate,
+                    Status = status,
+                    Notes = NormalizeOptional(request.Notes),
+                    CreatedTime = now,
+                    ModifiedTime = now
+                };
+
+                await _unitOfWork.Finance.AddJournalEntryAsync(journal, ct);
+                await _unitOfWork.Finance.AddSupplierPayableAsync(payable, ct);
+                await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+
+                return new InventoryPurchaseResultDto
+                {
+                    JournalEntryId = journal.Id,
+                    JournalNumber = journal.JournalNumber,
+                    SupplierPayableId = payable.Id,
+                    Amount = canonicalCost,
+                    Currency = FinanceMoney.CanonicalCurrency
+                };
+            }
+        }, cancellationToken);
+    }
+
+    // Customer Receivables (AR 1200)
+    public async Task<IReadOnlyList<CustomerReceivableDto>> RecordCustomerCreditsAsync(IEnumerable<RecordCustomerCreditDto> requests, CancellationToken cancellationToken = default)
+    {
+        var requestList = requests?.ToList() ?? new List<RecordCustomerCreditDto>();
+        if (requestList.Count == 0) return Array.Empty<CustomerReceivableDto>();
+
+        foreach (var tenantId in requestList.Select(r => string.IsNullOrWhiteSpace(r.TenantId) ? FinanceDefaults.TenantId : r.TenantId.Trim()).Distinct(StringComparer.Ordinal))
+        {
+            await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+        }
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var results = new List<CustomerReceivableDto>(requestList.Count);
+            var ordersDict = new Dictionary<string, Order>(StringComparer.Ordinal);
+            var existingTotalByKey = new Dictionary<(string TenantId, string OrderId), decimal>();
+            var batchCreditByKey = new Dictionary<(string TenantId, string OrderId), decimal>();
+            var batchSplitTotals = new Dictionary<(string TenantId, string OrderId), (decimal Revenue, decimal Shipping, decimal Tax)>();
+            var createdAny = false;
+
+            foreach (var orderId in requestList.Select(r => r.OrderId).Distinct(StringComparer.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(orderId)) throw new ArgumentException("Order id is required.");
+                var order = await _unitOfWork.Orders.GetOrderWithItemsAsync(orderId)
+                    ?? throw new KeyNotFoundException($"Order {orderId} was not found.");
+                if (order.IsDeleted) throw new KeyNotFoundException($"Order {orderId} was not found.");
+                ordersDict[orderId] = order;
+            }
+
+            var actor = ResolveCurrentUserId();
+            var now = DateTime.UtcNow;
+
+            foreach (var request in requestList)
+            {
+                var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+                var order = ordersDict[request.OrderId];
+                var paymentId = NormalizeOptional(request.PaymentId);
+
+                if (paymentId is not null)
+                {
+                    var existingAr = await _unitOfWork.Finance.CustomerReceivables
+                        .FirstOrDefaultAsync(r => r.TenantId == tenantId && r.OrderId == order.Id && r.PaymentId == paymentId && !r.IsDeleted, ct);
+                    if (existingAr is not null)
+                    {
+                        results.Add(ToCustomerReceivableDto(existingAr, null));
+                        continue;
+                    }
+                }
+
+                var canonicalAmount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.Amount, request.Currency), request.Currency);
+                if (canonicalAmount <= 0m) throw new ArgumentException($"Credit amount for order '{order.Id}' must be greater than zero.");
+
+                var orderFinalAmount = FinanceMoney.Normalize(order.FinalAmount, FinanceMoney.CanonicalCurrency);
+                if (orderFinalAmount <= 0m) throw new InvalidOperationException("Cannot record credit for a zero or negative order total.");
+
+                var orderKey = (tenantId, order.Id);
+                if (!existingTotalByKey.TryGetValue(orderKey, out var existingTotal))
+                {
+                    var existingTxPaid = await _unitOfWork.Finance.FinancialTransactions
+                        .Where(x => x.TenantId == tenantId
+                                    && x.SourceDocumentType == FinanceSourceDocumentType.SalesOrder
+                                    && x.SourceDocumentId == order.Id
+                                    && x.Status == FinancialTransactionStatus.Completed
+                                    && !x.IsDeleted)
+                        .SumAsync(x => x.Amount, ct);
+                    var existingArPaid = await _unitOfWork.Finance.CustomerReceivables
+                        .Where(x => x.TenantId == tenantId && x.OrderId == order.Id && !x.IsDeleted)
+                        .SumAsync(x => x.OriginalAmount, ct);
+                    existingTotal = existingTxPaid + existingArPaid;
+                    existingTotalByKey[orderKey] = existingTotal;
+                }
+
+                var newBatchTotal = batchCreditByKey.GetValueOrDefault(orderKey) + canonicalAmount;
+                if (existingTotal + newBatchTotal > orderFinalAmount)
+                {
+                    throw new InvalidOperationException(
+                        $"Total completed payments and credit ({existingTotal + newBatchTotal}) for order '{order.Id}' would exceed order final amount ({orderFinalAmount}).");
+                }
+                batchCreditByKey[orderKey] = newBatchTotal;
+
+                var accountingDate = request.AccountingDate ?? order.CreatedTime;
+                await EnsureAccountingPeriodOpenAsync(tenantId, accountingDate, ct);
+
+                var branchId = NormalizeOptional(request.BranchId) ?? order.BranchId;
+                var arLedger = await _unitOfWork.Finance.ChartOfAccounts
+                    .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.Code == AccountsReceivableAccountCode && !a.IsDeleted, ct)
+                    ?? throw new InvalidOperationException($"Chart of account '{AccountsReceivableAccountCode}' (Accounts Receivable) was not found.");
+                if (!arLedger.IsActive || !arLedger.IsPostingAllowed)
+                    throw new InvalidOperationException($"Chart of account '{AccountsReceivableAccountCode}' does not allow postings.");
+
+                var split = await ComputeOrderRevenueSplitAsync(tenantId, order, canonicalAmount, batchSplitTotals, ct);
+
+                var journal = new JournalEntry
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    TenantId = tenantId,
+                    JournalNumber = await NextJournalNumberAsync(tenantId, ct),
+                    AccountingDate = accountingDate,
+                    Status = JournalEntryStatus.Posted,
+                    SourceDocumentType = FinanceSourceDocumentType.SalesOrder,
+                    SourceDocumentId = order.Id,
+                    BranchId = branchId,
+                    Description = string.IsNullOrWhiteSpace(request.Notes) ? $"Customer credit sale for order {order.Id}" : request.Notes.Trim(),
+                    PostedOn = now,
+                    PostedBy = actor,
+                    CreatedTime = now,
+                    ModifiedTime = now
+                };
+
+                journal.Lines.Add(new JournalEntryLine
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    JournalEntryId = journal.Id,
+                    LedgerAccountId = arLedger.Id,
+                    BranchId = branchId,
+                    DebitAmount = canonicalAmount,
+                    CreditAmount = 0m,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    ExchangeRateToBase = 1m,
+                    Description = $"Accounts Receivable for order {order.Id}",
+                    CreatedTime = now,
+                    ModifiedTime = now
+                });
+
+                await AppendSalesRevenueSplitCreditLinesAsync(journal, tenantId, branchId, split, order.Id, now, ct);
+
+                var customerId = !string.IsNullOrWhiteSpace(request.CustomerId) ? request.CustomerId.Trim() : order.CustomerId;
+                var receivable = new CustomerReceivable
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    TenantId = tenantId,
+                    BranchId = branchId,
+                    CustomerId = customerId,
+                    OrderId = order.Id,
+                    PaymentId = paymentId,
+                    JournalEntryId = journal.Id,
+                    OriginalAmount = canonicalAmount,
+                    PaidAmount = 0m,
+                    RemainingAmount = canonicalAmount,
+                    DueDate = request.DueDate,
+                    Status = request.DueDate.HasValue && request.DueDate.Value < now
+                        ? CustomerReceivableStatus.Overdue
+                        : CustomerReceivableStatus.Open,
+                    Notes = NormalizeOptional(request.Notes),
+                    CreatedTime = now,
+                    ModifiedTime = now
+                };
+
+                await _unitOfWork.Finance.AddJournalEntryAsync(journal, ct);
+                await _unitOfWork.Finance.AddCustomerReceivableAsync(receivable, ct);
+                results.Add(ToCustomerReceivableDto(receivable, null));
+                createdAny = true;
+            }
+
+            if (createdAny)
+            {
+                await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            }
+
+            return results;
+        }, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<CustomerReceivableDto>> GetReceivablesAsync(
+        string tenantId = FinanceDefaults.TenantId,
+        string? branchId = null,
+        string? customerId = null,
+        CustomerReceivableStatus? status = null,
+        bool overdueOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var now = DateTime.UtcNow;
+
+        var q = _unitOfWork.Finance.CustomerReceivables
+            .Include(r => r.Customer)
+            .Where(r => r.TenantId == normalizedTenantId && !r.IsDeleted);
+
+        if (!string.IsNullOrWhiteSpace(branchId) && branchId != "all") q = q.Where(r => r.BranchId == branchId);
+        if (!string.IsNullOrWhiteSpace(customerId)) q = q.Where(r => r.CustomerId == customerId);
+        if (overdueOnly)
+        {
+            q = q.Where(r => r.Status != CustomerReceivableStatus.Settled && r.RemainingAmount > 0m && r.DueDate.HasValue && r.DueDate.Value < now);
+        }
+        else if (status.HasValue)
+        {
+            if (status.Value == CustomerReceivableStatus.Overdue)
+            {
+                q = q.Where(r => r.Status == CustomerReceivableStatus.Overdue
+                                 || (r.Status != CustomerReceivableStatus.Settled && r.RemainingAmount > 0m && r.DueDate.HasValue && r.DueDate.Value < now));
+            }
+            else
+            {
+                q = q.Where(r => r.Status == status.Value);
+            }
+        }
+
+        var list = await q.OrderBy(r => r.DueDate ?? DateTime.MaxValue).ThenByDescending(r => r.CreatedTime).ToListAsync(cancellationToken);
+        return list.Select(r => ToCustomerReceivableDto(
+            r,
+            r.Customer is null ? null : $"{r.Customer.FirstName} {r.Customer.LastName}".Trim())).ToList();
+    }
+
+    public async Task<SettleReceivableResultDto> SettleReceivableAsync(string id, SettleReceivableDto request, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("Receivable ID is required.");
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        if (string.IsNullOrWhiteSpace(request.FinanceAccountId)) throw new ArgumentException("Finance account ID is required.");
+
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var canonicalAmount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.Amount, request.Currency), request.Currency);
+        if (canonicalAmount <= 0m) throw new ArgumentException("Settlement amount must be greater than zero.");
+
+        var settlementDate = request.SettlementDate ?? DateTime.UtcNow;
+        var actor = ResolveCurrentUserId();
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var receivable = await _unitOfWork.Finance.GetCustomerReceivableForUpdateAsync(id.Trim(), tenantId, ct)
+                ?? throw new KeyNotFoundException($"Customer receivable '{id}' was not found.");
+            if (receivable.Status == CustomerReceivableStatus.Settled || receivable.RemainingAmount <= 0m)
+            {
+                throw new InvalidOperationException("Customer receivable is already settled.");
+            }
+            if (canonicalAmount > receivable.RemainingAmount)
+            {
+                throw new InvalidOperationException($"Settlement amount ({canonicalAmount}) exceeds remaining receivable balance ({receivable.RemainingAmount}).");
+            }
+
+            await EnsureAccountingPeriodOpenAsync(tenantId, settlementDate, ct);
+
+            var financeAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.FinanceAccountId.Trim(), tenantId, ct)
+                ?? throw new KeyNotFoundException($"Finance account '{request.FinanceAccountId}' was not found.");
+            if (!financeAccount.IsActive) throw new InvalidOperationException($"Finance account '{financeAccount.Name}' is inactive.");
+
+            var cashLedger = await _unitOfWork.Finance.ChartOfAccounts
+                .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.Id == financeAccount.LedgerAccountId && !a.IsDeleted, ct)
+                ?? throw new KeyNotFoundException($"Ledger account '{financeAccount.LedgerAccountId}' was not found.");
+            var arLedger = await _unitOfWork.Finance.ChartOfAccounts
+                .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.Code == AccountsReceivableAccountCode && !a.IsDeleted, ct)
+                ?? throw new InvalidOperationException($"Chart of account '{AccountsReceivableAccountCode}' (Accounts Receivable) was not found.");
+
+            var now = DateTime.UtcNow;
+            var branchId = receivable.BranchId ?? financeAccount.BranchId;
+            var description = string.IsNullOrWhiteSpace(request.Note)
+                ? $"AR settlement for order {receivable.OrderId}"
+                : request.Note.Trim();
+
+            var journal = new JournalEntry
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = tenantId,
+                JournalNumber = await NextJournalNumberAsync(tenantId, ct),
+                AccountingDate = settlementDate,
+                Status = JournalEntryStatus.Posted,
+                SourceDocumentType = FinanceSourceDocumentType.ManualJournal,
+                SourceDocumentId = receivable.Id,
+                BranchId = branchId,
+                Description = description,
+                PostedOn = now,
+                PostedBy = actor,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+
+            journal.Lines.Add(new JournalEntryLine
+            {
+                Id = Guid.NewGuid().ToString(),
+                JournalEntryId = journal.Id,
+                LedgerAccountId = cashLedger.Id,
+                BranchId = branchId,
+                DebitAmount = canonicalAmount,
+                CreditAmount = 0m,
+                Currency = FinanceMoney.CanonicalCurrency,
+                ExchangeRateToBase = 1m,
+                Description = description,
+                CreatedTime = now,
+                ModifiedTime = now
+            });
+            journal.Lines.Add(new JournalEntryLine
+            {
+                Id = Guid.NewGuid().ToString(),
+                JournalEntryId = journal.Id,
+                LedgerAccountId = arLedger.Id,
+                BranchId = branchId,
+                DebitAmount = 0m,
+                CreditAmount = canonicalAmount,
+                Currency = FinanceMoney.CanonicalCurrency,
+                ExchangeRateToBase = 1m,
+                Description = $"AR reduced for order {receivable.OrderId}",
+                CreatedTime = now,
+                ModifiedTime = now
+            });
+
+            var tx = new FinancialTransaction
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = tenantId,
+                Code = await NextTransactionCodeAsync(tenantId, ct),
+                Status = FinancialTransactionStatus.Completed,
+                SourceDocumentType = FinanceSourceDocumentType.ManualJournal,
+                SourceDocumentId = receivable.Id,
+                IdempotencyKey = NormalizeOptional(request.IdempotencyKey),
+                Direction = FinanceTransactionDirection.Debit,
+                Amount = canonicalAmount,
+                Currency = FinanceMoney.CanonicalCurrency,
+                PaymentMethod = request.PaymentMethod,
+                FinanceAccountId = financeAccount.Id,
+                BranchId = branchId,
+                JournalEntryId = journal.Id,
+                Category = ArSettlementCategory,
+                CounterpartyId = receivable.CustomerId,
+                Description = description,
+                TransactionDate = settlementDate,
+                IsAutomated = false,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+
+            ApplyAccountBalanceDelta(financeAccount, canonicalAmount, FinanceMoney.CanonicalCurrency);
+
+            receivable.PaidAmount = FinanceMoney.Normalize(receivable.PaidAmount + canonicalAmount, FinanceMoney.CanonicalCurrency);
+            receivable.RemainingAmount = Math.Max(0m, receivable.OriginalAmount - receivable.PaidAmount);
+            receivable.Status = receivable.RemainingAmount == 0m
+                ? CustomerReceivableStatus.Settled
+                : (receivable.DueDate.HasValue && receivable.DueDate.Value < now
+                    ? CustomerReceivableStatus.Overdue
+                    : CustomerReceivableStatus.PartiallyPaid);
+            receivable.ModifiedTime = now;
+
+            await _unitOfWork.Finance.AddJournalEntryAsync(journal, ct);
+            await _unitOfWork.Finance.AddTransactionAsync(tx, ct);
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+
+            return new SettleReceivableResultDto
+            {
+                Receivable = ToCustomerReceivableDto(receivable, null),
+                Transaction = ToTransactionDto(tx)
+            };
+        }, cancellationToken);
+    }
+
+    // Supplier Payables (AP 2100)
+    public async Task<IReadOnlyList<SupplierPayableDto>> GetPayablesAsync(
+        string tenantId = FinanceDefaults.TenantId,
+        string? branchId = null,
+        int? supplierId = null,
+        SupplierPayableStatus? status = null,
+        bool overdueOnly = false,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var now = DateTime.UtcNow;
+
+        var q = _unitOfWork.Finance.SupplierPayables
+            .Include(p => p.Supplier)
+            .Where(p => p.TenantId == normalizedTenantId && !p.IsDeleted);
+
+        if (!string.IsNullOrWhiteSpace(branchId) && branchId != "all") q = q.Where(p => p.BranchId == branchId);
+        if (supplierId.HasValue) q = q.Where(p => p.SupplierId == supplierId.Value);
+        if (overdueOnly)
+        {
+            q = q.Where(p => p.Status != SupplierPayableStatus.Settled && p.RemainingAmount > 0m && p.DueDate.HasValue && p.DueDate.Value < now);
+        }
+        else if (status.HasValue)
+        {
+            if (status.Value == SupplierPayableStatus.Overdue)
+            {
+                q = q.Where(p => p.Status == SupplierPayableStatus.Overdue
+                                 || (p.Status != SupplierPayableStatus.Settled && p.RemainingAmount > 0m && p.DueDate.HasValue && p.DueDate.Value < now));
+            }
+            else
+            {
+                q = q.Where(p => p.Status == status.Value);
+            }
+        }
+
+        var list = await q.OrderBy(p => p.DueDate ?? DateTime.MaxValue).ThenByDescending(p => p.CreatedTime).ToListAsync(cancellationToken);
+        return list.Select(p => ToSupplierPayableDto(p, p.Supplier?.Name)).ToList();
+    }
+
+    public async Task<PaySupplierPayableResultDto> PaySupplierPayableAsync(string id, PaySupplierPayableDto request, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("Payable ID is required.");
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        if (string.IsNullOrWhiteSpace(request.FinanceAccountId)) throw new ArgumentException("Finance account ID is required.");
+
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var canonicalAmount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.Amount, request.Currency), request.Currency);
+        if (canonicalAmount <= 0m) throw new ArgumentException("Payment amount must be greater than zero.");
+
+        var paymentDate = request.PaymentDate ?? DateTime.UtcNow;
+        var actor = ResolveCurrentUserId();
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var payable = await _unitOfWork.Finance.GetSupplierPayableForUpdateAsync(id.Trim(), tenantId, ct)
+                ?? throw new KeyNotFoundException($"Supplier payable '{id}' was not found.");
+            if (payable.Status == SupplierPayableStatus.Settled || payable.RemainingAmount <= 0m)
+            {
+                throw new InvalidOperationException("Supplier payable is already settled.");
+            }
+            if (canonicalAmount > payable.RemainingAmount)
+            {
+                throw new InvalidOperationException($"Payment amount ({canonicalAmount}) exceeds remaining payable balance ({payable.RemainingAmount}).");
+            }
+
+            await EnsureAccountingPeriodOpenAsync(tenantId, paymentDate, ct);
+
+            var financeAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.FinanceAccountId.Trim(), tenantId, ct)
+                ?? throw new KeyNotFoundException($"Finance account '{request.FinanceAccountId}' was not found.");
+            if (!financeAccount.IsActive) throw new InvalidOperationException($"Finance account '{financeAccount.Name}' is inactive.");
+
+            var cashLedger = await _unitOfWork.Finance.ChartOfAccounts
+                .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.Id == financeAccount.LedgerAccountId && !a.IsDeleted, ct)
+                ?? throw new KeyNotFoundException($"Ledger account '{financeAccount.LedgerAccountId}' was not found.");
+            var apLedger = await _unitOfWork.Finance.ChartOfAccounts
+                .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.Code == AccountsPayableAccountCode && !a.IsDeleted, ct)
+                ?? throw new InvalidOperationException($"Chart of account '{AccountsPayableAccountCode}' (Accounts Payable) was not found.");
+
+            var now = DateTime.UtcNow;
+            var branchId = payable.BranchId ?? financeAccount.BranchId;
+            var description = string.IsNullOrWhiteSpace(request.Note)
+                ? $"AP settlement for supplier invoice {payable.InvoiceNumber ?? payable.Id}"
+                : request.Note.Trim();
+
+            var journal = new JournalEntry
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = tenantId,
+                JournalNumber = await NextJournalNumberAsync(tenantId, ct),
+                AccountingDate = paymentDate,
+                Status = JournalEntryStatus.Posted,
+                SourceDocumentType = FinanceSourceDocumentType.SupplierInvoice,
+                SourceDocumentId = payable.Id,
+                BranchId = branchId,
+                Description = description,
+                PostedOn = now,
+                PostedBy = actor,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+
+            journal.Lines.Add(new JournalEntryLine
+            {
+                Id = Guid.NewGuid().ToString(),
+                JournalEntryId = journal.Id,
+                LedgerAccountId = apLedger.Id,
+                BranchId = branchId,
+                DebitAmount = canonicalAmount,
+                CreditAmount = 0m,
+                Currency = FinanceMoney.CanonicalCurrency,
+                ExchangeRateToBase = 1m,
+                Description = $"AP reduced ({payable.InvoiceNumber ?? payable.Id})",
+                CreatedTime = now,
+                ModifiedTime = now
+            });
+            journal.Lines.Add(new JournalEntryLine
+            {
+                Id = Guid.NewGuid().ToString(),
+                JournalEntryId = journal.Id,
+                LedgerAccountId = cashLedger.Id,
+                BranchId = branchId,
+                DebitAmount = 0m,
+                CreditAmount = canonicalAmount,
+                Currency = FinanceMoney.CanonicalCurrency,
+                ExchangeRateToBase = 1m,
+                Description = description,
+                CreatedTime = now,
+                ModifiedTime = now
+            });
+
+            var tx = new FinancialTransaction
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = tenantId,
+                Code = await NextTransactionCodeAsync(tenantId, ct),
+                Status = FinancialTransactionStatus.Completed,
+                SourceDocumentType = FinanceSourceDocumentType.SupplierInvoice,
+                SourceDocumentId = payable.Id,
+                IdempotencyKey = NormalizeOptional(request.IdempotencyKey),
+                Direction = FinanceTransactionDirection.Credit,
+                Amount = canonicalAmount,
+                Currency = FinanceMoney.CanonicalCurrency,
+                PaymentMethod = request.PaymentMethod,
+                FinanceAccountId = financeAccount.Id,
+                BranchId = branchId,
+                JournalEntryId = journal.Id,
+                Category = ApSettlementCategory,
+                CounterpartyId = payable.SupplierId.ToString(),
+                Description = description,
+                TransactionDate = paymentDate,
+                IsAutomated = false,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+
+            ApplyAccountBalanceDelta(financeAccount, -canonicalAmount, FinanceMoney.CanonicalCurrency);
+
+            payable.PaidAmount = FinanceMoney.Normalize(payable.PaidAmount + canonicalAmount, FinanceMoney.CanonicalCurrency);
+            payable.RemainingAmount = Math.Max(0m, payable.OriginalAmount - payable.PaidAmount);
+            payable.Status = payable.RemainingAmount == 0m
+                ? SupplierPayableStatus.Settled
+                : (payable.DueDate.HasValue && payable.DueDate.Value < now
+                    ? SupplierPayableStatus.Overdue
+                    : SupplierPayableStatus.PartiallyPaid);
+            payable.ModifiedTime = now;
+
+            await _unitOfWork.Finance.AddJournalEntryAsync(journal, ct);
+            await _unitOfWork.Finance.AddTransactionAsync(tx, ct);
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+
+            return new PaySupplierPayableResultDto
+            {
+                Payable = ToSupplierPayableDto(payable, null),
+                Transaction = ToTransactionDto(tx)
+            };
+        }, cancellationToken);
+    }
+
+    // Financial Statements (GL-backed)
+    public async Task<IncomeStatementDto> GetIncomeStatementAsync(
+        string tenantId = FinanceDefaults.TenantId,
+        string? branchId = null,
+        DateTime? from = null,
+        DateTime? to = null,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var normalizedBranchId = string.IsNullOrWhiteSpace(branchId) || branchId == "all" ? null : branchId.Trim();
+        var normalizedFrom = from.HasValue ? NormalizePeriodStart(from.Value) : (DateTime?)null;
+        var normalizedTo = to.HasValue ? NormalizePeriodEnd(to.Value) : (DateTime?)null;
+
+        var accounts = await _unitOfWork.Finance.ChartOfAccounts
+            .Where(a => a.TenantId == normalizedTenantId && !a.IsDeleted)
+            .OrderBy(a => a.Code)
+            .ToListAsync(cancellationToken);
+
+        var lineAggs = await _unitOfWork.Finance.JournalEntryLines
+            .Where(l => !l.IsDeleted
+                        && (normalizedBranchId == null || l.BranchId == normalizedBranchId)
+                        && _unitOfWork.Finance.JournalEntries.Any(j =>
+                            j.Id == l.JournalEntryId
+                            && j.TenantId == normalizedTenantId
+                            && (j.Status == JournalEntryStatus.Posted || j.Status == JournalEntryStatus.Reversed)
+                            && !j.IsDeleted
+                            && (normalizedBranchId == null || j.BranchId == normalizedBranchId || l.BranchId == normalizedBranchId)
+                            && (normalizedFrom == null || j.AccountingDate >= normalizedFrom.Value)
+                            && (normalizedTo == null || j.AccountingDate <= normalizedTo.Value)))
+            .GroupBy(l => l.LedgerAccountId)
+            .Select(g => new
+            {
+                AccountId = g.Key,
+                TotalDebit = g.Sum(x => x.DebitAmount),
+                TotalCredit = g.Sum(x => x.CreditAmount)
+            })
+            .ToDictionaryAsync(x => x.AccountId, cancellationToken);
+
+        decimal grossSales = 0m, salesReturns = 0m, shippingRevenue = 0m, cogs = 0m;
+        var operatingExpenses = new List<OperatingExpenseLineDto>();
+
+        foreach (var account in accounts)
+        {
+            if (!lineAggs.TryGetValue(account.Id, out var agg)) continue;
+
+            if (account.Code == ShippingRevenueAccountCode)
+            {
+                shippingRevenue += agg.TotalCredit - agg.TotalDebit;
+            }
+            else if (account.Type == LedgerAccountType.Revenue)
+            {
+                grossSales += agg.TotalCredit - agg.TotalDebit;
+            }
+            else if (account.Type == LedgerAccountType.ContraRevenue)
+            {
+                salesReturns += agg.TotalDebit - agg.TotalCredit;
+            }
+            else if (account.Code == CogsAccountCode)
+            {
+                cogs += agg.TotalDebit - agg.TotalCredit;
+            }
+            else if (account.Type == LedgerAccountType.Expense)
+            {
+                var amount = agg.TotalDebit - agg.TotalCredit;
+                if (amount != 0m)
+                {
+                    operatingExpenses.Add(new OperatingExpenseLineDto
+                    {
+                        AccountCode = account.Code,
+                        AccountName = account.Name,
+                        Amount = amount
+                    });
+                }
+            }
+        }
+
+        var netSales = grossSales - salesReturns;
+        var totalTopLine = netSales + shippingRevenue;
+        var grossProfit = totalTopLine - cogs;
+        var grossMarginPercent = totalTopLine > 0m
+            ? Math.Round((grossProfit / totalTopLine) * 100m, 2, MidpointRounding.AwayFromZero)
+            : 0m;
+        var totalOpEx = operatingExpenses.Sum(e => e.Amount);
+        var netProfit = grossProfit - totalOpEx;
+
+        return new IncomeStatementDto
+        {
+            TenantId = normalizedTenantId,
+            BranchId = normalizedBranchId,
+            From = normalizedFrom,
+            To = normalizedTo,
+            Currency = FinanceMoney.CanonicalCurrency,
+            GrossSales = grossSales,
+            SalesReturns = salesReturns,
+            NetSales = netSales,
+            ShippingRevenue = shippingRevenue,
+            COGS = cogs,
+            GrossProfit = grossProfit,
+            GrossMarginPercent = grossMarginPercent,
+            OperatingExpenses = operatingExpenses,
+            TotalOperatingExpenses = totalOpEx,
+            NetProfit = netProfit
+        };
+    }
+
+    public async Task<BalanceSheetDto> GetBalanceSheetAsync(
+        string tenantId = FinanceDefaults.TenantId,
+        string? branchId = null,
+        DateTime? asOf = null,
+        CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var normalizedBranchId = string.IsNullOrWhiteSpace(branchId) || branchId == "all" ? null : branchId.Trim();
+        var normalizedAsOf = asOf.HasValue ? NormalizePeriodEnd(asOf.Value) : (DateTime?)null;
+
+        var accounts = await _unitOfWork.Finance.ChartOfAccounts
+            .Where(a => a.TenantId == normalizedTenantId && !a.IsDeleted)
+            .OrderBy(a => a.Code)
+            .ToListAsync(cancellationToken);
+
+        var lineAggs = await _unitOfWork.Finance.JournalEntryLines
+            .Where(l => !l.IsDeleted
+                        && (normalizedBranchId == null || l.BranchId == normalizedBranchId)
+                        && _unitOfWork.Finance.JournalEntries.Any(j =>
+                            j.Id == l.JournalEntryId
+                            && j.TenantId == normalizedTenantId
+                            && (j.Status == JournalEntryStatus.Posted || j.Status == JournalEntryStatus.Reversed)
+                            && !j.IsDeleted
+                            && (normalizedBranchId == null || j.BranchId == normalizedBranchId || l.BranchId == normalizedBranchId)
+                            && (normalizedAsOf == null || j.AccountingDate <= normalizedAsOf.Value)))
+            .GroupBy(l => l.LedgerAccountId)
+            .Select(g => new
+            {
+                AccountId = g.Key,
+                TotalDebit = g.Sum(x => x.DebitAmount),
+                TotalCredit = g.Sum(x => x.CreditAmount)
+            })
+            .ToDictionaryAsync(x => x.AccountId, cancellationToken);
+
+        var assets = new List<BalanceSheetLineDto>();
+        var liabilities = new List<BalanceSheetLineDto>();
+        var equity = new List<BalanceSheetLineDto>();
+        decimal currentEarnings = 0m;
+
+        foreach (var account in accounts)
+        {
+            if (!lineAggs.TryGetValue(account.Id, out var agg)) continue;
+
+            switch (account.Type)
+            {
+                case LedgerAccountType.Asset:
+                case LedgerAccountType.ContraAsset:
+                    var assetBalance = agg.TotalDebit - agg.TotalCredit;
+                    if (assetBalance != 0m)
+                        assets.Add(new BalanceSheetLineDto { AccountCode = account.Code, AccountName = account.Name, Balance = assetBalance });
+                    break;
+                case LedgerAccountType.Liability:
+                    var liabBalance = agg.TotalCredit - agg.TotalDebit;
+                    if (liabBalance != 0m)
+                        liabilities.Add(new BalanceSheetLineDto { AccountCode = account.Code, AccountName = account.Name, Balance = liabBalance });
+                    break;
+                case LedgerAccountType.Equity:
+                    var eqBalance = agg.TotalCredit - agg.TotalDebit;
+                    if (eqBalance != 0m)
+                        equity.Add(new BalanceSheetLineDto { AccountCode = account.Code, AccountName = account.Name, Balance = eqBalance });
+                    break;
+                case LedgerAccountType.Revenue:
+                case LedgerAccountType.ContraRevenue:
+                    currentEarnings += agg.TotalCredit - agg.TotalDebit;
+                    break;
+                case LedgerAccountType.Expense:
+                    currentEarnings -= agg.TotalDebit - agg.TotalCredit;
+                    break;
+            }
+        }
+
+        if (currentEarnings != 0m)
+        {
+            equity.Add(new BalanceSheetLineDto
+            {
+                AccountCode = "3999",
+                AccountName = "Retained Earnings (Current Period)",
+                Balance = currentEarnings
+            });
+        }
+
+        var totalAssets = assets.Sum(a => a.Balance);
+        var totalLiabilities = liabilities.Sum(l => l.Balance);
+        var totalEquity = equity.Sum(e => e.Balance);
+        var totalLiabilitiesAndEquity = totalLiabilities + totalEquity;
+
+        return new BalanceSheetDto
+        {
+            TenantId = normalizedTenantId,
+            BranchId = normalizedBranchId,
+            AsOf = normalizedAsOf,
+            Currency = FinanceMoney.CanonicalCurrency,
+            Assets = assets,
+            Liabilities = liabilities,
+            Equity = equity,
+            TotalAssets = totalAssets,
+            TotalLiabilities = totalLiabilities,
+            TotalEquity = totalEquity,
+            TotalLiabilitiesAndEquity = totalLiabilitiesAndEquity,
+            IsBalanced = totalAssets == totalLiabilitiesAndEquity
+        };
+    }
+
+    private async Task<(decimal Revenue, decimal Shipping, decimal Tax)> ComputeOrderRevenueSplitAsync(
+        string tenantId,
+        Order order,
+        decimal amount,
+        Dictionary<(string TenantId, string OrderId), (decimal Revenue, decimal Shipping, decimal Tax)> batchTotals,
+        CancellationToken cancellationToken)
+    {
+        var netSubtotal = FinanceMoney.Normalize(order.NetSubtotal, FinanceMoney.CanonicalCurrency);
+        var shipping = FinanceMoney.Normalize(order.ShippingAmount, FinanceMoney.CanonicalCurrency);
+        var tax = FinanceMoney.Normalize(order.TaxAmount, FinanceMoney.CanonicalCurrency);
+        var orderFinal = netSubtotal + shipping + tax;
+
+        if (shipping <= 0m && tax <= 0m)
+        {
+            return (amount, 0m, 0m);
+        }
+
+        var codes = new[] { RevenueAccountCode, ShippingRevenueAccountCode, VatPayableAccountCode };
+        var codeMap = await _unitOfWork.Finance.ChartOfAccounts
+            .Where(a => a.TenantId == tenantId && codes.Contains(a.Code) && !a.IsDeleted)
+            .ToDictionaryAsync(a => a.Id, a => a.Code, StringComparer.Ordinal, cancellationToken);
+        var ledgerIds = codeMap.Keys.ToList();
+
+        var existingLines = await _unitOfWork.Finance.JournalEntryLines
+            .Where(l => !l.IsDeleted
+                        && ledgerIds.Contains(l.LedgerAccountId)
+                        && _unitOfWork.Finance.JournalEntries.Any(j =>
+                            j.Id == l.JournalEntryId
+                            && j.TenantId == tenantId
+                            && j.SourceDocumentType == FinanceSourceDocumentType.SalesOrder
+                            && j.SourceDocumentId == order.Id
+                            && (j.Status == JournalEntryStatus.Posted || j.Status == JournalEntryStatus.Reversed)
+                            && !j.IsDeleted))
+            .Select(l => new { l.LedgerAccountId, NetCredit = l.CreditAmount - l.DebitAmount })
+            .ToListAsync(cancellationToken);
+
+        decimal postedRev = 0m, postedShip = 0m, postedTax = 0m;
+        foreach (var line in existingLines)
+        {
+            var code = codeMap[line.LedgerAccountId];
+            if (code == RevenueAccountCode) postedRev += line.NetCredit;
+            else if (code == ShippingRevenueAccountCode) postedShip += line.NetCredit;
+            else if (code == VatPayableAccountCode) postedTax += line.NetCredit;
+        }
+
+        var orderKey = (tenantId, order.Id);
+        if (batchTotals.TryGetValue(orderKey, out var b))
+        {
+            postedRev += b.Revenue;
+            postedShip += b.Shipping;
+            postedTax += b.Tax;
+        }
+
+        var remRev = Math.Max(0m, netSubtotal - postedRev);
+        var remShip = Math.Max(0m, shipping - postedShip);
+        var remTax = Math.Max(0m, tax - postedTax);
+        var remTotal = remRev + remShip + remTax;
+
+        decimal revShare, shipShare, taxShare;
+        if (amount >= remTotal)
+        {
+            revShare = remRev;
+            shipShare = remShip;
+            taxShare = remTax;
+        }
+        else
+        {
+            shipShare = orderFinal > 0m
+                ? FinanceMoney.Normalize(Math.Min(remShip, amount * (shipping / orderFinal)), FinanceMoney.CanonicalCurrency)
+                : 0m;
+            taxShare = orderFinal > 0m
+                ? FinanceMoney.Normalize(Math.Min(remTax, amount * (tax / orderFinal)), FinanceMoney.CanonicalCurrency)
+                : 0m;
+            revShare = amount - shipShare - taxShare;
+            if (revShare > remRev)
+            {
+                var overflow = revShare - remRev;
+                revShare = remRev;
+                var addShip = Math.Min(remShip - shipShare, overflow);
+                shipShare += addShip;
+                taxShare += overflow - addShip;
+            }
+            else if (revShare < 0m)
+            {
+                var deficit = -revShare;
+                revShare = 0m;
+                var subShip = Math.Min(shipShare, deficit);
+                shipShare -= subShip;
+                taxShare -= deficit - subShip;
+            }
+        }
+
+        batchTotals[orderKey] = (b.Revenue + revShare, b.Shipping + shipShare, b.Tax + taxShare);
+        return (revShare, shipShare, taxShare);
+    }
+
+    private async Task PostSalesOrderTransactionWithSplitAsync(
+        FinancialTransaction tx,
+        (decimal Revenue, decimal Shipping, decimal Tax) split,
+        string actor,
+        CancellationToken cancellationToken)
+    {
+        await EnsureAccountingPeriodOpenAsync(tx.TenantId, tx.TransactionDate, cancellationToken);
+
+        var financeAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(tx.FinanceAccountId, tx.TenantId, cancellationToken)
+            ?? throw new KeyNotFoundException($"Finance account {tx.FinanceAccountId} was not found.");
+        if (financeAccount.Currency is not (FinanceCurrency.IRR or FinanceCurrency.IRT))
+        {
+            throw new InvalidOperationException($"Finance account '{financeAccount.Name}' currency '{financeAccount.Currency}' requires an explicit exchange rate.");
+        }
+        if (string.IsNullOrWhiteSpace(tx.BranchId))
+        {
+            tx.BranchId = financeAccount.BranchId;
+        }
+
+        var cashLedger = await _unitOfWork.Finance.ChartOfAccounts
+            .FirstOrDefaultAsync(x => x.TenantId == tx.TenantId && x.Id == financeAccount.LedgerAccountId && !x.IsDeleted, cancellationToken)
+            ?? throw new KeyNotFoundException($"Ledger account '{financeAccount.LedgerAccountId}' was not found.");
+        if (!cashLedger.IsActive || !cashLedger.IsPostingAllowed)
+            throw new InvalidOperationException($"Ledger account '{cashLedger.Code}' does not allow postings.");
+
+        var now = DateTime.UtcNow;
+        var journal = new JournalEntry
+        {
+            Id = Guid.NewGuid().ToString(),
+            TenantId = tx.TenantId,
+            JournalNumber = await NextJournalNumberAsync(tx.TenantId, cancellationToken),
+            AccountingDate = tx.TransactionDate,
+            Status = JournalEntryStatus.Posted,
+            SourceDocumentType = tx.SourceDocumentType,
+            SourceDocumentId = tx.SourceDocumentId,
+            BranchId = tx.BranchId,
+            Description = tx.Description,
+            PostedOn = now,
+            PostedBy = actor,
+            CreatedTime = now,
+            ModifiedTime = now
+        };
+
+        journal.Lines.Add(CreateJournalLine(journal.Id, cashLedger.Id, tx, tx.Amount, 0m, tx.Description));
+        await AppendSalesRevenueSplitCreditLinesAsync(journal, tx.TenantId, tx.BranchId, split, tx.SourceDocumentId ?? string.Empty, now, cancellationToken);
+
+        await _unitOfWork.Finance.AddJournalEntryAsync(journal, cancellationToken);
+        ApplyAccountBalanceDelta(financeAccount, tx.Amount, FinanceMoney.CanonicalCurrency);
+        tx.JournalEntryId = journal.Id;
+        tx.Status = FinancialTransactionStatus.Completed;
+    }
+
+    private async Task AppendSalesRevenueSplitCreditLinesAsync(
+        JournalEntry journal,
+        string tenantId,
+        string? branchId,
+        (decimal Revenue, decimal Shipping, decimal Tax) split,
+        string orderId,
+        DateTime now,
+        CancellationToken cancellationToken)
+    {
+        var neededCodes = new List<string>();
+        if (split.Revenue > 0m) neededCodes.Add(RevenueAccountCode);
+        if (split.Shipping > 0m) neededCodes.Add(ShippingRevenueAccountCode);
+        if (split.Tax > 0m) neededCodes.Add(VatPayableAccountCode);
+
+        var accounts = await _unitOfWork.Finance.ChartOfAccounts
+            .Where(a => a.TenantId == tenantId && neededCodes.Contains(a.Code) && !a.IsDeleted)
+            .ToDictionaryAsync(a => a.Code, StringComparer.Ordinal, cancellationToken);
+
+        if (split.Revenue > 0m)
+        {
+            var rev = accounts[RevenueAccountCode];
+            journal.Lines.Add(new JournalEntryLine
+            {
+                Id = Guid.NewGuid().ToString(),
+                JournalEntryId = journal.Id,
+                LedgerAccountId = rev.Id,
+                BranchId = branchId,
+                DebitAmount = 0m,
+                CreditAmount = split.Revenue,
+                Currency = FinanceMoney.CanonicalCurrency,
+                ExchangeRateToBase = 1m,
+                Description = $"Sales revenue for order {orderId}",
+                CreatedTime = now,
+                ModifiedTime = now
+            });
+        }
+
+        if (split.Shipping > 0m)
+        {
+            var ship = accounts[ShippingRevenueAccountCode];
+            journal.Lines.Add(new JournalEntryLine
+            {
+                Id = Guid.NewGuid().ToString(),
+                JournalEntryId = journal.Id,
+                LedgerAccountId = ship.Id,
+                BranchId = branchId,
+                DebitAmount = 0m,
+                CreditAmount = split.Shipping,
+                Currency = FinanceMoney.CanonicalCurrency,
+                ExchangeRateToBase = 1m,
+                Description = $"Shipping revenue for order {orderId}",
+                CreatedTime = now,
+                ModifiedTime = now
+            });
+        }
+
+        if (split.Tax > 0m)
+        {
+            var vat = accounts[VatPayableAccountCode];
+            journal.Lines.Add(new JournalEntryLine
+            {
+                Id = Guid.NewGuid().ToString(),
+                JournalEntryId = journal.Id,
+                LedgerAccountId = vat.Id,
+                BranchId = branchId,
+                DebitAmount = 0m,
+                CreditAmount = split.Tax,
+                Currency = FinanceMoney.CanonicalCurrency,
+                ExchangeRateToBase = 1m,
+                Description = $"VAT payable for order {orderId}",
+                CreatedTime = now,
+                ModifiedTime = now
+            });
+        }
+    }
+
+    private static CustomerReceivableDto ToCustomerReceivableDto(CustomerReceivable r, string? customerName)
+    {
+        var isOverdue = r.Status != CustomerReceivableStatus.Settled && r.RemainingAmount > 0m && r.DueDate.HasValue && r.DueDate.Value < DateTime.UtcNow;
+        return new CustomerReceivableDto
+        {
+            Id = r.Id,
+            TenantId = r.TenantId,
+            BranchId = r.BranchId,
+            CustomerId = r.CustomerId,
+            CustomerName = customerName,
+            OrderId = r.OrderId,
+            PaymentId = r.PaymentId,
+            JournalEntryId = r.JournalEntryId,
+            OriginalAmount = r.OriginalAmount,
+            PaidAmount = r.PaidAmount,
+            RemainingAmount = r.RemainingAmount,
+            DueDate = r.DueDate,
+            Status = isOverdue ? CustomerReceivableStatus.Overdue : r.Status,
+            IsOverdue = isOverdue,
+            Notes = r.Notes,
+            CreatedTime = r.CreatedTime
+        };
+    }
+
+    private static SupplierPayableDto ToSupplierPayableDto(SupplierPayable p, string? supplierName)
+    {
+        var isOverdue = p.Status != SupplierPayableStatus.Settled && p.RemainingAmount > 0m && p.DueDate.HasValue && p.DueDate.Value < DateTime.UtcNow;
+        return new SupplierPayableDto
+        {
+            Id = p.Id,
+            TenantId = p.TenantId,
+            BranchId = p.BranchId,
+            SupplierId = p.SupplierId,
+            SupplierName = supplierName,
+            InventoryBatchId = p.InventoryBatchId,
+            InvoiceNumber = p.InvoiceNumber,
+            JournalEntryId = p.JournalEntryId,
+            OriginalAmount = p.OriginalAmount,
+            PaidAmount = p.PaidAmount,
+            RemainingAmount = p.RemainingAmount,
+            DueDate = p.DueDate,
+            Status = isOverdue ? SupplierPayableStatus.Overdue : p.Status,
+            IsOverdue = isOverdue,
+            Notes = p.Notes,
+            CreatedTime = p.CreatedTime
         };
     }
 

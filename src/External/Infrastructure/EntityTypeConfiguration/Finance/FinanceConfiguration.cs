@@ -284,3 +284,60 @@ public class CashShiftMovementConfiguration : IEntityTypeConfiguration<CashShift
         builder.HasOne(x => x.JournalEntry).WithMany().HasForeignKey(x => x.JournalEntryId).OnDelete(DeleteBehavior.Restrict);
     }
 }
+
+public class CustomerReceivableConfiguration : IEntityTypeConfiguration<CustomerReceivable>
+{
+    public void Configure(EntityTypeBuilder<CustomerReceivable> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.TenantId).HasMaxLength(100).IsRequired();
+        builder.Property(x => x.BranchId).HasMaxLength(450);
+        builder.Property(x => x.CustomerId).HasMaxLength(450).IsRequired();
+        builder.Property(x => x.OrderId).HasMaxLength(450).IsRequired();
+        builder.Property(x => x.PaymentId).HasMaxLength(100);
+        builder.Property(x => x.JournalEntryId).HasMaxLength(450);
+        builder.Property(x => x.OriginalAmount).HasColumnType("decimal(18,2)").IsRequired();
+        builder.Property(x => x.PaidAmount).HasColumnType("decimal(18,2)").IsRequired();
+        builder.Property(x => x.RemainingAmount).HasColumnType("decimal(18,2)").IsRequired();
+        builder.Property(x => x.Status).HasDefaultValue(CustomerReceivableStatus.Open).IsRequired();
+        builder.Property(x => x.Notes).HasMaxLength(1000);
+        builder.Property(x => x.RowVersion).IsRowVersion();
+        builder.HasIndex(x => new { x.TenantId, x.OrderId, x.PaymentId })
+            .IsUnique()
+            .HasFilter("[PaymentId] IS NOT NULL");
+        builder.HasIndex(x => new { x.TenantId, x.CustomerId, x.Status });
+        builder.HasIndex(x => new { x.TenantId, x.BranchId, x.DueDate });
+        builder.HasOne(x => x.Branch).WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.Customer).WithMany().HasForeignKey(x => x.CustomerId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.Order).WithMany().HasForeignKey(x => x.OrderId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.JournalEntry).WithMany().HasForeignKey(x => x.JournalEntryId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class SupplierPayableConfiguration : IEntityTypeConfiguration<SupplierPayable>
+{
+    public void Configure(EntityTypeBuilder<SupplierPayable> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.TenantId).HasMaxLength(100).IsRequired();
+        builder.Property(x => x.BranchId).HasMaxLength(450);
+        builder.Property(x => x.SupplierId).IsRequired();
+        builder.Property(x => x.InvoiceNumber).HasMaxLength(120);
+        builder.Property(x => x.JournalEntryId).HasMaxLength(450);
+        builder.Property(x => x.OriginalAmount).HasColumnType("decimal(18,2)").IsRequired();
+        builder.Property(x => x.PaidAmount).HasColumnType("decimal(18,2)").IsRequired();
+        builder.Property(x => x.RemainingAmount).HasColumnType("decimal(18,2)").IsRequired();
+        builder.Property(x => x.Status).HasDefaultValue(SupplierPayableStatus.Open).IsRequired();
+        builder.Property(x => x.Notes).HasMaxLength(1000);
+        builder.Property(x => x.RowVersion).IsRowVersion();
+        builder.HasIndex(x => new { x.TenantId, x.InventoryBatchId })
+            .IsUnique()
+            .HasFilter("[InventoryBatchId] IS NOT NULL");
+        builder.HasIndex(x => new { x.TenantId, x.SupplierId, x.Status });
+        builder.HasIndex(x => new { x.TenantId, x.BranchId, x.DueDate });
+        builder.HasOne(x => x.Branch).WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.Supplier).WithMany().HasForeignKey(x => x.SupplierId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.InventoryBatch).WithMany().HasForeignKey(x => x.InventoryBatchId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.JournalEntry).WithMany().HasForeignKey(x => x.JournalEntryId).OnDelete(DeleteBehavior.Restrict);
+    }
+}

@@ -9,6 +9,7 @@ public class Product : BaseModel<long>
     public ProductStatus? Status { get; set; }
     public ProductAvailability Availability { get; set; }
     public bool IsActive { get; set; }
+    public bool IsTaxExempt { get; set; }
     public int? SpaceId { get; set; }
     public int? ZoneId { get; set; }
     public int? ShelfId { get; set; }

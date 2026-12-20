@@ -1,4 +1,4 @@
-﻿namespace Domain.Entities;
+namespace Domain.Entities;
 
 public class Category : BaseModel<int>
 {
@@ -7,6 +7,7 @@ public class Category : BaseModel<int>
     public int? ParentId { get; set; }
     public Category? ParentCategory { get; set; }
     public string? ImageUrl { get; set; }
+    public bool IsTaxExempt { get; set; }
 
     public ICollection<CategoryAttribute> Attributes { get; set; } = new List<CategoryAttribute>();
     public ICollection<CategoryAttributeDefinition> CategoryAttributeDefinitions { get; set; } = new List<CategoryAttributeDefinition>();

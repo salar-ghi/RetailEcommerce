@@ -79,6 +79,8 @@ public class OrderService : IOrderService
                 orderEntity.DiscountAmount = promoDiscount;
             }
 
+            await ComputeOrderTaxAndShippingAsync(orderEntity, request.TaxRate, request.ShippingAmount, ct);
+
             var finalTotal = Math.Max(0m, orderEntity.FinalAmount);
             orderEntity.Payments = new List<Payment>
             {
@@ -205,7 +207,9 @@ public class OrderService : IOrderService
                 }
             }
 
-            var finalTotal = request.FinalTotal > 0 ? request.FinalTotal : Math.Max(0m, subtotal - orderEntity.DiscountAmount);
+            await ComputeOrderTaxAndShippingAsync(orderEntity, request.TaxRate, request.ShippingAmount, ct);
+
+            var finalTotal = request.FinalTotal > 0 ? request.FinalTotal : orderEntity.FinalAmount;
             orderEntity.Status = paid >= finalTotal ? OrderStatus.Processing : OrderStatus.Pending;
 
             var cogsAmount = await DeductInventoryForOrderAsync(orderEntity.Items);
@@ -582,7 +586,7 @@ public class OrderService : IOrderService
 
     private async Task SyncPaymentsToFinanceAsync(Order order, ResolvedOrderContext resolved, CancellationToken cancellationToken)
     {
-        var dtos = order.Payments
+        var paymentDtos = order.Payments
             .Where(p => p.Method != PaymentMethod.Credit && p.Status == PaymentStatus.Completed && p.Amount > 0m)
             .Select(payment => new RecordOrderFinanceDto
             {
@@ -599,10 +603,73 @@ public class OrderService : IOrderService
             })
             .ToList();
 
-        if (dtos.Count > 0)
+        if (paymentDtos.Count > 0)
         {
-            await _financeService.RecordOrderPaymentsAsync(dtos, cancellationToken);
+            await _financeService.RecordOrderPaymentsAsync(paymentDtos, cancellationToken);
         }
+
+        var creditDtos = order.Payments
+            .Where(p => p.Method == PaymentMethod.Credit && p.Status != PaymentStatus.Failed && p.Amount > 0m)
+            .Select(payment => new RecordCustomerCreditDto
+            {
+                OrderId = order.Id,
+                CustomerId = order.CustomerId,
+                BranchId = string.IsNullOrWhiteSpace(payment.BranchId) ? order.BranchId : payment.BranchId,
+                PaymentId = payment.Id,
+                Amount = payment.Amount,
+                Currency = FinanceMoney.CanonicalCurrency,
+                DueDate = payment.DueDate,
+                AccountingDate = order.CreatedTime,
+                Notes = $"Customer credit (AR) for order {order.Id}"
+            })
+            .ToList();
+
+        if (creditDtos.Count > 0)
+        {
+            await _financeService.RecordCustomerCreditsAsync(creditDtos, cancellationToken);
+        }
+    }
+
+    private async Task ComputeOrderTaxAndShippingAsync(Order order, decimal requestedTaxRate, decimal requestedShippingAmount, CancellationToken cancellationToken)
+    {
+        if (requestedTaxRate < 0m) throw new ArgumentException("Tax rate cannot be negative.");
+        if (requestedShippingAmount < 0m) throw new ArgumentException("Shipping amount cannot be negative.");
+
+        var effectiveRate = requestedTaxRate > 1m ? requestedTaxRate / 100m : requestedTaxRate;
+        var shippingAmount = FinanceMoney.Normalize(requestedShippingAmount, FinanceMoney.CanonicalCurrency);
+
+        order.TaxRate = effectiveRate;
+        order.ShippingAmount = shippingAmount;
+
+        if (effectiveRate <= 0m)
+        {
+            order.TaxAmount = 0m;
+            return;
+        }
+
+        var productIds = order.Items.Select(i => i.ProductId).Distinct().ToList();
+        var products = await _unitOfWork.Products.GetAllAsync(q => q
+            .Where(p => productIds.Contains(p.Id))
+            .Include(p => p.Category));
+        var productMap = products.ToDictionary(p => p.Id);
+
+        decimal grossSubtotal = 0m;
+        decimal taxableGross = 0m;
+        foreach (var item in order.Items)
+        {
+            var lineTotal = item.Quantity * item.UnitPrice;
+            grossSubtotal += lineTotal;
+            var isExempt = productMap.TryGetValue(item.ProductId, out var product)
+                           && (product.IsTaxExempt || (product.Category?.IsTaxExempt ?? false));
+            if (!isExempt)
+            {
+                taxableGross += lineTotal;
+            }
+        }
+
+        var taxableRatio = grossSubtotal > 0m ? taxableGross / grossSubtotal : 0m;
+        var taxableNetSubtotal = Math.Max(0m, taxableGross - (order.DiscountAmount * taxableRatio));
+        order.TaxAmount = FinanceMoney.Normalize(taxableNetSubtotal * effectiveRate, FinanceMoney.CanonicalCurrency);
     }
 
     private async Task SyncRefundsToFinanceAsync(Order order, CreateReturnRequest request, CancellationToken cancellationToken)

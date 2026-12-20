@@ -86,6 +86,8 @@ public class AppDbContext : DbContext
     public DbSet<CashRegister> CashRegisters { get; set; }
     public DbSet<CashierShift> CashierShifts { get; set; }
     public DbSet<CashShiftMovement> CashShiftMovements { get; set; }
+    public DbSet<CustomerReceivable> CustomerReceivables { get; set; }
+    public DbSet<SupplierPayable> SupplierPayables { get; set; }
 
 
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
@@ -156,6 +158,8 @@ public class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new CashRegisterConfiguration());
         modelBuilder.ApplyConfiguration(new CashierShiftConfiguration());
         modelBuilder.ApplyConfiguration(new CashShiftMovementConfiguration());
+        modelBuilder.ApplyConfiguration(new CustomerReceivableConfiguration());
+        modelBuilder.ApplyConfiguration(new SupplierPayableConfiguration());
 
         modelBuilder.ApplyConfiguration(new PromotionConfiguration());
         modelBuilder.ApplyConfiguration(new PromotionConditionConfiguration());

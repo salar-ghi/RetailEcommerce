@@ -10,10 +10,14 @@ public class Order : BaseModel<string>
 
     public OrderStatus Status { get; set; } = OrderStatus.Pending;
     public decimal DiscountAmount { get; set; } = 0m;
+    public decimal TaxRate { get; set; } = 0m;
+    public decimal TaxAmount { get; set; } = 0m;
+    public decimal ShippingAmount { get; set; } = 0m;
     public decimal TotalAmount => Items.Sum(item => item.Quantity * item.UnitPrice) - DiscountAmount;
+    public decimal NetSubtotal => Math.Max(0m, TotalAmount);
     public decimal TotalItems => Items.Sum(item => item.Quantity);
     public decimal SubtotalAmount => Items.Sum(item => item.Subtotal);
-    public decimal FinalAmount => TotalAmount;
+    public decimal FinalAmount => NetSubtotal + TaxAmount + ShippingAmount;
     // Notes is required by the database schema, but storefront checkout does not
     // collect it. Default it so orders created without an optional note persist.
     public string Notes { get; set; } = string.Empty;

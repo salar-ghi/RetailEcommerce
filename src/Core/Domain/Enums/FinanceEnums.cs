@@ -28,6 +28,28 @@ public enum CashShiftMovementType
     CashDrop = 2
 }
 
+public enum InventoryPaymentMode
+{
+    PaidNow = 1,
+    SupplierCredit = 2
+}
+
+public enum CustomerReceivableStatus
+{
+    Open = 1,
+    PartiallyPaid = 2,
+    Settled = 3,
+    Overdue = 4
+}
+
+public enum SupplierPayableStatus
+{
+    Open = 1,
+    PartiallyPaid = 2,
+    Settled = 3,
+    Overdue = 4
+}
+
 public enum FinanceBranchType
 {
     Supermarket = 1,

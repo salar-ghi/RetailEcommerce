@@ -3,10 +3,12 @@ namespace Application.Services;
 public class InventoryService : IInventoryService
 {
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IFinanceService? _financeService;
 
-    public InventoryService(IUnitOfWork unitOfWork)
+    public InventoryService(IUnitOfWork unitOfWork, IFinanceService? financeService = null)
     {
         _unitOfWork = unitOfWork;
+        _financeService = financeService;
     }
 
     public async Task<InventorySummaryDto> GetSummaryAsync()
@@ -241,83 +243,142 @@ public class InventoryService : IInventoryService
                 throw new KeyNotFoundException($"Supplier with ID {dto.SupplierId.Value} not found.");
         }
 
-        var existingBatches = await _unitOfWork.Products.GetAll(p => p.Id == dto.ProductId)
-            .SelectMany(p => p.Batches.Where(b => !b.IsDeleted))
-            .OrderByDescending(b => b.EffectiveDate)
-            .ThenByDescending(b => b.CreatedTime)
-            .ThenByDescending(b => b.Id)
-            .ToListAsync();
-        var fallbackCurrency = existingBatches.FirstOrDefault()?.Currency;
+        var explicitPaymentMode = dto.PaymentMode;
+        InventoryPaymentMode? resolvedPaymentMode = explicitPaymentMode
+            ?? (!string.IsNullOrWhiteSpace(dto.FinanceAccountId)
+                ? InventoryPaymentMode.PaidNow
+                : dto.SupplierId.HasValue
+                    ? InventoryPaymentMode.SupplierCredit
+                    : null);
 
-        var batch = new ProductInventoryBatch
+        var shouldPostToFinance = _financeService is not null
+                                  && resolvedPaymentMode.HasValue
+                                  && (dto.CostPrice ?? 0m) > 0m;
+
+        if (shouldPostToFinance)
         {
-            ProductId = dto.ProductId,
-            BatchNumber = string.IsNullOrWhiteSpace(dto.BatchNumber) ? $"B-{dto.ProductId}-{receivedDate:yyyyMMddHHmmss}" : dto.BatchNumber.Trim(),
-            CostPrice = dto.CostPrice ?? 0m,
-            SellingPrice = salePrice,
-            Currency = string.IsNullOrWhiteSpace(dto.Currency)
-                ? (string.IsNullOrWhiteSpace(fallbackCurrency) ? "IRR" : fallbackCurrency)
-                : dto.Currency.Trim(),
-            PricingTier = pricingTier,
-            EffectiveDate = receivedDate,
-            ExpiryDate = dto.ExpiryDate,
-            Quantity = dto.Quantity,
-            SoldQuantity = 0,
-            Notes = dto.Notes?.Trim() ?? string.Empty,
-            SupplierId = dto.SupplierId
-        };
-
-        var stock = new ProductStock
-        {
-            ProductId = dto.ProductId,
-            ProductInventoryBatch = batch,
-            ProductVariantOptionId = dto.ProductVariantOptionId,
-            Sku = dto.Sku,
-            Quantity = dto.Quantity,
-            ReservedQuantity = 0,
-            ReorderThreshold = dto.ReorderThreshold,
-            MinimumStockLevel = dto.MinimumStockLevel,
-            SpaceId = resolvedSpaceId,
-            ZoneId = resolvedZoneId,
-            ShelfId = dto.ShelfId,
-            LocationNote = dto.LocationNote ?? dto.Notes ?? string.Empty
-        };
-
-        await _unitOfWork.ProductStocks.AddAsync(stock);
-        product.SpaceId = resolvedSpaceId;
-        product.ZoneId = resolvedZoneId;
-        product.ShelfId = dto.ShelfId;
-        product.StorageLocationNote = dto.LocationNote ?? product.StorageLocationNote ?? string.Empty;
-        await _unitOfWork.Products.UpdateAsync(product);
-
-        StorageSpace space = null;
-        if (resolvedSpaceId.HasValue)
-        {
-            space = await _unitOfWork.StorageSpaces.GetByIdAsync(resolvedSpaceId.Value);
-            if (space != null && space.Capacity > 0 && space.Used + dto.Quantity > space.Capacity)
+            var requestedCurrency = FinanceMoney.ParseCurrency(dto.Currency, FinanceCurrency.IRR);
+            if (!explicitPaymentMode.HasValue && requestedCurrency is not (FinanceCurrency.IRR or FinanceCurrency.IRT))
             {
-                throw new InvalidOperationException($"Storage space '{space.Name}' capacity limit reached. Available capacity: {space.Capacity - space.Used}, requested: {dto.Quantity}.");
+                shouldPostToFinance = false;
             }
         }
 
-        if (shelf != null && shelf.Capacity > 0 && shelf.Used + dto.Quantity > shelf.Capacity)
+        if (shouldPostToFinance)
         {
-            throw new InvalidOperationException($"Shelf '{shelf.Name ?? shelf.Code}' capacity limit reached. Available capacity: {shelf.Capacity - shelf.Used}, requested: {dto.Quantity}.");
+            await _financeService!.EnsureDefaultsAsync();
         }
 
-        if (space != null)
+        var (stock, batch, existingBatches) = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            space.Used += dto.Quantity;
-            await _unitOfWork.StorageSpaces.UpdateAsync(space);
-        }
+            var existingBatchesInner = await _unitOfWork.Products.GetAll(p => p.Id == dto.ProductId)
+                .SelectMany(p => p.Batches.Where(b => !b.IsDeleted))
+                .OrderByDescending(b => b.EffectiveDate)
+                .ThenByDescending(b => b.CreatedTime)
+                .ThenByDescending(b => b.Id)
+                .ToListAsync(ct);
+            var fallbackCurrency = existingBatchesInner.FirstOrDefault()?.Currency;
 
-        if (shelf != null)
-        {
-            shelf.Used += dto.Quantity;
-            await _unitOfWork.Shelves.UpdateAsync(shelf);
-        }
+            var batchInner = new ProductInventoryBatch
+            {
+                ProductId = dto.ProductId,
+                BatchNumber = string.IsNullOrWhiteSpace(dto.BatchNumber) ? $"B-{dto.ProductId}-{receivedDate:yyyyMMddHHmmss}" : dto.BatchNumber.Trim(),
+                CostPrice = dto.CostPrice ?? 0m,
+                SellingPrice = salePrice,
+                Currency = string.IsNullOrWhiteSpace(dto.Currency)
+                    ? (string.IsNullOrWhiteSpace(fallbackCurrency) ? "IRR" : fallbackCurrency)
+                    : dto.Currency.Trim(),
+                PricingTier = pricingTier,
+                EffectiveDate = receivedDate,
+                ExpiryDate = dto.ExpiryDate,
+                Quantity = dto.Quantity,
+                SoldQuantity = 0,
+                Notes = dto.Notes?.Trim() ?? string.Empty,
+                SupplierId = dto.SupplierId
+            };
 
-        await _unitOfWork.SaveChangesAsync();
+            var stockInner = new ProductStock
+            {
+                ProductId = dto.ProductId,
+                ProductInventoryBatch = batchInner,
+                ProductVariantOptionId = dto.ProductVariantOptionId,
+                Sku = dto.Sku,
+                Quantity = dto.Quantity,
+                ReservedQuantity = 0,
+                ReorderThreshold = dto.ReorderThreshold,
+                MinimumStockLevel = dto.MinimumStockLevel,
+                SpaceId = resolvedSpaceId,
+                ZoneId = resolvedZoneId,
+                ShelfId = dto.ShelfId,
+                LocationNote = dto.LocationNote ?? dto.Notes ?? string.Empty
+            };
+
+            await _unitOfWork.ProductStocks.AddAsync(stockInner);
+            product.SpaceId = resolvedSpaceId;
+            product.ZoneId = resolvedZoneId;
+            product.ShelfId = dto.ShelfId;
+            product.StorageLocationNote = dto.LocationNote ?? product.StorageLocationNote ?? string.Empty;
+            await _unitOfWork.Products.UpdateAsync(product);
+
+            StorageSpace space = null;
+            if (resolvedSpaceId.HasValue)
+            {
+                space = await _unitOfWork.StorageSpaces.GetByIdAsync(resolvedSpaceId.Value);
+                if (space != null && space.Capacity > 0 && space.Used + dto.Quantity > space.Capacity)
+                {
+                    throw new InvalidOperationException($"Storage space '{space.Name}' capacity limit reached. Available capacity: {space.Capacity - space.Used}, requested: {dto.Quantity}.");
+                }
+            }
+
+            if (shelf != null && shelf.Capacity > 0 && shelf.Used + dto.Quantity > shelf.Capacity)
+            {
+                throw new InvalidOperationException($"Shelf '{shelf.Name ?? shelf.Code}' capacity limit reached. Available capacity: {shelf.Capacity - shelf.Used}, requested: {dto.Quantity}.");
+            }
+
+            if (space != null)
+            {
+                space.Used += dto.Quantity;
+                await _unitOfWork.StorageSpaces.UpdateAsync(space);
+            }
+
+            if (shelf != null)
+            {
+                shelf.Used += dto.Quantity;
+                await _unitOfWork.Shelves.UpdateAsync(shelf);
+            }
+
+            await _unitOfWork.SaveChangesAsync();
+
+            if (shouldPostToFinance && batchInner.CostPrice > 0m)
+            {
+                var batchCurrency = FinanceMoney.ParseCurrency(batchInner.Currency, FinanceCurrency.IRR);
+                if (explicitPaymentMode.HasValue || batchCurrency is FinanceCurrency.IRR or FinanceCurrency.IRT)
+                {
+                    var totalCost = FinanceMoney.ToCanonical(batchInner.CostPrice, batchCurrency) * batchInner.Quantity;
+                    if (totalCost > 0m)
+                    {
+                        await _financeService!.RecordInventoryPurchaseAsync(new RecordInventoryPurchaseDto
+                        {
+                            InventoryBatchId = batchInner.Id,
+                            BatchNumber = batchInner.BatchNumber,
+                            SupplierId = batchInner.SupplierId,
+                            BranchId = dto.BranchId,
+                            FinanceAccountId = dto.FinanceAccountId,
+                            PaymentMode = resolvedPaymentMode!.Value,
+                            TotalCost = totalCost,
+                            Currency = FinanceMoney.CanonicalCurrency,
+                            InvoiceNumber = dto.InvoiceNumber,
+                            DueDate = dto.DueDate,
+                            PurchaseDate = receivedDate,
+                            Notes = dto.Notes
+                        }, ct);
+                    }
+                }
+            }
+
+            return (stockInner, batchInner, existingBatchesInner);
+        });
+
         stock.Product = product;
 
         var allBatches = existingBatches.Append(batch).ToList();

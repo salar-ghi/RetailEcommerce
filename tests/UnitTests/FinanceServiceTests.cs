@@ -481,8 +481,10 @@ public class FinanceServiceTests : IDisposable
                 Assert.Equal(1, await verifyDb.FinanceTenants.CountAsync(t => t.Id == FinanceDefaults.TenantId));
                 Assert.Equal(1, await verifyDb.FinanceBranches.CountAsync(b => b.Id == "default-branch"));
                 Assert.Equal(1, await verifyDb.FinanceBranches.CountAsync(b => b.Id == "online-store-branch"));
-                Assert.Equal(12, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId));
+                Assert.Equal(14, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId));
+                Assert.Equal(1, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId && c.Code == "1200"));
                 Assert.Equal(1, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId && c.Code == "4000"));
+                Assert.Equal(1, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId && c.Code == "4200"));
                 Assert.Equal(1, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId && c.Code == "5900"));
                 Assert.Equal(1, await verifyDb.FinanceAccounts.CountAsync(a => a.Id == "default-cash"));
                 Assert.Equal(1, await verifyDb.FinanceAccounts.CountAsync(a => a.Id == "online-gateway"));
@@ -496,6 +498,448 @@ public class FinanceServiceTests : IDisposable
                 File.Delete(dbFile);
             }
         }
+    }
+
+    [Fact]
+    public async Task InventoryPurchase_SupplierCreditAndSettlement_PostsBalancedApAndFiltersOverdue()
+    {
+        await _financeService.EnsureDefaultsAsync();
+
+        var category = new Category { Name = "Grocery", Description = "Grocery", IsTaxExempt = false };
+        var brand = new Brand { Name = "BrandA", Description = "BrandA" };
+        var supplier = new Supplier { Name = "Supplier One", Phone = "021-1111" };
+        _dbContext.Categories.Add(category);
+        _dbContext.Brands.Add(brand);
+        _dbContext.Suppliers.Add(supplier);
+        await _dbContext.SaveChangesAsync();
+
+        var product = new Product
+        {
+            Name = "Rice Bag",
+            Description = "10kg",
+            StorageLocationNote = "",
+            CategoryId = category.Id,
+            BrandId = brand.Id,
+            IsActive = true
+        };
+        _dbContext.Products.Add(product);
+        await _dbContext.SaveChangesAsync();
+
+        var inventoryService = new InventoryService(_unitOfWork, _financeService);
+        var createdInput = await inventoryService.RegisterInputAsync(new InventoryInputDto
+        {
+            ProductId = product.Id,
+            Quantity = 10,
+            BatchNumber = "BATCH-AP-1",
+            CostPrice = 50_000m,
+            SalePrice = 80_000m,
+            Currency = "IRR",
+            SupplierId = supplier.Id,
+            PaymentMode = InventoryPaymentMode.SupplierCredit,
+            BranchId = "default-branch",
+            DueDate = DateTime.UtcNow.AddDays(-2),
+            InvoiceNumber = "INV-AP-1"
+        });
+
+        Assert.True(createdInput.Id > 0);
+
+        var purchaseJe = await _dbContext.JournalEntries
+            .Include(j => j.Lines)
+            .ThenInclude(l => l.LedgerAccount)
+            .SingleAsync(j => j.SourceDocumentType == FinanceSourceDocumentType.SupplierInvoice && j.SourceDocumentId == createdInput.Id.ToString());
+
+        Assert.Equal(500_000m, purchaseJe.TotalDebit);
+        Assert.Equal(500_000m, purchaseJe.TotalCredit);
+        Assert.Equal(500_000m, purchaseJe.Lines.Single(l => l.LedgerAccount!.Code == "1300").DebitAmount);
+        Assert.Equal(500_000m, purchaseJe.Lines.Single(l => l.LedgerAccount!.Code == "2100").CreditAmount);
+
+        var overduePayables = await _financeService.GetPayablesAsync(
+            branchId: "default-branch",
+            supplierId: supplier.Id,
+            overdueOnly: true);
+        var payable = Assert.Single(overduePayables);
+        Assert.Equal(500_000m, payable.OriginalAmount);
+        Assert.Equal(500_000m, payable.RemainingAmount);
+        Assert.Equal(SupplierPayableStatus.Overdue, payable.Status);
+        Assert.True(payable.IsOverdue);
+        Assert.Equal("INV-AP-1", payable.InvoiceNumber);
+
+        // Partial payment
+        var partial = await _financeService.PaySupplierPayableAsync(payable.Id, new PaySupplierPayableDto
+        {
+            Amount = 200_000m,
+            Currency = FinanceCurrency.IRR,
+            FinanceAccountId = "default-cash",
+            PaymentMethod = FinancePaymentMethod.Cash,
+            Note = "First installment"
+        });
+        Assert.Equal(200_000m, partial.Payable.PaidAmount);
+        Assert.Equal(300_000m, partial.Payable.RemainingAmount);
+        Assert.Equal(SupplierPayableStatus.Overdue, partial.Payable.Status);
+        Assert.True(partial.Payable.IsOverdue);
+        var persistedPartialPayable = await _dbContext.SupplierPayables.SingleAsync(p => p.Id == payable.Id);
+        Assert.Equal(SupplierPayableStatus.Overdue, persistedPartialPayable.Status);
+
+        var cashAfterPartial = (await _financeService.GetAccountsAsync()).Single(a => a.Id == "default-cash");
+        Assert.Equal(-200_000m, cashAfterPartial.CurrentBalance);
+
+        // Overpayment rejected
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _financeService.PaySupplierPayableAsync(payable.Id, new PaySupplierPayableDto
+        {
+            Amount = 350_000m,
+            Currency = FinanceCurrency.IRR,
+            FinanceAccountId = "default-cash",
+            PaymentMethod = FinancePaymentMethod.Cash
+        }));
+
+        // Full remaining payment
+        var settled = await _financeService.PaySupplierPayableAsync(payable.Id, new PaySupplierPayableDto
+        {
+            Amount = 300_000m,
+            Currency = FinanceCurrency.IRR,
+            FinanceAccountId = "default-cash",
+            PaymentMethod = FinancePaymentMethod.Cash,
+            Note = "Final settlement"
+        });
+        Assert.Equal(500_000m, settled.Payable.PaidAmount);
+        Assert.Equal(0m, settled.Payable.RemainingAmount);
+        Assert.Equal(SupplierPayableStatus.Settled, settled.Payable.Status);
+
+        Assert.Empty(await _financeService.GetPayablesAsync(supplierId: supplier.Id, overdueOnly: true));
+        Assert.Single(await _financeService.GetPayablesAsync(supplierId: supplier.Id, status: SupplierPayableStatus.Settled));
+
+        // AP settlements must not double-count as operating expense in Overview
+        var overview = await _financeService.GetOverviewAsync(branchId: "default-branch");
+        Assert.Equal(0m, overview.TotalExpense);
+    }
+
+    [Fact]
+    public async Task InventoryPurchase_PaidNow_CreditsCashAccountWithoutPayable()
+    {
+        await _financeService.EnsureDefaultsAsync();
+
+        var category = new Category { Name = "Electronics", Description = "Elec" };
+        var brand = new Brand { Name = "BrandB", Description = "BrandB" };
+        _dbContext.Categories.Add(category);
+        _dbContext.Brands.Add(brand);
+        await _dbContext.SaveChangesAsync();
+
+        var product = new Product
+        {
+            Name = "USB Cable",
+            Description = "1m",
+            StorageLocationNote = "",
+            CategoryId = category.Id,
+            BrandId = brand.Id,
+            IsActive = true
+        };
+        _dbContext.Products.Add(product);
+        await _dbContext.SaveChangesAsync();
+
+        var inventoryService = new InventoryService(_unitOfWork, _financeService);
+        var createdInput = await inventoryService.RegisterInputAsync(new InventoryInputDto
+        {
+            ProductId = product.Id,
+            Quantity = 6,
+            BatchNumber = "BATCH-CASH-1",
+            CostPrice = 50_000m,
+            SalePrice = 90_000m,
+            Currency = "IRR",
+            PaymentMode = InventoryPaymentMode.PaidNow,
+            FinanceAccountId = "default-cash",
+            BranchId = "default-branch"
+        });
+
+        var purchaseJe = await _dbContext.JournalEntries
+            .Include(j => j.Lines)
+            .ThenInclude(l => l.LedgerAccount)
+            .SingleAsync(j => j.SourceDocumentType == FinanceSourceDocumentType.PurchaseOrder && j.SourceDocumentId == createdInput.Id.ToString());
+
+        Assert.Equal(300_000m, purchaseJe.Lines.Single(l => l.LedgerAccount!.Code == "1300").DebitAmount);
+        Assert.Equal(300_000m, purchaseJe.Lines.Single(l => l.LedgerAccount!.Code == "1100").CreditAmount);
+
+        var cash = (await _financeService.GetAccountsAsync()).Single(a => a.Id == "default-cash");
+        Assert.Equal(-300_000m, cash.CurrentBalance);
+        Assert.Empty(await _financeService.GetPayablesAsync());
+    }
+
+    [Fact]
+    public async Task CustomerReceivables_RecordSettleAndOverdueFilters_ExcludeSettlementFromRevenue()
+    {
+        await _financeService.EnsureDefaultsAsync();
+
+        var customer = new User
+        {
+            Id = "cust-ar-1",
+            FirstName = "Sara",
+            LastName = "Ahmadi",
+            Email = "sara@example.com",
+            PhoneNumber = "09120000001",
+            Username = "sara",
+            PasswordHash = "",
+            IsActive = true
+        };
+        var category = new Category { Name = "Home", Description = "Home" };
+        var brand = new Brand { Name = "BrandC", Description = "BrandC" };
+        _dbContext.Users.Add(customer);
+        _dbContext.Categories.Add(category);
+        _dbContext.Brands.Add(brand);
+        await _dbContext.SaveChangesAsync();
+
+        var product = new Product
+        {
+            Name = "Lamp",
+            Description = "Desk lamp",
+            StorageLocationNote = "",
+            CategoryId = category.Id,
+            BrandId = brand.Id,
+            IsActive = true
+        };
+        _dbContext.Products.Add(product);
+        await _dbContext.SaveChangesAsync();
+
+        var order = new Order
+        {
+            Id = "ord-ar-1",
+            CustomerId = customer.Id,
+            BranchId = "default-branch",
+            RowVersion = new byte[] { 0, 0, 0, 1 },
+            ShippingAddress = new ShippingAddress { AddressLine1 = "1 St", Street = "1 St", City = "Tehran", State = "Tehran", PostalCode = "11111", Country = "Iran" },
+            Items = new List<OrderItem> { new OrderItem { ProductId = product.Id, Quantity = 1, UnitPrice = 500_000m } }
+        };
+        _dbContext.Orders.Add(order);
+        await _dbContext.SaveChangesAsync();
+
+        var created = await _financeService.RecordCustomerCreditsAsync(new[]
+        {
+            new RecordCustomerCreditDto
+            {
+                OrderId = order.Id,
+                CustomerId = customer.Id,
+                BranchId = "default-branch",
+                PaymentId = "pay-credit-1",
+                Amount = 500_000m,
+                Currency = FinanceCurrency.IRR,
+                DueDate = DateTime.UtcNow.AddDays(-1)
+            }
+        });
+        var rec = Assert.Single(created);
+        Assert.Equal(CustomerReceivableStatus.Overdue, rec.Status);
+        Assert.True(rec.IsOverdue);
+
+        var arJe = await _dbContext.JournalEntries
+            .Include(j => j.Lines)
+            .ThenInclude(l => l.LedgerAccount)
+            .SingleAsync(j => j.Id == rec.JournalEntryId);
+        Assert.Equal(500_000m, arJe.Lines.Single(l => l.LedgerAccount!.Code == "1200").DebitAmount);
+        Assert.Equal(500_000m, arJe.Lines.Single(l => l.LedgerAccount!.Code == "4000").CreditAmount);
+
+        Assert.Single(await _financeService.GetReceivablesAsync(customerId: customer.Id, overdueOnly: true));
+
+        // Partial settlement
+        var partial = await _financeService.SettleReceivableAsync(rec.Id, new SettleReceivableDto
+        {
+            Amount = 200_000m,
+            Currency = FinanceCurrency.IRR,
+            FinanceAccountId = "default-cash",
+            PaymentMethod = FinancePaymentMethod.Cash,
+            Note = "Partial AR payment"
+        });
+        Assert.Equal(200_000m, partial.Receivable.PaidAmount);
+        Assert.Equal(300_000m, partial.Receivable.RemainingAmount);
+        Assert.Equal(CustomerReceivableStatus.Overdue, partial.Receivable.Status);
+        Assert.True(partial.Receivable.IsOverdue);
+        var persistedPartialReceivable = await _dbContext.CustomerReceivables.SingleAsync(r => r.Id == rec.Id);
+        Assert.Equal(CustomerReceivableStatus.Overdue, persistedPartialReceivable.Status);
+
+        // Overpayment rejected
+        await Assert.ThrowsAsync<InvalidOperationException>(() => _financeService.SettleReceivableAsync(rec.Id, new SettleReceivableDto
+        {
+            Amount = 350_000m,
+            Currency = FinanceCurrency.IRR,
+            FinanceAccountId = "default-cash",
+            PaymentMethod = FinancePaymentMethod.Cash
+        }));
+
+        // Full remaining settlement
+        var settled = await _financeService.SettleReceivableAsync(rec.Id, new SettleReceivableDto
+        {
+            Amount = 300_000m,
+            Currency = FinanceCurrency.IRR,
+            FinanceAccountId = "default-cash",
+            PaymentMethod = FinancePaymentMethod.BankTransfer,
+            Note = "Final AR settlement"
+        });
+        Assert.Equal(CustomerReceivableStatus.Settled, settled.Receivable.Status);
+        Assert.Equal(0m, settled.Receivable.RemainingAmount);
+        Assert.Empty(await _financeService.GetReceivablesAsync(customerId: customer.Id, overdueOnly: true));
+
+        var cash = (await _financeService.GetAccountsAsync()).Single(a => a.Id == "default-cash");
+        Assert.Equal(500_000m, cash.CurrentBalance);
+
+        // AR settlement must not inflate income overview
+        var overview = await _financeService.GetOverviewAsync(branchId: "default-branch");
+        Assert.Equal(0m, overview.TotalIncome);
+    }
+
+    [Fact]
+    public async Task FinancialStatements_IncomeStatementAndBalanceSheet_AreAccurateAndBalanced()
+    {
+        await _financeService.EnsureDefaultsAsync();
+
+        var secondBranch = await _financeService.CreateBranchAsync(new CreateFinanceBranchDto
+        {
+            Name = "Branch Two",
+            Code = "BR-2",
+            Type = "chain_store",
+            City = "Mashhad",
+            IsActive = true
+        });
+
+        var coa = await _dbContext.ChartOfAccounts
+            .Where(a => a.TenantId == FinanceDefaults.TenantId)
+            .ToDictionaryAsync(a => a.Code, a => a.Id);
+
+        var baseDate = new DateTime(2026, 6, 15, 10, 0, 0, DateTimeKind.Utc);
+        var dateStr = baseDate.ToString("yyyy-MM-dd");
+
+        // 1) Owner equity injection: DR 1100 2,000,000 / CR 3000 2,000,000
+        await _financeService.CreateJournalEntryAsync(new CreateJournalEntryDto
+        {
+            BranchId = "default-branch",
+            Date = dateStr,
+            Description = "Opening capital",
+            Lines = new List<CreateJournalEntryLineDto>
+            {
+                new() { AccountId = coa["1100"], Debit = 2_000_000m },
+                new() { AccountId = coa["3000"], Credit = 2_000_000m }
+            }
+        });
+
+        // 2) Inventory purchase on supplier credit: DR 1300 600,000 / CR 2100 600,000
+        await _financeService.CreateJournalEntryAsync(new CreateJournalEntryDto
+        {
+            BranchId = "default-branch",
+            Date = dateStr,
+            Description = "Stock purchase on credit",
+            Lines = new List<CreateJournalEntryLineDto>
+            {
+                new() { AccountId = coa["1300"], Debit = 600_000m },
+                new() { AccountId = coa["2100"], Credit = 600_000m }
+            }
+        });
+
+        // 3) Sale with shipping & VAT: DR 1100 1,190,000 / CR 4000 1,000,000 + CR 4200 100,000 + CR 2200 90,000
+        await _financeService.CreateJournalEntryAsync(new CreateJournalEntryDto
+        {
+            BranchId = "default-branch",
+            Date = dateStr,
+            Description = "Taxed order sale",
+            Lines = new List<CreateJournalEntryLineDto>
+            {
+                new() { AccountId = coa["1100"], Debit = 1_190_000m },
+                new() { AccountId = coa["4000"], Credit = 1_000_000m },
+                new() { AccountId = coa["4200"], Credit = 100_000m },
+                new() { AccountId = coa["2200"], Credit = 90_000m }
+            }
+        });
+
+        // 4) Sales return: DR 4100 100,000 / CR 1100 100,000
+        await _financeService.CreateJournalEntryAsync(new CreateJournalEntryDto
+        {
+            BranchId = "default-branch",
+            Date = dateStr,
+            Description = "Customer return",
+            Lines = new List<CreateJournalEntryLineDto>
+            {
+                new() { AccountId = coa["4100"], Debit = 100_000m },
+                new() { AccountId = coa["1100"], Credit = 100_000m }
+            }
+        });
+
+        // 5) COGS: DR 5300 400,000 / CR 1300 400,000
+        await _financeService.CreateJournalEntryAsync(new CreateJournalEntryDto
+        {
+            BranchId = "default-branch",
+            Date = dateStr,
+            Description = "Order COGS",
+            Lines = new List<CreateJournalEntryLineDto>
+            {
+                new() { AccountId = coa["5300"], Debit = 400_000m },
+                new() { AccountId = coa["1300"], Credit = 400_000m }
+            }
+        });
+
+        // 6) Operating expense (Salaries): DR 5100 150,000 / CR 1100 150,000
+        await _financeService.CreateJournalEntryAsync(new CreateJournalEntryDto
+        {
+            BranchId = "default-branch",
+            Date = dateStr,
+            Description = "Payroll expense",
+            Lines = new List<CreateJournalEntryLineDto>
+            {
+                new() { AccountId = coa["5100"], Debit = 150_000m },
+                new() { AccountId = coa["1100"], Credit = 150_000m }
+            }
+        });
+
+        // 7) Sale on second branch (must be excluded when filtering default-branch)
+        await _financeService.CreateJournalEntryAsync(new CreateJournalEntryDto
+        {
+            BranchId = secondBranch.Id,
+            Date = dateStr,
+            Description = "Branch 2 credit sale",
+            Lines = new List<CreateJournalEntryLineDto>
+            {
+                new() { AccountId = coa["1200"], Debit = 200_000m },
+                new() { AccountId = coa["4000"], Credit = 200_000m }
+            }
+        });
+
+        var income = await _financeService.GetIncomeStatementAsync(
+            branchId: "default-branch",
+            from: new DateTime(2026, 6, 1),
+            to: new DateTime(2026, 6, 30));
+
+        Assert.Equal(1_000_000m, income.GrossSales);
+        Assert.Equal(100_000m, income.SalesReturns);
+        Assert.Equal(900_000m, income.NetSales);
+        Assert.Equal(100_000m, income.ShippingRevenue);
+        Assert.Equal(400_000m, income.COGS);
+        Assert.Equal(600_000m, income.GrossProfit);
+        Assert.Equal(60.00m, income.GrossMarginPercent);
+        Assert.Equal(150_000m, income.TotalOperatingExpenses);
+        Assert.Equal(450_000m, income.NetProfit);
+        Assert.Single(income.OperatingExpenses);
+        Assert.Equal("5100", income.OperatingExpenses[0].AccountCode);
+        Assert.DoesNotContain(income.OperatingExpenses, e => e.AccountCode == "5300");
+
+        var branchBalanceSheet = await _financeService.GetBalanceSheetAsync(
+            branchId: "default-branch",
+            asOf: new DateTime(2026, 6, 30));
+
+        Assert.True(branchBalanceSheet.IsBalanced);
+        Assert.Equal(branchBalanceSheet.TotalAssets, branchBalanceSheet.TotalLiabilitiesAndEquity);
+        // Assets: Cash (2,000,000 + 1,190,000 - 100,000 - 150,000 = 2,940,000) + Inventory (600,000 - 400,000 = 200,000) = 3,140,000
+        Assert.Equal(3_140_000m, branchBalanceSheet.TotalAssets);
+        // Liabilities: AP 600,000 + VAT 90,000 = 690,000
+        Assert.Equal(690_000m, branchBalanceSheet.TotalLiabilities);
+        // Equity: Capital 2,000,000 + Current Retained Earnings 450,000 = 2,450,000
+        Assert.Equal(2_450_000m, branchBalanceSheet.TotalEquity);
+        Assert.Equal(450_000m, branchBalanceSheet.Equity.Single(e => e.AccountCode == "3999").Balance);
+
+        // Unfiltered balance sheet includes branch 2
+        var consolidatedBalanceSheet = await _financeService.GetBalanceSheetAsync(asOf: new DateTime(2026, 6, 30));
+        Assert.True(consolidatedBalanceSheet.IsBalanced);
+        Assert.Equal(3_340_000m, consolidatedBalanceSheet.TotalAssets);
+        Assert.Equal(650_000m, consolidatedBalanceSheet.Equity.Single(e => e.AccountCode == "3999").Balance);
+
+        // Date filter before entries returns empty statements
+        var priorIncome = await _financeService.GetIncomeStatementAsync(
+            from: new DateTime(2026, 5, 1),
+            to: new DateTime(2026, 5, 31));
+        Assert.Equal(0m, priorIncome.GrossSales);
+        Assert.Equal(0m, priorIncome.NetProfit);
     }
 
     private sealed class SqliteFinanceTestDbContext : AppDbContext

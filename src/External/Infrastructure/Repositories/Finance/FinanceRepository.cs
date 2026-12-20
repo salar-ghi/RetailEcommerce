@@ -35,6 +35,8 @@ public sealed class FinanceRepository : IFinanceRepository
     public IQueryable<CashRegister> CashRegisters => _context.CashRegisters.AsNoTracking();
     public IQueryable<CashierShift> CashierShifts => _context.CashierShifts.AsNoTracking();
     public IQueryable<CashShiftMovement> CashShiftMovements => _context.CashShiftMovements.AsNoTracking();
+    public IQueryable<CustomerReceivable> CustomerReceivables => _context.CustomerReceivables.AsNoTracking();
+    public IQueryable<SupplierPayable> SupplierPayables => _context.SupplierPayables.AsNoTracking();
 
     public async Task AddTenantAsync(FinanceTenant tenant, CancellationToken cancellationToken = default) =>
         await _context.FinanceTenants.AddAsync(tenant, cancellationToken);
@@ -87,6 +89,12 @@ public sealed class FinanceRepository : IFinanceRepository
     public async Task AddCashShiftMovementAsync(CashShiftMovement movement, CancellationToken cancellationToken = default) =>
         await _context.CashShiftMovements.AddAsync(movement, cancellationToken);
 
+    public async Task AddCustomerReceivableAsync(CustomerReceivable receivable, CancellationToken cancellationToken = default) =>
+        await _context.CustomerReceivables.AddAsync(receivable, cancellationToken);
+
+    public async Task AddSupplierPayableAsync(SupplierPayable payable, CancellationToken cancellationToken = default) =>
+        await _context.SupplierPayables.AddAsync(payable, cancellationToken);
+
     public async Task<FinancialTransaction?> GetTransactionForUpdateAsync(string id, CancellationToken cancellationToken = default) =>
         await _context.FinancialTransactions.AsTracking().FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, cancellationToken);
 
@@ -123,6 +131,16 @@ public sealed class FinanceRepository : IFinanceRepository
             .Include(x => x.Register)
             .Include(x => x.Branch)
             .Include(x => x.Movements.Where(m => !m.IsDeleted))
+            .FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
+
+    public async Task<CustomerReceivable?> GetCustomerReceivableForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
+        await _context.CustomerReceivables
+            .AsTracking()
+            .FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
+
+    public async Task<SupplierPayable?> GetSupplierPayableForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
+        await _context.SupplierPayables
+            .AsTracking()
             .FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
 
     public async Task<long> GetNextSequenceValueAsync(string tenantId, string sequenceType, DateTime dateUtc, CancellationToken cancellationToken = default)

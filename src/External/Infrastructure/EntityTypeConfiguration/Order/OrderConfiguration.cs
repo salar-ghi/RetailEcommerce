@@ -13,6 +13,9 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(o => o.CustomerId).IsRequired();
         builder.Property(o => o.Status).IsRequired();
         builder.Property(o => o.DiscountAmount).HasPrecision(18, 2).HasDefaultValue(0m);
+        builder.Property(o => o.TaxRate).HasPrecision(18, 4).HasDefaultValue(0m);
+        builder.Property(o => o.TaxAmount).HasPrecision(18, 2).HasDefaultValue(0m);
+        builder.Property(o => o.ShippingAmount).HasPrecision(18, 2).HasDefaultValue(0m);
         builder.Property(o => o.Notes).HasMaxLength(1000);
         builder.Property(o => o.Source).IsRequired();
         builder.Property(o => o.Channel).HasDefaultValue(OrderChannel.Online).IsRequired();
@@ -30,7 +33,10 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(o => o.RowVersion).IsConcurrencyToken();
 
         builder.Ignore(o => o.TotalAmount);
+        builder.Ignore(o => o.NetSubtotal);
         builder.Ignore(o => o.TotalItems);
+        builder.Ignore(o => o.SubtotalAmount);
+        builder.Ignore(o => o.FinalAmount);
         builder.Ignore(o => o.ShippingCoordinates);
 
         builder.Property(o => o.ShippingLatitude).IsRequired(false);

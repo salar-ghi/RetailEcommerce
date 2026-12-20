@@ -424,4 +424,58 @@ public sealed class FinanceController : ControllerBase
         [FromBody] CreateInterBranchTransferDto request,
         CancellationToken cancellationToken = default)
         => Ok(await _financeService.CreateInterBranchTransferAsync(request, cancellationToken));
+
+    // Customer Receivables (AR 1200)
+    [HttpGet("receivables")]
+    public async Task<ActionResult<IReadOnlyList<CustomerReceivableDto>>> GetReceivables(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        [FromQuery] string? customerId = null,
+        [FromQuery] CustomerReceivableStatus? status = null,
+        [FromQuery] bool overdueOnly = false,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetReceivablesAsync(tenantId, branchId, customerId, status, overdueOnly, cancellationToken));
+
+    [HttpPost("receivables/{id}/settle")]
+    public async Task<ActionResult<SettleReceivableResultDto>> SettleReceivable(
+        string id,
+        [FromBody] SettleReceivableDto request,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.SettleReceivableAsync(id, request, cancellationToken));
+
+    // Supplier Payables (AP 2100)
+    [HttpGet("payables")]
+    public async Task<ActionResult<IReadOnlyList<SupplierPayableDto>>> GetPayables(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        [FromQuery] int? supplierId = null,
+        [FromQuery] SupplierPayableStatus? status = null,
+        [FromQuery] bool overdueOnly = false,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetPayablesAsync(tenantId, branchId, supplierId, status, overdueOnly, cancellationToken));
+
+    [HttpPost("payables/{id}/pay")]
+    public async Task<ActionResult<PaySupplierPayableResultDto>> PaySupplierPayable(
+        string id,
+        [FromBody] PaySupplierPayableDto request,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.PaySupplierPayableAsync(id, request, cancellationToken));
+
+    // Financial Statements
+    [HttpGet("reports/income-statement")]
+    public async Task<ActionResult<IncomeStatementDto>> GetIncomeStatement(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        [FromQuery] DateTime? from = null,
+        [FromQuery] DateTime? to = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetIncomeStatementAsync(tenantId, branchId, from, to, cancellationToken));
+
+    [HttpGet("reports/balance-sheet")]
+    public async Task<ActionResult<BalanceSheetDto>> GetBalanceSheet(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        [FromQuery] DateTime? asOf = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetBalanceSheetAsync(tenantId, branchId, asOf, cancellationToken));
 }

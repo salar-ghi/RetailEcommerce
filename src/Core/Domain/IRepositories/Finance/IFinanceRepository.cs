@@ -19,6 +19,8 @@ public interface IFinanceRepository
     IQueryable<CashRegister> CashRegisters { get; }
     IQueryable<CashierShift> CashierShifts { get; }
     IQueryable<CashShiftMovement> CashShiftMovements { get; }
+    IQueryable<CustomerReceivable> CustomerReceivables { get; }
+    IQueryable<SupplierPayable> SupplierPayables { get; }
 
     Task AddTenantAsync(FinanceTenant tenant, CancellationToken cancellationToken = default);
     Task AddBranchAsync(FinanceBranch branch, CancellationToken cancellationToken = default);
@@ -37,6 +39,8 @@ public interface IFinanceRepository
     Task AddCashRegisterAsync(CashRegister register, CancellationToken cancellationToken = default);
     Task AddCashierShiftAsync(CashierShift shift, CancellationToken cancellationToken = default);
     Task AddCashShiftMovementAsync(CashShiftMovement movement, CancellationToken cancellationToken = default);
+    Task AddCustomerReceivableAsync(CustomerReceivable receivable, CancellationToken cancellationToken = default);
+    Task AddSupplierPayableAsync(SupplierPayable payable, CancellationToken cancellationToken = default);
 
     Task<FinancialTransaction?> GetTransactionForUpdateAsync(string id, CancellationToken cancellationToken = default);
     Task<JournalEntry?> GetJournalEntryForUpdateAsync(string id, CancellationToken cancellationToken = default);
@@ -48,6 +52,8 @@ public interface IFinanceRepository
     Task<PayrollRun?> GetPayrollRunForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
     Task<CashRegister?> GetCashRegisterForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
     Task<CashierShift?> GetCashierShiftForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
+    Task<CustomerReceivable?> GetCustomerReceivableForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
+    Task<SupplierPayable?> GetSupplierPayableForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
     Task<long> GetNextSequenceValueAsync(string tenantId, string sequenceType, DateTime dateUtc, CancellationToken cancellationToken = default);
     Task SaveChangesWithAccountBalanceRetryAsync(CancellationToken cancellationToken = default, int maxRetries = 10);
     Task EnsureDefaultsSeededAsync(string tenantId = "default-tenant", bool forceVerify = false, CancellationToken cancellationToken = default);

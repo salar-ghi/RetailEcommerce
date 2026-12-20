@@ -86,4 +86,20 @@ public interface IFinanceService
     // Inter-Branch Transfers
     Task<IReadOnlyList<InterBranchTransferResultDto>> GetTransfersAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, CancellationToken cancellationToken = default);
     Task<InterBranchTransferResultDto> CreateInterBranchTransferAsync(CreateInterBranchTransferDto request, CancellationToken cancellationToken = default);
+
+    // Perpetual Inventory Purchase Posting
+    Task<InventoryPurchaseResultDto> RecordInventoryPurchaseAsync(RecordInventoryPurchaseDto request, CancellationToken cancellationToken = default);
+
+    // Customer Receivables (AR 1200)
+    Task<IReadOnlyList<CustomerReceivableDto>> RecordCustomerCreditsAsync(IEnumerable<RecordCustomerCreditDto> requests, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<CustomerReceivableDto>> GetReceivablesAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, string? customerId = null, CustomerReceivableStatus? status = null, bool overdueOnly = false, CancellationToken cancellationToken = default);
+    Task<SettleReceivableResultDto> SettleReceivableAsync(string id, SettleReceivableDto request, CancellationToken cancellationToken = default);
+
+    // Supplier Payables (AP 2100)
+    Task<IReadOnlyList<SupplierPayableDto>> GetPayablesAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, int? supplierId = null, SupplierPayableStatus? status = null, bool overdueOnly = false, CancellationToken cancellationToken = default);
+    Task<PaySupplierPayableResultDto> PaySupplierPayableAsync(string id, PaySupplierPayableDto request, CancellationToken cancellationToken = default);
+
+    // Financial Statements
+    Task<IncomeStatementDto> GetIncomeStatementAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, DateTime? from = null, DateTime? to = null, CancellationToken cancellationToken = default);
+    Task<BalanceSheetDto> GetBalanceSheetAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, DateTime? asOf = null, CancellationToken cancellationToken = default);
 }

@@ -37,6 +37,8 @@ public sealed class CreateManualOrderRequest
     public List<CreateOrderItemRequest> Items { get; set; } = new();
     public decimal Total { get; set; }
     public decimal DiscountAmount { get; set; }
+    public decimal TaxRate { get; set; }
+    public decimal ShippingAmount { get; set; }
     public decimal FinalTotal { get; set; }
     public List<OrderPaymentSplitDto> Payments { get; set; } = new();
     public string? PromotionCode { get; set; }

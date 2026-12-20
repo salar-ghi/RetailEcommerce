@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261220071500_MultiStorePosAndTransfers";
+    public override string LastMigrationId => "20261220074500_ReceivablesPayablesVatAndStatements";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -545,6 +545,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsTaxExempt")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<string>("ModifiedBy")
                     .IsRequired()
@@ -2448,6 +2453,194 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("CashierShifts");
             });
 
+        modelBuilder.Entity("Domain.Entities.CustomerReceivable", b =>
+            {
+                b.Property<string>("Id")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("BranchId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("CreatedBy")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("CreatedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("CustomerId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<DateTime?>("DueDate")
+                    .HasColumnType("datetime2");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("bit");
+
+                b.Property<string>("JournalEntryId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("ModifiedBy")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("ModifiedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("Notes")
+                    .HasMaxLength(1000)
+                    .HasColumnType("nvarchar(1000)");
+
+                b.Property<string>("OrderId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<decimal>("OriginalAmount")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<decimal>("PaidAmount")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<string>("PaymentId")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<decimal>("RemainingAmount")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<byte[]>("RowVersion")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("rowversion");
+
+                b.Property<int>("Status")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int")
+                    .HasDefaultValue(1);
+
+                b.Property<string>("TenantId")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("BranchId");
+
+                b.HasIndex("CustomerId");
+
+                b.HasIndex("JournalEntryId");
+
+                b.HasIndex("OrderId");
+
+                b.HasIndex("TenantId", "BranchId", "DueDate");
+
+                b.HasIndex("TenantId", "CustomerId", "Status");
+
+                b.HasIndex("TenantId", "OrderId", "PaymentId")
+                    .IsUnique()
+                    .HasFilter("[PaymentId] IS NOT NULL");
+
+                b.ToTable("CustomerReceivables");
+            });
+
+        modelBuilder.Entity("Domain.Entities.SupplierPayable", b =>
+            {
+                b.Property<string>("Id")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("BranchId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("CreatedBy")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("CreatedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime?>("DueDate")
+                    .HasColumnType("datetime2");
+
+                b.Property<long?>("InventoryBatchId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("InvoiceNumber")
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("bit");
+
+                b.Property<string>("JournalEntryId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("ModifiedBy")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("ModifiedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("Notes")
+                    .HasMaxLength(1000)
+                    .HasColumnType("nvarchar(1000)");
+
+                b.Property<decimal>("OriginalAmount")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<decimal>("PaidAmount")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<decimal>("RemainingAmount")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<byte[]>("RowVersion")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("rowversion");
+
+                b.Property<int>("Status")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int")
+                    .HasDefaultValue(1);
+
+                b.Property<int>("SupplierId")
+                    .HasColumnType("int");
+
+                b.Property<string>("TenantId")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("BranchId");
+
+                b.HasIndex("InventoryBatchId");
+
+                b.HasIndex("JournalEntryId");
+
+                b.HasIndex("SupplierId");
+
+                b.HasIndex("TenantId", "BranchId", "DueDate");
+
+                b.HasIndex("TenantId", "InventoryBatchId")
+                    .IsUnique()
+                    .HasFilter("[InventoryBatchId] IS NOT NULL");
+
+                b.HasIndex("TenantId", "SupplierId", "Status");
+
+                b.ToTable("SupplierPayables");
+            });
+
         modelBuilder.Entity("Domain.Entities.Order", b =>
             {
                 b.Property<string>("Id")
@@ -2515,6 +2708,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAddOrUpdate()
                     .HasColumnType("rowversion");
 
+                b.Property<decimal>("ShippingAmount")
+                    .ValueGeneratedOnAdd()
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)")
+                    .HasDefaultValue(0m);
+
                 b.Property<DateTime?>("ShippingDate")
                     .HasColumnType("datetime2");
 
@@ -2529,6 +2728,18 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<int>("Status")
                     .HasColumnType("int");
+
+                b.Property<decimal>("TaxAmount")
+                    .ValueGeneratedOnAdd()
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)")
+                    .HasDefaultValue(0m);
+
+                b.Property<decimal>("TaxRate")
+                    .ValueGeneratedOnAdd()
+                    .HasPrecision(18, 4)
+                    .HasColumnType("decimal(18,4)")
+                    .HasDefaultValue(0m);
 
                 b.Property<string>("UserId")
                     .HasColumnType("nvarchar(450)");
@@ -2893,6 +3104,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsTaxExempt")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<string>("ModifiedBy")
                     .IsRequired()
@@ -5215,6 +5431,71 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Register");
 
                 b.Navigation("VarianceJournalEntry");
+            });
+
+        modelBuilder.Entity("Domain.Entities.CustomerReceivable", b =>
+            {
+                b.HasOne("Domain.Entities.FinanceBranch", "Branch")
+                    .WithMany()
+                    .HasForeignKey("BranchId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Domain.Entities.User", "Customer")
+                    .WithMany()
+                    .HasForeignKey("CustomerId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.JournalEntry", "JournalEntry")
+                    .WithMany()
+                    .HasForeignKey("JournalEntryId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Domain.Entities.Order", "Order")
+                    .WithMany()
+                    .HasForeignKey("OrderId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.Navigation("Branch");
+
+                b.Navigation("Customer");
+
+                b.Navigation("JournalEntry");
+
+                b.Navigation("Order");
+            });
+
+        modelBuilder.Entity("Domain.Entities.SupplierPayable", b =>
+            {
+                b.HasOne("Domain.Entities.FinanceBranch", "Branch")
+                    .WithMany()
+                    .HasForeignKey("BranchId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Domain.Entities.ProductInventoryBatch", "InventoryBatch")
+                    .WithMany()
+                    .HasForeignKey("InventoryBatchId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Domain.Entities.JournalEntry", "JournalEntry")
+                    .WithMany()
+                    .HasForeignKey("JournalEntryId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Domain.Entities.Supplier", "Supplier")
+                    .WithMany()
+                    .HasForeignKey("SupplierId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.Navigation("Branch");
+
+                b.Navigation("InventoryBatch");
+
+                b.Navigation("JournalEntry");
+
+                b.Navigation("Supplier");
             });
 
         modelBuilder.Entity("Domain.Entities.Order", b =>

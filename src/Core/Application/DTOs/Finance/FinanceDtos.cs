@@ -983,6 +983,176 @@ public sealed class InterBranchTransferResultDto
     public string? Description { get; set; }
 }
 
+// Inventory Purchase Integration
+public sealed class RecordInventoryPurchaseDto
+{
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public long InventoryBatchId { get; set; }
+    public string BatchNumber { get; set; } = string.Empty;
+    public int? SupplierId { get; set; }
+    public string? BranchId { get; set; }
+    public string? FinanceAccountId { get; set; }
+    public InventoryPaymentMode PaymentMode { get; set; } = InventoryPaymentMode.SupplierCredit;
+    public decimal TotalCost { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string? InvoiceNumber { get; set; }
+    public DateTime? DueDate { get; set; }
+    public DateTime? PurchaseDate { get; set; }
+    public string? Notes { get; set; }
+}
+
+public sealed class InventoryPurchaseResultDto
+{
+    public string JournalEntryId { get; set; } = string.Empty;
+    public string JournalNumber { get; set; } = string.Empty;
+    public string? TransactionId { get; set; }
+    public string? SupplierPayableId { get; set; }
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+}
+
+// Customer Credit / Accounts Receivable (1200)
+public sealed class RecordCustomerCreditDto
+{
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string OrderId { get; set; } = string.Empty;
+    public string CustomerId { get; set; } = string.Empty;
+    public string? BranchId { get; set; }
+    public string? PaymentId { get; set; }
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public DateTime? DueDate { get; set; }
+    public DateTime? AccountingDate { get; set; }
+    public string? Notes { get; set; }
+}
+
+public sealed class CustomerReceivableDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string? BranchId { get; set; }
+    public string CustomerId { get; set; } = string.Empty;
+    public string? CustomerName { get; set; }
+    public string OrderId { get; set; } = string.Empty;
+    public string? PaymentId { get; set; }
+    public string? JournalEntryId { get; set; }
+    public decimal OriginalAmount { get; set; }
+    public decimal PaidAmount { get; set; }
+    public decimal RemainingAmount { get; set; }
+    public DateTime? DueDate { get; set; }
+    public CustomerReceivableStatus Status { get; set; }
+    public bool IsOverdue { get; set; }
+    public string? Notes { get; set; }
+    public DateTime CreatedTime { get; set; }
+}
+
+public sealed class SettleReceivableDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string FinanceAccountId { get; set; } = string.Empty;
+    public FinancePaymentMethod PaymentMethod { get; set; } = FinancePaymentMethod.BankTransfer;
+    public string? Note { get; set; }
+    public DateTime? SettlementDate { get; set; }
+    public string? IdempotencyKey { get; set; }
+}
+
+public sealed class SettleReceivableResultDto
+{
+    public CustomerReceivableDto Receivable { get; set; } = new();
+    public FinancialTransactionDto Transaction { get; set; } = new();
+}
+
+// Supplier Payables / Accounts Payable (2100)
+public sealed class SupplierPayableDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string? BranchId { get; set; }
+    public int SupplierId { get; set; }
+    public string? SupplierName { get; set; }
+    public long? InventoryBatchId { get; set; }
+    public string? InvoiceNumber { get; set; }
+    public string? JournalEntryId { get; set; }
+    public decimal OriginalAmount { get; set; }
+    public decimal PaidAmount { get; set; }
+    public decimal RemainingAmount { get; set; }
+    public DateTime? DueDate { get; set; }
+    public SupplierPayableStatus Status { get; set; }
+    public bool IsOverdue { get; set; }
+    public string? Notes { get; set; }
+    public DateTime CreatedTime { get; set; }
+}
+
+public sealed class PaySupplierPayableDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string FinanceAccountId { get; set; } = string.Empty;
+    public FinancePaymentMethod PaymentMethod { get; set; } = FinancePaymentMethod.BankTransfer;
+    public string? Note { get; set; }
+    public DateTime? PaymentDate { get; set; }
+    public string? IdempotencyKey { get; set; }
+}
+
+public sealed class PaySupplierPayableResultDto
+{
+    public SupplierPayableDto Payable { get; set; } = new();
+    public FinancialTransactionDto Transaction { get; set; } = new();
+}
+
+// Financial Statements
+public sealed class OperatingExpenseLineDto
+{
+    public string AccountCode { get; set; } = string.Empty;
+    public string AccountName { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+}
+
+public sealed class IncomeStatementDto
+{
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string? BranchId { get; set; }
+    public DateTime? From { get; set; }
+    public DateTime? To { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public decimal GrossSales { get; set; }
+    public decimal SalesReturns { get; set; }
+    public decimal NetSales { get; set; }
+    public decimal ShippingRevenue { get; set; }
+    public decimal COGS { get; set; }
+    public decimal GrossProfit { get; set; }
+    public decimal GrossMarginPercent { get; set; }
+    public List<OperatingExpenseLineDto> OperatingExpenses { get; set; } = new();
+    public decimal TotalOperatingExpenses { get; set; }
+    public decimal NetProfit { get; set; }
+}
+
+public sealed class BalanceSheetLineDto
+{
+    public string AccountCode { get; set; } = string.Empty;
+    public string AccountName { get; set; } = string.Empty;
+    public decimal Balance { get; set; }
+}
+
+public sealed class BalanceSheetDto
+{
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string? BranchId { get; set; }
+    public DateTime? AsOf { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public List<BalanceSheetLineDto> Assets { get; set; } = new();
+    public List<BalanceSheetLineDto> Liabilities { get; set; } = new();
+    public List<BalanceSheetLineDto> Equity { get; set; } = new();
+    public decimal TotalAssets { get; set; }
+    public decimal TotalLiabilities { get; set; }
+    public decimal TotalEquity { get; set; }
+    public decimal TotalLiabilitiesAndEquity { get; set; }
+    public bool IsBalanced { get; set; }
+}
+
 public static class FinanceDefaults
 {
     public const string TenantId = "default-tenant";

@@ -125,6 +125,11 @@ public class InventoryInputDto : CreateInventoryStockDto
     public DateTime? ReceivedDate { get; set; }
     public DateTime? ExpiryDate { get; set; }
     public string Notes { get; set; }
+    public InventoryPaymentMode? PaymentMode { get; set; }
+    public string? FinanceAccountId { get; set; }
+    public string? BranchId { get; set; }
+    public DateTime? DueDate { get; set; }
+    public string? InvoiceNumber { get; set; }
 }
 
 public class StockInputDto

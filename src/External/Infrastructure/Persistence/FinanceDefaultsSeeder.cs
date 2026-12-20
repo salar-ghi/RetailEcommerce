@@ -32,12 +32,14 @@ public static class FinanceDefaultsSeeder
     private static readonly (string Code, string Name, LedgerAccountType Type, LedgerAccountNormalBalance NormalBalance)[] DefaultAccounts =
     {
         (CashAccountCode, "Cash and Bank", LedgerAccountType.Asset, LedgerAccountNormalBalance.Debit),
+        ("1200", "Accounts Receivable", LedgerAccountType.Asset, LedgerAccountNormalBalance.Debit),
         (InventoryAccountCode, "Inventory", LedgerAccountType.Asset, LedgerAccountNormalBalance.Debit),
         ("2100", "Accounts Payable", LedgerAccountType.Liability, LedgerAccountNormalBalance.Credit),
-        ("2200", "Tax Payable", LedgerAccountType.Liability, LedgerAccountNormalBalance.Credit),
+        ("2200", "VAT Payable", LedgerAccountType.Liability, LedgerAccountNormalBalance.Credit),
         ("3000", "Owner Equity", LedgerAccountType.Equity, LedgerAccountNormalBalance.Credit),
         (RevenueAccountCode, "Sales Revenue", LedgerAccountType.Revenue, LedgerAccountNormalBalance.Credit),
         ("4100", "Sales Returns & Allowances", LedgerAccountType.ContraRevenue, LedgerAccountNormalBalance.Debit),
+        ("4200", "Shipping Revenue", LedgerAccountType.Revenue, LedgerAccountNormalBalance.Credit),
         (ExpenseAccountCode, "Operating Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
         ("5100", "Payroll Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
         ("5200", "Bill Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),

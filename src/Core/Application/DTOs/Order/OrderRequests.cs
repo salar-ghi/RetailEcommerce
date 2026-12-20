@@ -37,6 +37,8 @@ public sealed class CreateStorefrontOrderRequest
     public string PaymentMethod { get; set; } = "online";
     public string? BranchId { get; set; }
     public string? PromotionCode { get; set; }
+    public decimal TaxRate { get; set; }
+    public decimal ShippingAmount { get; set; }
 }
 
 public sealed class CreateStorefrontOrderItemRequest
