@@ -35,7 +35,7 @@ public static class FinanceDefaultsSeeder
         ("2200", "Tax Payable", LedgerAccountType.Liability, LedgerAccountNormalBalance.Credit),
         ("3000", "Owner Equity", LedgerAccountType.Equity, LedgerAccountNormalBalance.Credit),
         (RevenueAccountCode, "Sales Revenue", LedgerAccountType.Revenue, LedgerAccountNormalBalance.Credit),
-        ("4100", "Promotion Discounts", LedgerAccountType.ContraRevenue, LedgerAccountNormalBalance.Debit),
+        ("4100", "Sales Returns & Allowances", LedgerAccountType.ContraRevenue, LedgerAccountNormalBalance.Debit),
         (ExpenseAccountCode, "Operating Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
         ("5100", "Payroll Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
         ("5200", "Bill Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),

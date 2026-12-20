@@ -1,10 +1,18 @@
-﻿namespace Domain.Enums;
+namespace Domain.Enums;
 
 public enum FinanceCurrency
 {
     IRR = 1,
     USD = 2,
-    EUR = 3
+    EUR = 3,
+    IRT = 4
+}
+
+public enum AccountingPeriodStatus
+{
+    Open = 1,
+    Closed = 2,
+    Locked = 3
 }
 
 public enum FinanceBranchType

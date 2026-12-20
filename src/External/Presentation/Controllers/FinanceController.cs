@@ -5,10 +5,12 @@ namespace Presentation.Controllers;
 public sealed class FinanceController : ControllerBase
 {
     private readonly IFinanceService _financeService;
+    private readonly ICurrentUserService _currentUserService;
 
-    public FinanceController(IFinanceService financeService)
+    public FinanceController(IFinanceService financeService, ICurrentUserService currentUserService)
     {
         _financeService = financeService;
+        _currentUserService = currentUserService;
     }
 
     [HttpPost("ensure-defaults")]
@@ -85,6 +87,64 @@ public sealed class FinanceController : ControllerBase
         return Ok(entry);
     }
 
+    [HttpPost("journal-entries/{id}/reverse")]
+    public async Task<ActionResult<JournalEntryDto>> ReverseJournalEntry(string id, [FromBody] ReverseFinanceRequestDto request, CancellationToken cancellationToken)
+    {
+        var userId = string.IsNullOrWhiteSpace(request.UserId) ? _currentUserService.UserId : request.UserId;
+        var entry = await _financeService.ReverseJournalEntryAsync(id, request.Reason, userId, cancellationToken);
+        return entry is null ? NotFound() : Ok(entry);
+    }
+
+    // Accounting Periods
+    [HttpGet("periods")]
+    public async Task<ActionResult<IReadOnlyList<AccountingPeriodDto>>> GetAccountingPeriods(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetAccountingPeriodsAsync(tenantId, cancellationToken));
+
+    [HttpPost("periods")]
+    public async Task<ActionResult<AccountingPeriodDto>> OpenAccountingPeriod(
+        [FromBody] CreateAccountingPeriodDto request,
+        CancellationToken cancellationToken = default)
+    {
+        var period = await _financeService.OpenAccountingPeriodAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetAccountingPeriods), new { tenantId = period.TenantId }, period);
+    }
+
+    [HttpPost("periods/{id}/open")]
+    public async Task<ActionResult<AccountingPeriodDto>> ReopenAccountingPeriod(
+        string id,
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var period = await _financeService.ReopenAccountingPeriodAsync(id, tenantId, cancellationToken);
+        return period is null ? NotFound() : Ok(period);
+    }
+
+    [HttpPost("periods/{id}/close")]
+    public async Task<ActionResult<AccountingPeriodDto>> CloseAccountingPeriod(
+        string id,
+        [FromBody] AccountingPeriodActionDto? request = null,
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = string.IsNullOrWhiteSpace(request?.UserId) ? _currentUserService.UserId : request.UserId;
+        var period = await _financeService.CloseAccountingPeriodAsync(id, userId, tenantId, cancellationToken);
+        return period is null ? NotFound() : Ok(period);
+    }
+
+    [HttpPost("periods/{id}/lock")]
+    public async Task<ActionResult<AccountingPeriodDto>> LockAccountingPeriod(
+        string id,
+        [FromBody] AccountingPeriodActionDto? request = null,
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var userId = string.IsNullOrWhiteSpace(request?.UserId) ? _currentUserService.UserId : request.UserId;
+        var period = await _financeService.LockAccountingPeriodAsync(id, userId, tenantId, cancellationToken);
+        return period is null ? NotFound() : Ok(period);
+    }
+
     // Trial Balance
     [HttpGet("trial-balance")]
     public async Task<ActionResult<IReadOnlyList<TrialBalanceItemDto>>> GetTrialBalance(
@@ -141,6 +201,14 @@ public sealed class FinanceController : ControllerBase
     public async Task<ActionResult<FinancialTransactionDto>> RejectTransaction(string id, [FromBody] ApprovalDecisionDto request, CancellationToken cancellationToken)
     {
         var transaction = await _financeService.RejectTransactionAsync(id, request, cancellationToken);
+        return transaction is null ? NotFound() : Ok(transaction);
+    }
+
+    [HttpPost("transactions/{id}/reverse")]
+    public async Task<ActionResult<FinancialTransactionDto>> ReverseTransaction(string id, [FromBody] ReverseFinanceRequestDto request, CancellationToken cancellationToken)
+    {
+        var userId = string.IsNullOrWhiteSpace(request.UserId) ? _currentUserService.UserId : request.UserId;
+        var transaction = await _financeService.ReverseTransactionAsync(id, request.Reason, userId, cancellationToken);
         return transaction is null ? NotFound() : Ok(transaction);
     }
 
@@ -242,4 +310,8 @@ public sealed class FinanceController : ControllerBase
     [HttpPost("source-documents/orders/post-payment")]
     public async Task<ActionResult<FinancialTransactionDto>> RecordOrderPayment([FromBody] RecordOrderFinanceDto request, CancellationToken cancellationToken)
         => Ok(await _financeService.RecordOrderPaymentAsync(request, cancellationToken));
+
+    [HttpPost("source-documents/orders/post-refund")]
+    public async Task<ActionResult<IReadOnlyList<FinancialTransactionDto>>> RecordOrderRefund([FromBody] RecordOrderRefundDto request, CancellationToken cancellationToken)
+        => Ok(await _financeService.RecordOrderRefundsAsync(new[] { request }, cancellationToken));
 }

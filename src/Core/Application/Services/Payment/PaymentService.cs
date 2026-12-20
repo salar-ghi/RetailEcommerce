@@ -1,4 +1,4 @@
-﻿namespace Application.Services;
+namespace Application.Services;
 
 public class PaymentService : IPaymentService
 {
@@ -23,21 +23,36 @@ public class PaymentService : IPaymentService
         payment.FinanceAccountId = NormalizeFinanceAccountId(payment.FinanceAccountId);
         payment.TransactionId = NormalizeTransactionId(payment.TransactionId);
         if (payment.PaymentDate == default) payment.PaymentDate = DateTime.UtcNow;
-        payment.Amount = FinanceMoney.Normalize(payment.Amount, FinanceCurrency.IRR);
-        await _unitOfWork.Payments.AddAsync(payment);
-        await _unitOfWork.SaveChangesAsync();
+        payment.Amount = FinanceMoney.Normalize(payment.Amount, FinanceMoney.CanonicalCurrency);
 
         if (payment.Status == PaymentStatus.Completed)
         {
-            await _financeService.RecordOrderPaymentAsync(new RecordOrderFinanceDto
-            {
-                OrderId = payment.OrderId,
-                FinanceAccountId = payment.FinanceAccountId,
-                PaymentMethod = MapPaymentMethod(payment.Method),
-                BranchId = payment.BranchId,
-                CounterpartyName = payment.Supplier?.Name
-            });
+            await _financeService.EnsureDefaultsAsync();
         }
+
+        await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            await _unitOfWork.Payments.AddAsync(payment);
+            await _unitOfWork.SaveChangesAsync();
+
+            if (payment.Status == PaymentStatus.Completed)
+            {
+                await _financeService.RecordOrderPaymentAsync(new RecordOrderFinanceDto
+                {
+                    OrderId = payment.OrderId,
+                    Amount = payment.Amount,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    PaymentId = payment.Id,
+                    IdempotencyKey = $"order-payment:{payment.OrderId}:{payment.Id}",
+                    FinanceAccountId = payment.FinanceAccountId,
+                    PaymentMethod = MapPaymentMethod(payment.Method),
+                    BranchId = payment.BranchId,
+                    CounterpartyName = payment.Supplier?.Name
+                }, ct);
+            }
+
+            return true;
+        });
 
         return _mapper.Map<PaymentDto>(payment);
     }

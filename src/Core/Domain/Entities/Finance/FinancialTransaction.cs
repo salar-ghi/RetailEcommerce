@@ -1,4 +1,4 @@
-﻿namespace Domain.Entities;
+namespace Domain.Entities;
 
 public class FinancialTransaction : BaseModel<string>
 {
@@ -7,6 +7,8 @@ public class FinancialTransaction : BaseModel<string>
     public FinancialTransactionStatus Status { get; set; } = FinancialTransactionStatus.PendingApproval;
     public FinanceSourceDocumentType SourceDocumentType { get; set; }
     public string? SourceDocumentId { get; set; }
+    public string? PaymentId { get; set; }
+    public string? IdempotencyKey { get; set; }
     public FinanceTransactionDirection Direction { get; set; }
     public decimal Amount { get; set; }
     public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;

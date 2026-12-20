@@ -47,26 +47,71 @@ public class OrderService : IOrderService
             coordinates: coordinates);
 
         var method = ParsePaymentMethod(request.PaymentMethod);
-        var total = request.Items.Sum(item => item.Quantity * item.Price);
-        var order = new Order
+        if (request.Items.Count > 0)
         {
-            Id = Guid.NewGuid().ToString(),
-            CustomerId = request.UserId.Trim(),
-            CreatedTime = DateTime.UtcNow,
-            Status = OrderStatus.Pending,
-            Source = OrderSource.Storefront,
-            Notes = request.Notes?.Trim() ?? string.Empty,
-            RowVersion = Array.Empty<byte>(),
-            ShippingAddress = shippingAddress,
-            ShippingLatitude = coordinates?.Latitude,
-            ShippingLongitude = coordinates?.Longitude,
-            Items = request.Items.Select(item => new OrderItem { ProductId = item.ProductId, Quantity = item.Quantity, UnitPrice = item.Price }).ToList(),
-            Payments = new List<Payment> { new() { Id = Guid.NewGuid().ToString(), Amount = total, Method = method, Status = PaymentStatus.Pending, PaymentDate = DateTime.UtcNow, TransactionId = string.Empty, FinanceAccountId = DefaultFinanceAccountId, BranchId = DefaultBranchId, RowVersion = Array.Empty<byte>() } }
-        };
+            await _financeService.EnsureDefaultsAsync();
+        }
 
-        await _unitOfWork.Orders.AddAsync(order);
-        await DeductInventoryForOrderAsync(order.Items);
-        await _unitOfWork.SaveChangesAsync();
+        var order = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var subtotal = request.Items.Sum(item => item.Quantity * item.Price);
+            var orderEntity = new Order
+            {
+                Id = Guid.NewGuid().ToString(),
+                CustomerId = request.UserId.Trim(),
+                CreatedTime = DateTime.UtcNow,
+                Status = OrderStatus.Pending,
+                Source = OrderSource.Storefront,
+                Notes = request.Notes?.Trim() ?? string.Empty,
+                RowVersion = Array.Empty<byte>(),
+                ShippingAddress = shippingAddress,
+                ShippingLatitude = coordinates?.Latitude,
+                ShippingLongitude = coordinates?.Longitude,
+                Items = request.Items.Select(item => new OrderItem { ProductId = item.ProductId, Quantity = item.Quantity, UnitPrice = item.Price }).ToList()
+            };
+
+            if (!string.IsNullOrWhiteSpace(request.PromotionCode))
+            {
+                var promoDiscount = await ApplyPromotionCodeAsync(orderEntity, request.PromotionCode, subtotal, ct);
+                orderEntity.DiscountAmount = promoDiscount;
+            }
+
+            var finalTotal = Math.Max(0m, orderEntity.FinalAmount);
+            orderEntity.Payments = new List<Payment>
+            {
+                new()
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    Amount = FinanceMoney.Normalize(finalTotal, FinanceMoney.CanonicalCurrency),
+                    Method = method,
+                    Status = PaymentStatus.Pending,
+                    PaymentDate = DateTime.UtcNow,
+                    TransactionId = string.Empty,
+                    FinanceAccountId = DefaultFinanceAccountId,
+                    BranchId = DefaultBranchId,
+                    RowVersion = Array.Empty<byte>()
+                }
+            };
+
+            var cogsAmount = await DeductInventoryForOrderAsync(orderEntity.Items);
+            await _unitOfWork.Orders.AddAsync(orderEntity);
+            await _unitOfWork.SaveChangesAsync();
+
+            if (cogsAmount > 0m)
+            {
+                await _financeService.RecordInventoryCogsAsync(new RecordInventoryCogsDto
+                {
+                    OrderId = orderEntity.Id,
+                    Amount = cogsAmount,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    BranchId = DefaultBranchId,
+                    Description = $"COGS for storefront order {orderEntity.Id}",
+                    AccountingDate = orderEntity.CreatedTime
+                }, ct);
+            }
+
+            return orderEntity;
+        });
 
         var orderDto = _mapper.Map<OrderDto>(order);
         await _cacheService.SetCachedDataAsync(order.Id, orderDto, TimeSpan.FromHours(3));
@@ -85,53 +130,95 @@ public class OrderService : IOrderService
             (request.ShippingAddress?.Latitude, request.ShippingAddress?.Longitude),
             (request.ShippingAddress?.Coordinates?.Latitude, request.ShippingAddress?.Coordinates?.Longitude));
 
-        var customerId = await ResolveCustomerAsync(request, coordinates);
-        var subtotal = request.Items.Sum(i => i.TotalPrice > 0 ? i.TotalPrice : i.Quantity * i.UnitPrice);
-        var finalTotal = request.FinalTotal > 0 ? request.FinalTotal : subtotal - request.DiscountAmount;
-        var paid = request.Payments.Where(p => !IsCredit(p.Method)).Sum(p => p.Amount);
+        await _financeService.EnsureDefaultsAsync();
 
-        var shippingAddress = CreateShippingAddress(
-            request.ShippingAddress,
-            fallbackAddressLine1: request.CustomerAddress,
-            coordinates: coordinates);
-
-        var order = new Order
+        var order = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            Id = Guid.NewGuid().ToString(),
-            CustomerId = customerId,
-            CreatedTime = DateTime.UtcNow,
-            Status = paid >= finalTotal ? OrderStatus.Processing : OrderStatus.Pending,
-            Source = ResolveOrderSource(request.Channel),
-            DiscountAmount = request.DiscountAmount,
-            Notes = request.Notes?.Trim() ?? string.Empty,
-            RowVersion = Array.Empty<byte>(),
-            ShippingAddress = shippingAddress,
-            ShippingLatitude = coordinates?.Latitude,
-            ShippingLongitude = coordinates?.Longitude,
-            Items = request.Items.Select(i => new OrderItem
-            {
-                ProductId = i.ProductId,
-                Quantity = i.Quantity,
-                UnitPrice = i.UnitPrice,
-                DiscountedPrice = 0,
-                SaleUnit = i.SaleUnit,
-                WeightUnit = i.WeightUnit,
-                SpaceId = i.SpaceId,
-                SpaceName = i.SpaceName,
-                ZoneId = i.ZoneId,
-                ZoneName = i.ZoneName,
-                ShelfId = i.ShelfId,
-                ShelfCode = i.ShelfCode,
-                SerialNumber = NormalizeOptionalText(i.SerialNumber),
-                BatchCode = NormalizeOptionalText(i.BatchCode)
-            }).ToList(),
-            Payments = request.Payments.Select(p => new Payment { Id = Guid.NewGuid().ToString(), Amount = p.Amount, Method = MapPaymentMethod(p.Method), Status = p.Status, TransactionId = NormalizeTransactionId(p.GatewayTxnId), DueDate = p.DueDate, FinanceAccountId = NormalizeFinanceAccountId(p.FinanceAccountId), BranchId = NormalizeBranchId(p.BranchId), PaymentDate = DateTime.UtcNow, RowVersion = Array.Empty<byte>() }).ToList()
-        };
+            var customerId = await ResolveCustomerAsync(request, coordinates);
+            var subtotal = request.Items.Sum(i => i.TotalPrice > 0 ? i.TotalPrice : i.Quantity * i.UnitPrice);
+            var paid = request.Payments.Where(p => !IsCredit(p.Method)).Sum(p => p.Amount);
 
-        await _unitOfWork.Orders.AddAsync(order);
-        await DeductInventoryForOrderAsync(order.Items);
-        await _unitOfWork.SaveChangesAsync();
-        await SyncPaymentsToFinanceAsync(order, request.Payments);
+            var shippingAddress = CreateShippingAddress(
+                request.ShippingAddress,
+                fallbackAddressLine1: request.CustomerAddress,
+                coordinates: coordinates);
+
+            var orderEntity = new Order
+            {
+                Id = Guid.NewGuid().ToString(),
+                CustomerId = customerId,
+                CreatedTime = DateTime.UtcNow,
+                Source = ResolveOrderSource(request.Channel),
+                DiscountAmount = request.DiscountAmount,
+                Notes = request.Notes?.Trim() ?? string.Empty,
+                RowVersion = Array.Empty<byte>(),
+                ShippingAddress = shippingAddress,
+                ShippingLatitude = coordinates?.Latitude,
+                ShippingLongitude = coordinates?.Longitude,
+                Items = request.Items.Select(i => new OrderItem
+                {
+                    ProductId = i.ProductId,
+                    Quantity = i.Quantity,
+                    UnitPrice = i.UnitPrice,
+                    DiscountedPrice = 0,
+                    SaleUnit = i.SaleUnit,
+                    WeightUnit = i.WeightUnit,
+                    SpaceId = i.SpaceId,
+                    SpaceName = i.SpaceName,
+                    ZoneId = i.ZoneId,
+                    ZoneName = i.ZoneName,
+                    ShelfId = i.ShelfId,
+                    ShelfCode = i.ShelfCode,
+                    SerialNumber = NormalizeOptionalText(i.SerialNumber),
+                    BatchCode = NormalizeOptionalText(i.BatchCode)
+                }).ToList(),
+                Payments = request.Payments.Select(p => new Payment
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    Amount = p.Amount,
+                    Method = MapPaymentMethod(p.Method),
+                    Status = p.Status,
+                    TransactionId = NormalizeTransactionId(p.GatewayTxnId),
+                    DueDate = p.DueDate,
+                    FinanceAccountId = NormalizeFinanceAccountId(p.FinanceAccountId),
+                    BranchId = NormalizeBranchId(p.BranchId),
+                    PaymentDate = DateTime.UtcNow,
+                    RowVersion = Array.Empty<byte>()
+                }).ToList()
+            };
+
+            if (!string.IsNullOrWhiteSpace(request.PromotionCode))
+            {
+                var promoDiscount = await ApplyPromotionCodeAsync(orderEntity, request.PromotionCode, subtotal, ct);
+                if (orderEntity.DiscountAmount <= 0m)
+                {
+                    orderEntity.DiscountAmount = promoDiscount;
+                }
+            }
+
+            var finalTotal = request.FinalTotal > 0 ? request.FinalTotal : Math.Max(0m, subtotal - orderEntity.DiscountAmount);
+            orderEntity.Status = paid >= finalTotal ? OrderStatus.Processing : OrderStatus.Pending;
+
+            var cogsAmount = await DeductInventoryForOrderAsync(orderEntity.Items);
+            await _unitOfWork.Orders.AddAsync(orderEntity);
+            await _unitOfWork.SaveChangesAsync();
+            await SyncPaymentsToFinanceAsync(orderEntity, ct);
+
+            if (cogsAmount > 0m)
+            {
+                await _financeService.RecordInventoryCogsAsync(new RecordInventoryCogsDto
+                {
+                    OrderId = orderEntity.Id,
+                    Amount = cogsAmount,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    BranchId = ResolveOrderBranchId(orderEntity),
+                    Description = $"COGS for order {orderEntity.Id}",
+                    AccountingDate = orderEntity.CreatedTime
+                }, ct);
+            }
+
+            return orderEntity;
+        });
 
         var orderDto = _mapper.Map<OrderDto>(order);
         await _cacheService.SetCachedDataAsync(order.Id, orderDto, TimeSpan.FromHours(3));
@@ -245,19 +332,91 @@ public class OrderService : IOrderService
 
     public async Task CancelOrderAsync(string orderId)
     {
-        var order = await LoadOrderForUpdateAsync(orderId);
-        if (order.Status is OrderStatus.Shipped or OrderStatus.Delivered) throw new InvalidOperationException("Cannot cancel a shipped or delivered order.");
-        order.Status = OrderStatus.Cancelled;
-        await _unitOfWork.SaveChangesAsync();
-        await _cacheService.RemoveCachedDataAsync(order.Id);
+        await _financeService.EnsureDefaultsAsync();
+
+        await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var order = await LoadOrderForUpdateAsync(orderId);
+            if (order.Status is OrderStatus.Shipped or OrderStatus.Delivered or OrderStatus.Returned or OrderStatus.PartiallyReturned)
+            {
+                throw new InvalidOperationException($"Cannot cancel an order in '{order.Status}' status.");
+            }
+            if (order.Status == OrderStatus.Cancelled)
+            {
+                throw new InvalidOperationException("Order is already cancelled.");
+            }
+
+            order.Status = OrderStatus.Cancelled;
+            order.ModifiedTime = DateTime.UtcNow;
+
+            var restoredCogs = await RestoreInventoryForOrderAsync(order.Items);
+            await _unitOfWork.SaveChangesAsync();
+
+            if (restoredCogs > 0m)
+            {
+                await _financeService.RecordInventoryCogsReversalAsync(new RecordInventoryCogsDto
+                {
+                    OrderId = order.Id,
+                    Amount = restoredCogs,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    BranchId = ResolveOrderBranchId(order),
+                    Description = $"Inventory/COGS reversal for cancelled order {order.Id}",
+                    AccountingDate = DateTime.UtcNow
+                }, ct);
+            }
+
+            return true;
+        });
+
+        await _cacheService.RemoveCachedDataAsync(orderId);
     }
 
     public async Task CreateReturnAsync(CreateReturnRequest request)
     {
-        var order = await LoadOrderForUpdateAsync(request.OrderId);
-        order.Status = request.TotalRefund >= order.TotalAmount ? OrderStatus.Returned : OrderStatus.PartiallyReturned;
-        await _unitOfWork.SaveChangesAsync();
-        await SyncRefundsToFinanceAsync(order, request);
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        if (string.IsNullOrWhiteSpace(request.OrderId)) throw new ArgumentException("Order ID is required.");
+        if (request.TotalRefund < 0m) throw new ArgumentException("Total refund cannot be negative.");
+
+        await _financeService.EnsureDefaultsAsync();
+
+        await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var order = await LoadOrderForUpdateAsync(request.OrderId);
+            if (order.Status == OrderStatus.Cancelled)
+            {
+                throw new InvalidOperationException("Cannot return a cancelled order.");
+            }
+            if (order.Status == OrderStatus.Returned)
+            {
+                throw new InvalidOperationException("Order has already been fully returned.");
+            }
+
+            var itemsToRestore = ResolveReturnItemsToRestore(order, request);
+            order.Status = request.TotalRefund >= order.FinalAmount ? OrderStatus.Returned : OrderStatus.PartiallyReturned;
+            order.ModifiedTime = DateTime.UtcNow;
+
+            var restoredCogs = await RestoreInventoryForOrderAsync(itemsToRestore);
+            await _unitOfWork.SaveChangesAsync();
+
+            await SyncRefundsToFinanceAsync(order, request, ct);
+
+            if (restoredCogs > 0m)
+            {
+                await _financeService.RecordInventoryCogsReversalAsync(new RecordInventoryCogsDto
+                {
+                    OrderId = order.Id,
+                    Amount = restoredCogs,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    BranchId = ResolveOrderBranchId(order),
+                    Description = $"Inventory/COGS reversal for returned order {order.Id}",
+                    AccountingDate = DateTime.UtcNow
+                }, ct);
+            }
+
+            return true;
+        });
+
+        await _cacheService.RemoveCachedDataAsync(request.OrderId);
     }
 
     private async Task<Order> LoadOrderAsync(string orderId) => await _unitOfWork.Orders.GetByIdAsync(orderId, q => q.Include(o => o.Customer).Include(o => o.Items).ThenInclude(i => i.Product).Include(o => o.Payments)) ?? throw new KeyNotFoundException($"Order with ID {orderId} not found.");
@@ -412,16 +571,20 @@ public class OrderService : IOrderService
         return user.Id;
     }
 
-    private async Task SyncPaymentsToFinanceAsync(Order order, IEnumerable<OrderPaymentSplitDto> splits)
+    private async Task SyncPaymentsToFinanceAsync(Order order, CancellationToken cancellationToken)
     {
-        var dtos = splits
-            .Where(s => !IsCredit(s.Method) && s.Status == PaymentStatus.Completed)
-            .Select(split => new RecordOrderFinanceDto
+        var dtos = order.Payments
+            .Where(p => p.Method != PaymentMethod.Credit && p.Status == PaymentStatus.Completed && p.Amount > 0m)
+            .Select(payment => new RecordOrderFinanceDto
             {
                 OrderId = order.Id,
-                FinanceAccountId = NormalizeFinanceAccountId(split.FinanceAccountId),
-                BranchId = NormalizeBranchId(split.BranchId),
-                PaymentMethod = MapFinanceMethod(split.Method),
+                Amount = payment.Amount,
+                Currency = FinanceMoney.CanonicalCurrency,
+                PaymentId = payment.Id,
+                IdempotencyKey = $"order-payment:{order.Id}:{payment.Id}",
+                FinanceAccountId = NormalizeFinanceAccountId(payment.FinanceAccountId),
+                BranchId = NormalizeBranchId(payment.BranchId),
+                PaymentMethod = MapFinanceMethod(payment.Method),
                 CounterpartyId = order.CustomerId,
                 CounterpartyName = order.Customer?.FirstName
             })
@@ -429,29 +592,139 @@ public class OrderService : IOrderService
 
         if (dtos.Count > 0)
         {
-            await _financeService.RecordOrderPaymentsAsync(dtos);
+            await _financeService.RecordOrderPaymentsAsync(dtos, cancellationToken);
         }
     }
 
-    private async Task SyncRefundsToFinanceAsync(Order order, CreateReturnRequest request)
+    private async Task SyncRefundsToFinanceAsync(Order order, CreateReturnRequest request, CancellationToken cancellationToken)
     {
-        var dtos = request.Refunds
-            .Where(s => !IsCredit(s.Method))
-            .Select(refund => new RecordOrderFinanceDto
+        var refunds = request.Refunds ?? new List<OrderPaymentSplitDto>();
+        var dtos = refunds
+            .Where(s => !IsCredit(s.Method) && s.Amount > 0m)
+            .Select(refund =>
             {
-                OrderId = order.Id,
-                FinanceAccountId = NormalizeFinanceAccountId(refund.FinanceAccountId),
-                BranchId = NormalizeBranchId(refund.BranchId),
-                PaymentMethod = MapFinanceMethod(refund.Method),
-                CounterpartyId = order.CustomerId,
-                CounterpartyName = order.Customer?.FirstName
+                var refundKey = !string.IsNullOrWhiteSpace(refund.Id)
+                    ? refund.Id.Trim()
+                    : !string.IsNullOrWhiteSpace(refund.GatewayTxnId)
+                        ? refund.GatewayTxnId.Trim()
+                        : Guid.NewGuid().ToString();
+
+                return new RecordOrderRefundDto
+                {
+                    OrderId = order.Id,
+                    Amount = refund.Amount,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    PaymentId = refundKey,
+                    IdempotencyKey = $"order-refund:{order.Id}:{refundKey}",
+                    FinanceAccountId = NormalizeFinanceAccountId(refund.FinanceAccountId),
+                    BranchId = NormalizeBranchId(refund.BranchId),
+                    PaymentMethod = MapFinanceMethod(refund.Method),
+                    CounterpartyId = order.CustomerId,
+                    CounterpartyName = order.Customer?.FirstName,
+                    Description = string.IsNullOrWhiteSpace(request.Notes)
+                        ? $"Customer refund for order {order.Id}"
+                        : request.Notes.Trim()
+                };
             })
             .ToList();
 
         if (dtos.Count > 0)
         {
-            await _financeService.RecordOrderPaymentsAsync(dtos);
+            await _financeService.RecordOrderRefundsAsync(dtos, cancellationToken);
         }
+    }
+
+    private async Task<decimal> ApplyPromotionCodeAsync(Order order, string promotionCode, decimal subtotal, CancellationToken cancellationToken)
+    {
+        var promotion = await _unitOfWork.Promotions.GetPromotionByCodeAsync(promotionCode, asNoTracking: false);
+        if (promotion is null || promotion.IsDeleted)
+        {
+            throw new InvalidOperationException($"Promotion code '{promotionCode}' was not found.");
+        }
+
+        var now = DateTime.UtcNow;
+        if (!promotion.IsEnabled) throw new InvalidOperationException($"Promotion code '{promotion.Code}' is inactive.");
+        if (now < promotion.StartDate) throw new InvalidOperationException($"Promotion code '{promotion.Code}' has not started yet.");
+        if (now > promotion.EndDate) throw new InvalidOperationException($"Promotion code '{promotion.Code}' has expired.");
+
+        var minOrderCondition = promotion.Conditions?.FirstOrDefault(c => c.Type == ConditionType.MinOrderAmount);
+        if (minOrderCondition is not null
+            && decimal.TryParse(minOrderCondition.Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var minAmount)
+            && subtotal < minAmount)
+        {
+            throw new InvalidOperationException($"Order subtotal ({subtotal}) is below minimum amount ({minAmount}) for promotion '{promotion.Code}'.");
+        }
+
+        var discount = promotion.Discounts?.FirstOrDefault()
+            ?? throw new InvalidOperationException($"Promotion '{promotion.Code}' has no discount definition.");
+
+        var incremented = await _unitOfWork.Promotions.TryIncrementDiscountUsageAsync(discount.Id, cancellationToken);
+        if (!incremented)
+        {
+            throw new InvalidOperationException($"Promotion code '{promotion.Code}' usage limit has been reached.");
+        }
+
+        await _unitOfWork.Promotions.AddOrderPromotionAsync(new OrderPromotion
+        {
+            OrderId = order.Id,
+            PromotionId = promotion.Id
+        }, cancellationToken);
+
+        var rawDiscount = discount.Type == DiscountType.Percentage
+            ? subtotal * (discount.Value / 100m)
+            : discount.Value;
+        return FinanceMoney.Normalize(Math.Min(subtotal, Math.Max(0m, rawDiscount)), FinanceMoney.CanonicalCurrency);
+    }
+
+    private static List<OrderItem> ResolveReturnItemsToRestore(Order order, CreateReturnRequest request)
+    {
+        if (request.Items is null || request.Items.Count == 0)
+        {
+            return request.TotalRefund >= order.FinalAmount
+                ? order.Items.ToList()
+                : new List<OrderItem>();
+        }
+
+        var resolved = new List<OrderItem>(request.Items.Count);
+        foreach (var returnItem in request.Items)
+        {
+            if (returnItem.Quantity <= 0m)
+            {
+                throw new ArgumentException($"Return item quantity for product {returnItem.ProductId} must be greater than zero.");
+            }
+
+            var matchingOrderItem = returnItem.OrderItemId > 0
+                ? order.Items.FirstOrDefault(i => i.Id == returnItem.OrderItemId)
+                : order.Items.FirstOrDefault(i => i.ProductId == returnItem.ProductId);
+
+            if (matchingOrderItem is null)
+            {
+                throw new InvalidOperationException($"Return item for product ID {returnItem.ProductId} does not belong to order '{order.Id}'.");
+            }
+
+            if (returnItem.Quantity > matchingOrderItem.Quantity)
+            {
+                throw new InvalidOperationException($"Return quantity ({returnItem.Quantity}) exceeds ordered quantity ({matchingOrderItem.Quantity}) for product ID {matchingOrderItem.ProductId}.");
+            }
+
+            resolved.Add(new OrderItem
+            {
+                ProductId = matchingOrderItem.ProductId,
+                Quantity = returnItem.Quantity,
+                UnitPrice = matchingOrderItem.UnitPrice,
+                ShelfId = matchingOrderItem.ShelfId,
+                SpaceId = matchingOrderItem.SpaceId,
+                BatchCode = matchingOrderItem.BatchCode
+            });
+        }
+
+        return resolved;
+    }
+
+    private static string ResolveOrderBranchId(Order order)
+    {
+        var branchId = order.Payments?.Select(p => p.BranchId).FirstOrDefault(b => !string.IsNullOrWhiteSpace(b));
+        return NormalizeBranchId(branchId);
     }
 
     private static PaymentMethod ParsePaymentMethod(string method) => Enum.TryParse<PaymentMethod>(method, true, out var parsed) ? parsed : PaymentMethod.OnlineGateway;
@@ -477,18 +750,28 @@ public class OrderService : IOrderService
         _ => FinancePaymentMethod.Cash
     };
 
+    private static FinancePaymentMethod MapFinanceMethod(PaymentMethod method) => method switch
+    {
+        PaymentMethod.Card => FinancePaymentMethod.Card,
+        PaymentMethod.BankTransfer => FinancePaymentMethod.BankTransfer,
+        PaymentMethod.OnlineGateway => FinancePaymentMethod.OnlineGateway,
+        PaymentMethod.Wallet or PaymentMethod.DigiPay or PaymentMethod.SnappPay => FinancePaymentMethod.Wallet,
+        PaymentMethod.Cheque => FinancePaymentMethod.Cheque,
+        _ => FinancePaymentMethod.Cash
+    };
+
     private static string NormalizePaymentMethod(string? method) => (method ?? "cash").Trim().Replace("-", "_").ToLowerInvariant();
     private static string NormalizeBranchId(string? branchId) => string.IsNullOrWhiteSpace(branchId) ? DefaultBranchId : branchId.Trim();
     private static string NormalizeFinanceAccountId(string? financeAccountId) => string.IsNullOrWhiteSpace(financeAccountId) ? DefaultFinanceAccountId : financeAccountId.Trim();
     private static string NormalizeTransactionId(string? transactionId) => string.IsNullOrWhiteSpace(transactionId) ? string.Empty : transactionId.Trim();
 
-    private async Task DeductInventoryForOrderAsync(IEnumerable<OrderItem> items)
+    private async Task<decimal> DeductInventoryForOrderAsync(IEnumerable<OrderItem> items)
     {
         var itemGroup = items
             .Where(i => (int)Math.Ceiling(i.Quantity) > 0)
             .ToList();
 
-        if (itemGroup.Count == 0) return;
+        if (itemGroup.Count == 0) return 0m;
 
         var productIds = itemGroup.Select(i => i.ProductId).Distinct().ToList();
 
@@ -537,6 +820,8 @@ public class OrderService : IOrderService
             throw new InvalidOperationException($"Insufficient inventory for product '{productName}'. Available stock: {totalAvailable}, requested: {requested}.");
         }
 
+        var totalCogs = 0m;
+
         // Deduction Pass
         foreach (var item in itemGroup)
         {
@@ -578,6 +863,7 @@ public class OrderService : IOrderService
                 if (stock.ProductInventoryBatch != null)
                 {
                     stock.ProductInventoryBatch.SoldQuantity += qtyFromThisStock;
+                    totalCogs += ComputeBatchCostInCanonicalCurrency(stock.ProductInventoryBatch, qtyFromThisStock);
                 }
 
                 if (stock.Space != null)
@@ -591,5 +877,117 @@ public class OrderService : IOrderService
                 }
             }
         }
+
+        return totalCogs;
+    }
+
+    private async Task<decimal> RestoreInventoryForOrderAsync(IEnumerable<OrderItem> items)
+    {
+        var itemGroup = items
+            .Where(i => (int)Math.Ceiling(i.Quantity) > 0)
+            .ToList();
+
+        if (itemGroup.Count == 0) return 0m;
+
+        var productIds = itemGroup.Select(i => i.ProductId).Distinct().ToList();
+
+        var allStocks = await _unitOfWork.ProductStocks.GetAllAsync(q => q
+            .AsTracking()
+            .Where(s => productIds.Contains(s.ProductId) && !s.IsDeleted)
+            .Include(s => s.ProductInventoryBatch)
+            .Include(s => s.Space)
+            .Include(s => s.Shelf));
+
+        var stocksByProduct = allStocks
+            .GroupBy(s => s.ProductId)
+            .ToDictionary(g => g.Key, g => g.ToList());
+
+        var totalRestoredCogs = 0m;
+
+        foreach (var item in itemGroup)
+        {
+            var remainingQtyToRestore = (int)Math.Ceiling(item.Quantity);
+            if (remainingQtyToRestore <= 0) continue;
+
+            if (!stocksByProduct.TryGetValue(item.ProductId, out var stocks) || stocks.Count == 0)
+            {
+                continue;
+            }
+
+            var orderedStocks = stocks
+                .OrderBy(s =>
+                {
+                    if (!string.IsNullOrWhiteSpace(item.BatchCode)
+                        && s.ProductInventoryBatch != null
+                        && string.Equals(s.ProductInventoryBatch.BatchNumber, item.BatchCode, StringComparison.OrdinalIgnoreCase)) return 0;
+                    if (item.ShelfId.HasValue && s.ShelfId == item.ShelfId.Value) return 1;
+                    if (item.SpaceId.HasValue && s.SpaceId == item.SpaceId.Value) return 2;
+                    return 3;
+                })
+                .ThenByDescending(s => s.ProductInventoryBatch != null && s.ProductInventoryBatch.SoldQuantity > 0 ? 1 : 0)
+                .ThenByDescending(s => s.ProductInventoryBatch != null ? s.ProductInventoryBatch.EffectiveDate : s.CreatedTime)
+                .ThenByDescending(s => s.CreatedTime)
+                .ThenBy(s => s.Id)
+                .ToList();
+
+            // First pass: restore against batches that still have SoldQuantity > 0 to reverse FIFO accurately.
+            foreach (var stock in orderedStocks)
+            {
+                if (remainingQtyToRestore <= 0) break;
+                if (stock.ProductInventoryBatch is null || stock.ProductInventoryBatch.SoldQuantity <= 0) continue;
+
+                var qtyToRestore = Math.Min(remainingQtyToRestore, stock.ProductInventoryBatch.SoldQuantity);
+                stock.Quantity += qtyToRestore;
+                stock.ProductInventoryBatch.SoldQuantity -= qtyToRestore;
+                remainingQtyToRestore -= qtyToRestore;
+
+                totalRestoredCogs += ComputeBatchCostInCanonicalCurrency(stock.ProductInventoryBatch, qtyToRestore);
+
+                if (stock.Space != null)
+                {
+                    stock.Space.Used += qtyToRestore;
+                }
+
+                if (stock.Shelf != null)
+                {
+                    stock.Shelf.Used += qtyToRestore;
+                }
+            }
+
+            // Fallback pass: if remaining units exceed recorded SoldQuantity (e.g. legacy rows without batch tracking), restore to top matching stock.
+            if (remainingQtyToRestore > 0)
+            {
+                var target = orderedStocks[0];
+                target.Quantity += remainingQtyToRestore;
+                if (target.ProductInventoryBatch != null)
+                {
+                    target.ProductInventoryBatch.SoldQuantity = Math.Max(0, target.ProductInventoryBatch.SoldQuantity - remainingQtyToRestore);
+                    totalRestoredCogs += ComputeBatchCostInCanonicalCurrency(target.ProductInventoryBatch, remainingQtyToRestore);
+                }
+                if (target.Space != null)
+                {
+                    target.Space.Used += remainingQtyToRestore;
+                }
+                if (target.Shelf != null)
+                {
+                    target.Shelf.Used += remainingQtyToRestore;
+                }
+            }
+        }
+
+        return totalRestoredCogs;
+    }
+
+    private static decimal ComputeBatchCostInCanonicalCurrency(ProductInventoryBatch batch, int quantity)
+    {
+        if (batch.CostPrice <= 0m || quantity <= 0) return 0m;
+        var batchCurrency = FinanceMoney.ParseCurrency(batch.Currency, FinanceCurrency.IRR);
+        if (batchCurrency is not (FinanceCurrency.IRR or FinanceCurrency.IRT))
+        {
+            // Never mix foreign-currency batch costs (USD/EUR) into the canonical IRR ledger without an FX rate.
+            return 0m;
+        }
+        var unitCostIrr = FinanceMoney.ToCanonical(batch.CostPrice, batchCurrency);
+        return FinanceMoney.Normalize(unitCostIrr * quantity, FinanceMoney.CanonicalCurrency);
     }
 }

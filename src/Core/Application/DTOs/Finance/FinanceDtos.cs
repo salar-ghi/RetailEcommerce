@@ -193,6 +193,8 @@ public sealed class FinancialTransactionDto
     public FinanceSourceDocumentType SourceDocumentType { get; set; } = FinanceSourceDocumentType.ManualJournal;
 
     public string? SourceDocumentId { get; set; }
+    public string? PaymentId { get; set; }
+    public string? IdempotencyKey { get; set; }
     public string? Reference
     {
         get => SourceDocumentId;
@@ -320,6 +322,8 @@ public class CreateFinancialTransactionDto
     public string TenantId { get; set; } = FinanceDefaults.TenantId;
     public FinanceSourceDocumentType SourceDocumentType { get; set; } = FinanceSourceDocumentType.ManualJournal;
     public string? SourceDocumentId { get; set; }
+    public string? PaymentId { get; set; }
+    public string? IdempotencyKey { get; set; }
     public string? Reference
     {
         get => SourceDocumentId;
@@ -622,6 +626,7 @@ public sealed class JournalEntryDto
     public List<JournalEntryLineDto> Lines { get; set; } = new();
     public string? CreatedBy { get; set; }
     public string? ApprovedBy { get; set; }
+    public string? ReversalOfJournalEntryId { get; set; }
     public string CreatedAt { get; set; } = string.Empty;
 }
 
@@ -629,6 +634,7 @@ public sealed class CreateJournalEntryLineDto
 {
     public string? Id { get; set; }
     public string AccountId { get; set; } = string.Empty;
+    public string? FinanceAccountId { get; set; }
     public string? CostCenterId { get; set; }
     public decimal Debit { get; set; }
     public decimal Credit { get; set; }
@@ -643,6 +649,7 @@ public sealed class CreateJournalEntryDto
     public string Description { get; set; } = string.Empty;
     public string? BranchId { get; set; }
     public string? Status { get; set; } = "posted";
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
     public decimal? TotalDebit { get; set; }
     public decimal? TotalCredit { get; set; }
     public List<CreateJournalEntryLineDto> Lines { get; set; } = new();
@@ -723,6 +730,10 @@ public sealed class RecordOrderFinanceDto
 {
     public string TenantId { get; set; } = FinanceDefaults.TenantId;
     public string OrderId { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string? PaymentId { get; set; }
+    public string? IdempotencyKey { get; set; }
     public string FinanceAccountId { get; set; } = string.Empty;
     public string AccountId
     {
@@ -733,6 +744,73 @@ public sealed class RecordOrderFinanceDto
     public FinancePaymentMethod PaymentMethod { get; set; } = FinancePaymentMethod.OnlineGateway;
     public string? CounterpartyId { get; set; }
     public string? CounterpartyName { get; set; }
+}
+
+public sealed class RecordOrderRefundDto
+{
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string OrderId { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string? PaymentId { get; set; }
+    public string? IdempotencyKey { get; set; }
+    public string FinanceAccountId { get; set; } = string.Empty;
+    public string AccountId
+    {
+        get => FinanceAccountId;
+        set => FinanceAccountId = value;
+    }
+    public string? BranchId { get; set; }
+    public FinancePaymentMethod PaymentMethod { get; set; } = FinancePaymentMethod.OnlineGateway;
+    public string? CounterpartyId { get; set; }
+    public string? CounterpartyName { get; set; }
+    public string? Description { get; set; }
+    public DateTime? RefundDate { get; set; }
+}
+
+public sealed class RecordInventoryCogsDto
+{
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string OrderId { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string? BranchId { get; set; }
+    public string? Description { get; set; }
+    public DateTime? AccountingDate { get; set; }
+}
+
+public sealed class ReverseFinanceRequestDto
+{
+    public string Reason { get; set; } = string.Empty;
+    public string? UserId { get; set; }
+}
+
+public sealed class AccountingPeriodDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string Name { get; set; } = string.Empty;
+    public DateTime StartsOn { get; set; }
+    public DateTime EndsOn { get; set; }
+    public AccountingPeriodStatus Status { get; set; } = AccountingPeriodStatus.Open;
+    public bool IsClosed { get; set; }
+    public DateTime? ClosedOn { get; set; }
+    public string? ClosedBy { get; set; }
+    public DateTime? LockedOn { get; set; }
+    public string? LockedBy { get; set; }
+}
+
+public sealed class CreateAccountingPeriodDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string Name { get; set; } = string.Empty;
+    public DateTime StartsOn { get; set; }
+    public DateTime EndsOn { get; set; }
+}
+
+public sealed class AccountingPeriodActionDto
+{
+    public string? UserId { get; set; }
 }
 
 public static class FinanceDefaults

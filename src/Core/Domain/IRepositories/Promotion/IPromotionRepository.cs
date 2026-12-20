@@ -1,4 +1,4 @@
-﻿namespace Domain.IRepositories;
+namespace Domain.IRepositories;
 
 public interface IPromotionRepository : IRepository<Promotion, int>
 {
@@ -7,4 +7,6 @@ public interface IPromotionRepository : IRepository<Promotion, int>
     Task<Promotion> GetPromotionWithDetailsAsync(int promotionId, bool asNoTracking = true);
     Task<Promotion> GetPromotionByCodeAsync(string code, bool asNoTracking = true);
     Task<bool> PromotionCodeExistsAsync(string code);
+    Task AddOrderPromotionAsync(OrderPromotion orderPromotion, CancellationToken cancellationToken = default);
+    Task<bool> TryIncrementDiscountUsageAsync(int discountId, CancellationToken cancellationToken = default);
 }

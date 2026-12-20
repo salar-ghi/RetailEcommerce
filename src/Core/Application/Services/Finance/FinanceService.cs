@@ -3,14 +3,27 @@ namespace Application.Services;
 public sealed class FinanceService : IFinanceService
 {
     private const string RevenueAccountCode = "4000";
+    private const string ContraRevenueAccountCode = "4100";
     private const string ExpenseAccountCode = "5000";
+    private const string CogsAccountCode = "5300";
     private const string InventoryAccountCode = "1300";
     private const string CashAccountCode = "1100";
+    private const string TransactionSequenceType = "FT";
+    private const string JournalSequenceType = "JE";
     private readonly IUnitOfWork _unitOfWork;
+    private readonly ICurrentUserService? _currentUserService;
 
-    public FinanceService(IUnitOfWork unitOfWork)
+    public FinanceService(IUnitOfWork unitOfWork, ICurrentUserService? currentUserService = null)
     {
         _unitOfWork = unitOfWork;
+        _currentUserService = currentUserService;
+    }
+
+    private string ResolveCurrentUserId(string? explicitUserId = null)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitUserId)) return explicitUserId.Trim();
+        var userId = _currentUserService?.UserId;
+        return string.IsNullOrWhiteSpace(userId) ? "System" : userId.Trim();
     }
 
     public Task EnsureDefaultsAsync(CancellationToken cancellationToken = default) =>
@@ -174,11 +187,7 @@ public sealed class FinanceService : IFinanceService
             }
         };
 
-        FinanceCurrency currency = FinanceCurrency.IRR;
-        if (!string.IsNullOrWhiteSpace(request.Currency) && Enum.TryParse<FinanceCurrency>(request.Currency, true, out var c))
-        {
-            currency = c;
-        }
+        var currency = FinanceMoney.ParseCurrency(request.Currency, FinanceCurrency.IRR);
 
         var account = new FinanceAccount
         {
@@ -223,7 +232,11 @@ public sealed class FinanceService : IFinanceService
             .ToListAsync(cancellationToken);
 
         var lineAggs = await _unitOfWork.Finance.JournalEntryLines
-            .Where(l => _unitOfWork.Finance.JournalEntries.Any(j => j.Id == l.JournalEntryId && j.TenantId == tenantId && j.Status == JournalEntryStatus.Posted && !j.IsDeleted))
+            .Where(l => !l.IsDeleted && _unitOfWork.Finance.JournalEntries.Any(j =>
+                j.Id == l.JournalEntryId
+                && j.TenantId == tenantId
+                && (j.Status == JournalEntryStatus.Posted || j.Status == JournalEntryStatus.Reversed)
+                && !j.IsDeleted))
             .GroupBy(l => l.LedgerAccountId)
             .Select(g => new
             {
@@ -423,12 +436,13 @@ public sealed class FinanceService : IFinanceService
             Date = e.Entry.AccountingDate.ToString("o"),
             Description = e.Entry.Description ?? string.Empty,
             BranchId = e.Entry.BranchId,
-            Status = e.Entry.Status == JournalEntryStatus.Posted ? "posted" : "draft",
+            Status = FormatJournalStatus(e.Entry.Status),
             TotalDebit = e.Lines.Sum(l => l.Debit),
             TotalCredit = e.Lines.Sum(l => l.Credit),
             Lines = e.Lines,
             CreatedBy = e.Entry.PostedBy,
             ApprovedBy = e.Entry.PostedBy,
+            ReversalOfJournalEntryId = e.Entry.ReversalOfJournalEntryId,
             CreatedAt = e.Entry.CreatedTime.ToString("o")
         }).ToList();
 
@@ -443,120 +457,333 @@ public sealed class FinanceService : IFinanceService
 
     public async Task<JournalEntryDto> CreateJournalEntryAsync(CreateJournalEntryDto request, CancellationToken cancellationToken = default)
     {
+        return await CreateJournalEntryCoreAsync(
+            request,
+            FinanceSourceDocumentType.ManualJournal,
+            sourceDocumentId: null,
+            explicitUserId: null,
+            cancellationToken);
+    }
+
+    private async Task<JournalEntryDto> CreateJournalEntryCoreAsync(
+        CreateJournalEntryDto request,
+        FinanceSourceDocumentType sourceDocumentType,
+        string? sourceDocumentId,
+        string? explicitUserId,
+        CancellationToken cancellationToken)
+    {
         if (request.Lines == null || request.Lines.Count < 2)
         {
             throw new InvalidOperationException("Double-entry bookkeeping requires at least 2 journal lines.");
         }
 
-        var totalDebit = request.Lines.Sum(l => Math.Round(l.Debit, 2));
-        var totalCredit = request.Lines.Sum(l => Math.Round(l.Credit, 2));
-
-        if (totalDebit <= 0 || totalCredit <= 0 || Math.Abs(totalDebit - totalCredit) > 0.009m)
-        {
-            throw new InvalidOperationException($"Journal entry must be balanced. Total Debit ({totalDebit}) != Total Credit ({totalCredit}).");
-        }
-
+        var normalizedLineAmounts = new List<(CreateJournalEntryLineDto Line, decimal Debit, decimal Credit)>(request.Lines.Count);
         foreach (var line in request.Lines)
         {
             if (string.IsNullOrWhiteSpace(line.AccountId))
             {
                 throw new ArgumentException("Each journal line must specify a ledger account.");
             }
-            if (line.Debit <= 0 && line.Credit <= 0)
+            if (line.Debit < 0m || line.Credit < 0m)
+            {
+                throw new ArgumentException("Journal line debit and credit amounts cannot be negative.");
+            }
+            if (line.Debit > 0m && line.Credit > 0m)
+            {
+                throw new ArgumentException("A journal line cannot have both a debit and a credit amount greater than zero.");
+            }
+            if (line.Debit <= 0m && line.Credit <= 0m)
             {
                 throw new ArgumentException("Each journal line must specify either a debit or credit amount.");
             }
+
+            var canonicalDebit = line.Debit > 0m
+                ? FinanceMoney.ToCanonical(FinanceMoney.Normalize(line.Debit, request.Currency), request.Currency)
+                : 0m;
+            var canonicalCredit = line.Credit > 0m
+                ? FinanceMoney.ToCanonical(FinanceMoney.Normalize(line.Credit, request.Currency), request.Currency)
+                : 0m;
+
+            normalizedLineAmounts.Add((line, canonicalDebit, canonicalCredit));
+        }
+
+        var totalDebit = normalizedLineAmounts.Sum(x => x.Debit);
+        var totalCredit = normalizedLineAmounts.Sum(x => x.Credit);
+
+        if (totalDebit <= 0m || totalCredit <= 0m || totalDebit != totalCredit)
+        {
+            throw new InvalidOperationException($"Journal entry must be balanced. Total Debit ({totalDebit}) != Total Credit ({totalCredit}).");
         }
 
         var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
         await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
 
-        DateTime accountingDate = DateTime.UtcNow;
+        var branchId = string.IsNullOrWhiteSpace(request.BranchId) || request.BranchId == "all" ? null : request.BranchId.Trim();
+        var accountingDate = DateTime.UtcNow;
         if (!string.IsNullOrWhiteSpace(request.Date) && DateTime.TryParse(request.Date, out var parsedDate))
         {
             accountingDate = parsedDate;
         }
 
-        var journalNumber = !string.IsNullOrWhiteSpace(request.EntryNumber)
-            ? request.EntryNumber.Trim()
-            : await NextJournalNumberAsync(tenantId, cancellationToken);
+        var postedBy = ResolveCurrentUserId(explicitUserId);
 
-        var journal = new JournalEntry
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            await EnsureAccountingPeriodOpenAsync(tenantId, accountingDate, ct);
+
+            var ledgerAccountIds = normalizedLineAmounts.Select(x => x.Line.AccountId.Trim()).Distinct(StringComparer.Ordinal).ToList();
+            var chartAccounts = await _unitOfWork.Finance.ChartOfAccounts
+                .Where(a => a.TenantId == tenantId && ledgerAccountIds.Contains(a.Id) && !a.IsDeleted)
+                .ToDictionaryAsync(a => a.Id, StringComparer.Ordinal, ct);
+
+            var journalNumber = !string.IsNullOrWhiteSpace(request.EntryNumber)
+                ? request.EntryNumber.Trim()
+                : await NextJournalNumberAsync(tenantId, ct);
+
+            var now = DateTime.UtcNow;
+            var journal = new JournalEntry
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = tenantId,
+                JournalNumber = journalNumber,
+                AccountingDate = accountingDate,
+                Status = JournalEntryStatus.Posted,
+                SourceDocumentType = sourceDocumentType,
+                SourceDocumentId = sourceDocumentId,
+                BranchId = branchId,
+                Description = request.Description,
+                PostedOn = now,
+                PostedBy = postedBy,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+
+            var lineDtos = new List<JournalEntryLineDto>();
+            foreach (var (l, debit, credit) in normalizedLineAmounts)
+            {
+                var accountId = l.AccountId.Trim();
+                if (!chartAccounts.TryGetValue(accountId, out var coa))
+                {
+                    throw new KeyNotFoundException($"Ledger account '{accountId}' was not found.");
+                }
+                if (!coa.IsActive)
+                {
+                    throw new InvalidOperationException($"Ledger account '{coa.Code} - {coa.Name}' is inactive and cannot accept postings.");
+                }
+                if (!coa.IsPostingAllowed)
+                {
+                    throw new InvalidOperationException($"Ledger account '{coa.Code} - {coa.Name}' does not allow direct postings.");
+                }
+
+                var lineEntity = new JournalEntryLine
+                {
+                    Id = Guid.NewGuid().ToString(),
+                    JournalEntryId = journal.Id,
+                    LedgerAccountId = coa.Id,
+                    CostCenterId = string.IsNullOrWhiteSpace(l.CostCenterId) ? null : l.CostCenterId.Trim(),
+                    BranchId = journal.BranchId,
+                    DebitAmount = debit,
+                    CreditAmount = credit,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    ExchangeRateToBase = 1m,
+                    Description = l.Description,
+                    CreatedTime = now,
+                    ModifiedTime = now
+                };
+                journal.Lines.Add(lineEntity);
+
+                await ApplyFinanceAccountDeltaForLedgerLineAsync(
+                    tenantId,
+                    coa,
+                    journal.BranchId,
+                    l.FinanceAccountId,
+                    lineEntity.DebitAmount - lineEntity.CreditAmount,
+                    ct);
+
+                lineDtos.Add(new JournalEntryLineDto
+                {
+                    Id = lineEntity.Id,
+                    AccountId = lineEntity.LedgerAccountId,
+                    AccountCode = coa.Code,
+                    AccountName = coa.Name,
+                    CostCenterId = lineEntity.CostCenterId,
+                    Debit = lineEntity.DebitAmount,
+                    Credit = lineEntity.CreditAmount,
+                    Description = lineEntity.Description
+                });
+            }
+
+            await _unitOfWork.Finance.AddJournalEntryAsync(journal, ct);
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+
+            return new JournalEntryDto
+            {
+                Id = journal.Id,
+                EntryNumber = journal.JournalNumber,
+                Date = journal.AccountingDate.ToString("o"),
+                Description = journal.Description ?? string.Empty,
+                BranchId = journal.BranchId,
+                Status = FormatJournalStatus(journal.Status),
+                TotalDebit = totalDebit,
+                TotalCredit = totalCredit,
+                Lines = lineDtos,
+                CreatedBy = journal.PostedBy,
+                ApprovedBy = journal.PostedBy,
+                ReversalOfJournalEntryId = journal.ReversalOfJournalEntryId,
+                CreatedAt = journal.CreatedTime.ToString("o")
+            };
+        }, cancellationToken);
+    }
+
+    public async Task<JournalEntryDto?> ReverseJournalEntryAsync(string id, string reason, string userId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("Journal entry id is required.");
+        if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("Reversal reason is required.");
+
+        var actor = ResolveCurrentUserId(userId);
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var reversalDate = DateTime.UtcNow;
+            var reversal = await ReverseJournalEntryCoreAsync(
+                id,
+                reason.Trim(),
+                actor,
+                reversalDate,
+                exactFinanceAccountId: null,
+                ct);
+            if (reversal is null) return null;
+
+            await _unitOfWork.Finance.AddAuditLogAsync(new FinancialAuditLog
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = reversal.TenantId,
+                EntityName = nameof(JournalEntry),
+                EntityId = id,
+                Action = "Reversed",
+                AfterJson = $"{{\"reversalJournalEntryId\":\"{reversal.Id}\",\"reason\":\"{EscapeJson(reason.Trim())}\",\"userId\":\"{EscapeJson(actor)}\"}}",
+                CreatedTime = reversalDate,
+                ModifiedTime = reversalDate
+            }, ct);
+
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            return ToJournalEntryDto(reversal);
+        }, cancellationToken);
+    }
+
+    // Accounting Periods
+    public async Task<IReadOnlyList<AccountingPeriodDto>> GetAccountingPeriodsAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        return await _unitOfWork.Finance.AccountingPeriods
+            .Where(x => x.TenantId == normalizedTenantId && !x.IsDeleted)
+            .OrderByDescending(x => x.StartsOn)
+            .Select(x => ToAccountingPeriodDto(x))
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<AccountingPeriodDto> OpenAccountingPeriodAsync(CreateAccountingPeriodDto request, CancellationToken cancellationToken = default)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        if (string.IsNullOrWhiteSpace(request.Name)) throw new ArgumentException("Accounting period name is required.");
+
+        var startsOn = NormalizePeriodStart(request.StartsOn);
+        var endsOn = NormalizePeriodEnd(request.EndsOn);
+        if (endsOn < startsOn)
+        {
+            throw new ArgumentException("Accounting period end date must be on or after start date.");
+        }
+
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var overlaps = await _unitOfWork.Finance.AccountingPeriods.AnyAsync(
+            p => p.TenantId == tenantId && !p.IsDeleted && p.StartsOn <= endsOn && p.EndsOn >= startsOn,
+            cancellationToken);
+        if (overlaps)
+        {
+            throw new InvalidOperationException($"An accounting period already overlaps {startsOn:yyyy-MM-dd} to {endsOn:yyyy-MM-dd}.");
+        }
+
+        var now = DateTime.UtcNow;
+        var period = new AccountingPeriod
         {
             Id = Guid.NewGuid().ToString(),
             TenantId = tenantId,
-            JournalNumber = journalNumber,
-            AccountingDate = accountingDate,
-            Status = JournalEntryStatus.Posted,
-            BranchId = string.IsNullOrWhiteSpace(request.BranchId) || request.BranchId == "all" ? null : request.BranchId,
-            Description = request.Description,
-            PostedOn = DateTime.UtcNow,
-            PostedBy = "System",
-            CreatedTime = DateTime.UtcNow,
-            ModifiedTime = DateTime.UtcNow
+            Name = request.Name.Trim(),
+            StartsOn = startsOn,
+            EndsOn = endsOn,
+            Status = AccountingPeriodStatus.Open,
+            IsClosed = false,
+            CreatedTime = now,
+            ModifiedTime = now
         };
 
-        var lineDtos = new List<JournalEntryLineDto>();
-        foreach (var l in request.Lines)
+        await _unitOfWork.Finance.AddAccountingPeriodAsync(period, cancellationToken);
+        await _unitOfWork.SaveChangesAsync();
+        return ToAccountingPeriodDto(period);
+    }
+
+    public async Task<AccountingPeriodDto?> ReopenAccountingPeriodAsync(string id, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var period = await _unitOfWork.Finance.GetAccountingPeriodForUpdateAsync(id, normalizedTenantId, cancellationToken);
+        if (period is null) return null;
+
+        if (period.Status == AccountingPeriodStatus.Locked)
         {
-            var lineEntity = new JournalEntryLine
-            {
-                Id = Guid.NewGuid().ToString(),
-                JournalEntryId = journal.Id,
-                LedgerAccountId = l.AccountId,
-                CostCenterId = string.IsNullOrWhiteSpace(l.CostCenterId) ? null : l.CostCenterId,
-                BranchId = journal.BranchId,
-                DebitAmount = Math.Round(l.Debit, 2),
-                CreditAmount = Math.Round(l.Credit, 2),
-                Currency = FinanceCurrency.IRR,
-                ExchangeRateToBase = 1m,
-                Description = l.Description,
-                CreatedTime = DateTime.UtcNow,
-                ModifiedTime = DateTime.UtcNow
-            };
-            journal.Lines.Add(lineEntity);
-
-            // If account is linked to a FinanceAccount, synchronize current balance
-            var financeAcc = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(l.AccountId, tenantId, cancellationToken);
-            if (financeAcc == null)
-            {
-                financeAcc = await _unitOfWork.Finance.FinanceAccounts
-                    .AsTracking()
-                    .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.LedgerAccountId == l.AccountId && !a.IsDeleted, cancellationToken);
-            }
-            if (financeAcc != null)
-            {
-                financeAcc.CurrentBalance += (lineEntity.DebitAmount - lineEntity.CreditAmount);
-                financeAcc.ModifiedTime = DateTime.UtcNow;
-            }
-
-            lineDtos.Add(new JournalEntryLineDto
-            {
-                Id = lineEntity.Id,
-                AccountId = lineEntity.LedgerAccountId,
-                CostCenterId = lineEntity.CostCenterId,
-                Debit = lineEntity.DebitAmount,
-                Credit = lineEntity.CreditAmount,
-                Description = lineEntity.Description
-            });
+            throw new InvalidOperationException($"Accounting period '{period.Name}' is permanently locked and cannot be reopened.");
         }
 
-        await _unitOfWork.Finance.AddJournalEntryAsync(journal, cancellationToken);
-        await _unitOfWork.SaveChangesAsync();
+        period.Status = AccountingPeriodStatus.Open;
+        period.IsClosed = false;
+        period.ClosedOn = null;
+        period.ClosedBy = null;
+        period.ModifiedTime = DateTime.UtcNow;
 
-        return new JournalEntryDto
+        await _unitOfWork.SaveChangesAsync();
+        return ToAccountingPeriodDto(period);
+    }
+
+    public async Task<AccountingPeriodDto?> CloseAccountingPeriodAsync(string id, string? userId = null, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var period = await _unitOfWork.Finance.GetAccountingPeriodForUpdateAsync(id, normalizedTenantId, cancellationToken);
+        if (period is null) return null;
+
+        if (period.Status == AccountingPeriodStatus.Locked)
         {
-            Id = journal.Id,
-            EntryNumber = journal.JournalNumber,
-            Date = journal.AccountingDate.ToString("o"),
-            Description = journal.Description ?? string.Empty,
-            BranchId = journal.BranchId,
-            Status = "posted",
-            TotalDebit = totalDebit,
-            TotalCredit = totalCredit,
-            Lines = lineDtos,
-            CreatedAt = journal.CreatedTime.ToString("o")
-        };
+            throw new InvalidOperationException($"Accounting period '{period.Name}' is locked and cannot be changed to Closed.");
+        }
+
+        var now = DateTime.UtcNow;
+        period.Status = AccountingPeriodStatus.Closed;
+        period.IsClosed = true;
+        period.ClosedOn = now;
+        period.ClosedBy = ResolveCurrentUserId(userId);
+        period.ModifiedTime = now;
+
+        await _unitOfWork.SaveChangesAsync();
+        return ToAccountingPeriodDto(period);
+    }
+
+    public async Task<AccountingPeriodDto?> LockAccountingPeriodAsync(string id, string? userId = null, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var period = await _unitOfWork.Finance.GetAccountingPeriodForUpdateAsync(id, normalizedTenantId, cancellationToken);
+        if (period is null) return null;
+
+        var now = DateTime.UtcNow;
+        var actor = ResolveCurrentUserId(userId);
+        period.Status = AccountingPeriodStatus.Locked;
+        period.IsClosed = true;
+        period.ClosedOn ??= now;
+        period.ClosedBy ??= actor;
+        period.LockedOn = now;
+        period.LockedBy = actor;
+        period.ModifiedTime = now;
+
+        await _unitOfWork.SaveChangesAsync();
+        return ToAccountingPeriodDto(period);
     }
 
     // Trial Balance
@@ -568,7 +795,12 @@ public sealed class FinanceService : IFinanceService
             .ToListAsync(cancellationToken);
 
         var queryLines = _unitOfWork.Finance.JournalEntryLines
-            .Where(l => _unitOfWork.Finance.JournalEntries.Any(j => j.Id == l.JournalEntryId && j.TenantId == tenantId && j.Status == JournalEntryStatus.Posted && !j.IsDeleted && (branchId == null || j.BranchId == branchId)));
+            .Where(l => !l.IsDeleted && _unitOfWork.Finance.JournalEntries.Any(j =>
+                j.Id == l.JournalEntryId
+                && j.TenantId == tenantId
+                && (j.Status == JournalEntryStatus.Posted || j.Status == JournalEntryStatus.Reversed)
+                && !j.IsDeleted
+                && (branchId == null || j.BranchId == branchId)));
 
         Dictionary<string, (decimal Debit, decimal Credit)> openingLines = new();
         if (from.HasValue)
@@ -712,72 +944,101 @@ public sealed class FinanceService : IFinanceService
         var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
         request.TenantId = tenantId;
         await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
-        var tx = await BuildAndPostTransactionAsync(request, 0, cancellationToken);
-        await _unitOfWork.SaveChangesAsync();
-        return ToTransactionDto(tx);
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var existing = await FindExistingTransactionByIdempotencyAsync(
+                tenantId,
+                request.IdempotencyKey,
+                request.SourceDocumentType,
+                request.SourceDocumentId,
+                request.PaymentId,
+                ct);
+            if (existing is not null)
+            {
+                return ToTransactionDto(existing);
+            }
+
+            var tx = await BuildAndPostTransactionAsync(request, ct);
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            return ToTransactionDto(tx);
+        }, cancellationToken);
     }
 
     public async Task<FinancialTransactionDto?> UpdateTransactionAsync(string id, UpdateFinancialTransactionDto request, CancellationToken cancellationToken = default)
     {
-        var tx = await _unitOfWork.Finance.GetTransactionForUpdateAsync(id, cancellationToken);
-        if (tx is null) return null;
-        if (tx.Status == FinancialTransactionStatus.Completed || tx.Status == FinancialTransactionStatus.Reversed)
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            throw new InvalidOperationException("Posted financial transactions cannot be edited; create a reversal instead.");
-        }
+            var tx = await _unitOfWork.Finance.GetTransactionForUpdateAsync(id, ct);
+            if (tx is null) return null;
+            if (tx.Status == FinancialTransactionStatus.Completed || tx.Status == FinancialTransactionStatus.Reversed)
+            {
+                throw new InvalidOperationException("Posted financial transactions cannot be edited; create a reversal instead.");
+            }
 
-        ValidateTransactionRequest(request);
-        tx.SourceDocumentType = request.SourceDocumentType;
-        tx.SourceDocumentId = request.SourceDocumentId;
-        tx.Direction = request.Direction;
-        tx.Amount = FinanceMoney.Normalize(request.Amount, request.Currency);
-        tx.Currency = request.Currency;
-        tx.PaymentMethod = request.PaymentMethod;
-        tx.FinanceAccountId = request.FinanceAccountId;
-        tx.BranchId = request.BranchId;
-        tx.CostCenterId = request.CostCenterId;
-        tx.Category = request.Category;
-        tx.CounterpartyId = request.CounterpartyId;
-        tx.CounterpartyName = request.CounterpartyName;
-        tx.Description = request.Description;
-        if (request.TransactionDate.HasValue) tx.TransactionDate = request.TransactionDate.Value;
-        else if (!string.IsNullOrWhiteSpace(request.Date) && DateTime.TryParse(request.Date, out var parsedDate)) tx.TransactionDate = parsedDate;
+            ValidateTransactionRequest(request);
+            var normalizedAmount = FinanceMoney.Normalize(request.Amount, request.Currency);
+            tx.SourceDocumentType = request.SourceDocumentType;
+            tx.SourceDocumentId = NormalizeOptional(request.SourceDocumentId);
+            tx.PaymentId = NormalizeOptional(request.PaymentId);
+            tx.IdempotencyKey = NormalizeOptional(request.IdempotencyKey);
+            tx.Direction = request.Direction;
+            tx.Amount = FinanceMoney.ToCanonical(normalizedAmount, request.Currency);
+            tx.Currency = FinanceMoney.CanonicalCurrency;
+            tx.PaymentMethod = request.PaymentMethod;
+            tx.FinanceAccountId = request.FinanceAccountId;
+            tx.BranchId = request.BranchId;
+            tx.CostCenterId = request.CostCenterId;
+            tx.Category = request.Category;
+            tx.CounterpartyId = request.CounterpartyId;
+            tx.CounterpartyName = request.CounterpartyName;
+            tx.Description = request.Description;
+            if (request.TransactionDate.HasValue) tx.TransactionDate = request.TransactionDate.Value;
+            else if (!string.IsNullOrWhiteSpace(request.Date) && DateTime.TryParse(request.Date, out var parsedDate)) tx.TransactionDate = parsedDate;
 
-        tx.Status = request.Status ?? (request.AutoPost ? FinancialTransactionStatus.Completed : FinancialTransactionStatus.PendingApproval);
-        tx.ModifiedTime = DateTime.UtcNow;
+            tx.Status = request.Status ?? (request.AutoPost ? FinancialTransactionStatus.Completed : FinancialTransactionStatus.PendingApproval);
+            tx.ModifiedTime = DateTime.UtcNow;
 
-        if (tx.Status == FinancialTransactionStatus.Completed)
-        {
-            await PostTransactionAsync(tx, null, 0, cancellationToken);
-        }
+            if (tx.Status == FinancialTransactionStatus.Completed)
+            {
+                await PostTransactionAsync(tx, null, ct);
+            }
 
-        await _unitOfWork.SaveChangesAsync();
-        return ToTransactionDto(tx);
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            return ToTransactionDto(tx);
+        }, cancellationToken);
     }
 
     public async Task<FinancialTransactionDto?> ApproveTransactionAsync(string id, ApprovalDecisionDto request, CancellationToken cancellationToken = default)
     {
-        var tx = await _unitOfWork.Finance.GetTransactionForUpdateAsync(id, cancellationToken);
-        if (tx is null) return null;
-        if (tx.Status != FinancialTransactionStatus.PendingApproval && tx.Status != FinancialTransactionStatus.Scheduled)
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            throw new InvalidOperationException("Only pending or scheduled transactions can be approved.");
-        }
+            var tx = await _unitOfWork.Finance.GetTransactionForUpdateAsync(id, ct);
+            if (tx is null) return null;
+            if (tx.Status != FinancialTransactionStatus.PendingApproval && tx.Status != FinancialTransactionStatus.Scheduled)
+            {
+                throw new InvalidOperationException("Only pending or scheduled transactions can be approved.");
+            }
 
-        tx.Status = FinancialTransactionStatus.Completed;
-        tx.ApprovedBy = request.ApproverUserId;
-        tx.ApprovedOn = DateTime.UtcNow;
-        tx.ModifiedTime = DateTime.UtcNow;
-        await _unitOfWork.Finance.AddApprovalLogAsync(CreateApprovalLog(tx, request, ApprovalDecision.Approved), cancellationToken);
-        await PostTransactionAsync(tx, request.ApproverUserId, 0, cancellationToken);
-        await _unitOfWork.SaveChangesAsync();
-        return ToTransactionDto(tx);
+            tx.Status = FinancialTransactionStatus.Completed;
+            tx.ApprovedBy = request.ApproverUserId;
+            tx.ApprovedOn = DateTime.UtcNow;
+            tx.ModifiedTime = DateTime.UtcNow;
+            await _unitOfWork.Finance.AddApprovalLogAsync(CreateApprovalLog(tx, request, ApprovalDecision.Approved), ct);
+            await PostTransactionAsync(tx, request.ApproverUserId, ct);
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            return ToTransactionDto(tx);
+        }, cancellationToken);
     }
 
     public async Task<FinancialTransactionDto?> RejectTransactionAsync(string id, ApprovalDecisionDto request, CancellationToken cancellationToken = default)
     {
         var tx = await _unitOfWork.Finance.GetTransactionForUpdateAsync(id, cancellationToken);
         if (tx is null) return null;
+        if (tx.Status == FinancialTransactionStatus.Completed || tx.Status == FinancialTransactionStatus.Reversed)
+        {
+            throw new InvalidOperationException("Completed or reversed transactions cannot be rejected; create a reversal instead.");
+        }
         tx.Status = FinancialTransactionStatus.Rejected;
         tx.ApprovedBy = request.ApproverUserId;
         tx.ApprovedOn = DateTime.UtcNow;
@@ -785,6 +1046,70 @@ public sealed class FinanceService : IFinanceService
         await _unitOfWork.Finance.AddApprovalLogAsync(CreateApprovalLog(tx, request, ApprovalDecision.Rejected), cancellationToken);
         await _unitOfWork.SaveChangesAsync();
         return ToTransactionDto(tx);
+    }
+
+    public async Task<FinancialTransactionDto?> ReverseTransactionAsync(string id, string reason, string userId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(id)) throw new ArgumentException("Transaction id is required.");
+        if (string.IsNullOrWhiteSpace(reason)) throw new ArgumentException("Reversal reason is required.");
+
+        var actor = ResolveCurrentUserId(userId);
+        var trimmedReason = reason.Trim();
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var tx = await _unitOfWork.Finance.GetTransactionForUpdateAsync(id, ct);
+            if (tx is null) return null;
+            if (tx.Status == FinancialTransactionStatus.Reversed)
+            {
+                throw new InvalidOperationException("Financial transaction has already been reversed.");
+            }
+            if (tx.Status != FinancialTransactionStatus.Completed)
+            {
+                throw new InvalidOperationException("Only completed financial transactions can be reversed.");
+            }
+
+            var reversalDate = DateTime.UtcNow;
+            await EnsureAccountingPeriodOpenAsync(tx.TenantId, reversalDate, ct);
+
+            string? reversalJournalId = null;
+            if (!string.IsNullOrEmpty(tx.JournalEntryId))
+            {
+                var reversalJournal = await ReverseJournalEntryCoreAsync(
+                    tx.JournalEntryId,
+                    trimmedReason,
+                    actor,
+                    reversalDate,
+                    exactFinanceAccountId: tx.FinanceAccountId,
+                    ct);
+                reversalJournalId = reversalJournal?.Id;
+            }
+            else
+            {
+                var financeAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(tx.FinanceAccountId, tx.TenantId, ct)
+                    ?? throw new KeyNotFoundException($"Finance account '{tx.FinanceAccountId}' was not found.");
+                var reversalSign = tx.Direction == FinanceTransactionDirection.Debit ? -1m : 1m;
+                ApplyAccountBalanceDelta(financeAccount, reversalSign * tx.Amount, tx.Currency);
+            }
+
+            tx.Status = FinancialTransactionStatus.Reversed;
+            tx.ModifiedTime = reversalDate;
+
+            await _unitOfWork.Finance.AddAuditLogAsync(new FinancialAuditLog
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = tx.TenantId,
+                EntityName = nameof(FinancialTransaction),
+                EntityId = tx.Id,
+                Action = "Reversed",
+                AfterJson = $"{{\"reversalJournalEntryId\":\"{EscapeJson(reversalJournalId ?? string.Empty)}\",\"reason\":\"{EscapeJson(trimmedReason)}\",\"userId\":\"{EscapeJson(actor)}\"}}",
+                CreatedTime = reversalDate,
+                ModifiedTime = reversalDate
+            }, ct);
+
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            return ToTransactionDto(tx);
+        }, cancellationToken);
     }
 
     public async Task<IReadOnlyList<FinancialApprovalLogDto>> GetApprovalLogsAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
@@ -865,14 +1190,17 @@ public sealed class FinanceService : IFinanceService
             nextDue = parsedDue;
         }
 
+        var billCurrency = FinanceMoney.ParseCurrency(request.Currency, FinanceCurrency.IRR);
+        var normalizedBillAmount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.Amount, billCurrency), billCurrency);
+
         var bill = new RecurringFinancialObligation
         {
             Id = Guid.NewGuid().ToString(),
             TenantId = tenantId,
             Name = request.Name.Trim(),
             Category = string.IsNullOrWhiteSpace(request.Category) ? "utility" : request.Category.Trim(),
-            Amount = Math.Round(request.Amount, 2),
-            Currency = FinanceCurrency.IRR,
+            Amount = normalizedBillAmount,
+            Currency = FinanceMoney.CanonicalCurrency,
             BranchId = string.IsNullOrWhiteSpace(request.BranchId) || request.BranchId == "all" ? null : request.BranchId,
             FinanceAccountId = accId,
             Cycle = billDto.Cycle,
@@ -912,7 +1240,14 @@ public sealed class FinanceService : IFinanceService
 
         if (!string.IsNullOrWhiteSpace(request.Name)) bill.Name = request.Name.Trim();
         if (!string.IsNullOrWhiteSpace(request.Category)) bill.Category = request.Category.Trim();
-        if (request.Amount.HasValue && request.Amount.Value > 0) bill.Amount = Math.Round(request.Amount.Value, 2);
+        if (request.Amount.HasValue && request.Amount.Value > 0)
+        {
+            var currency = !string.IsNullOrWhiteSpace(request.Currency)
+                ? FinanceMoney.ParseCurrency(request.Currency, bill.Currency)
+                : bill.Currency;
+            bill.Amount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.Amount.Value, currency), currency);
+            bill.Currency = FinanceMoney.CanonicalCurrency;
+        }
         if (!string.IsNullOrWhiteSpace(request.AccountId)) bill.FinanceAccountId = request.AccountId;
         if (request.BranchId != null) bill.BranchId = request.BranchId == "all" ? null : request.BranchId;
         if (request.AutoPay.HasValue) bill.AutoPay = request.AutoPay.Value;
@@ -984,60 +1319,66 @@ public sealed class FinanceService : IFinanceService
 
     public async Task<PayBillResultDto> PayBillAsync(string id, PayBillDto request, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
     {
-        var bill = await _unitOfWork.Finance.GetBillForUpdateAsync(id, tenantId, cancellationToken);
-        if (bill is null) throw new KeyNotFoundException($"Bill '{id}' was not found.");
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        await EnsureDefaultsForTenantAsync(normalizedTenantId, cancellationToken);
 
-        var accountId = string.IsNullOrWhiteSpace(request.AccountId) ? bill.FinanceAccountId : request.AccountId;
-        var account = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(accountId, tenantId, cancellationToken);
-        if (account is null) throw new KeyNotFoundException($"Finance account '{accountId}' was not found.");
-
-        DateTime paymentDate = DateTime.UtcNow;
-        if (!string.IsNullOrWhiteSpace(request.PaymentDate) && DateTime.TryParse(request.PaymentDate, out var pd))
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            paymentDate = pd;
-        }
+            var bill = await _unitOfWork.Finance.GetBillForUpdateAsync(id, normalizedTenantId, ct);
+            if (bill is null) throw new KeyNotFoundException($"Bill '{id}' was not found.");
 
-        // 1. Create Transaction
-        var tx = new FinancialTransaction
-        {
-            Id = Guid.NewGuid().ToString(),
-            TenantId = tenantId,
-            Code = await NextTransactionCodeAsync(tenantId, cancellationToken),
-            Status = FinancialTransactionStatus.Completed,
-            SourceDocumentType = FinanceSourceDocumentType.RecurringBill,
-            SourceDocumentId = bill.Id,
-            Direction = FinanceTransactionDirection.Credit,
-            Amount = bill.Amount,
-            Currency = bill.Currency,
-            PaymentMethod = FinancePaymentMethod.BankTransfer,
-            FinanceAccountId = account.Id,
-            BranchId = bill.BranchId,
-            Category = bill.Category,
-            CounterpartyName = bill.VendorName,
-            Description = !string.IsNullOrWhiteSpace(request.Note) ? request.Note : $"Payment for {bill.Name}",
-            TransactionDate = paymentDate,
-            IsAutomated = false,
-            CreatedTime = DateTime.UtcNow,
-            ModifiedTime = DateTime.UtcNow
-        };
-        await _unitOfWork.Finance.AddTransactionAsync(tx, cancellationToken);
+            var accountId = string.IsNullOrWhiteSpace(request.AccountId) ? bill.FinanceAccountId : request.AccountId;
+            var account = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(accountId, normalizedTenantId, ct);
+            if (account is null) throw new KeyNotFoundException($"Finance account '{accountId}' was not found.");
 
-        // 2. Post Journal Entry (Debit: Bill Expense "5200", Credit: Account LedgerAccount)
-        await PostTransactionAsync(tx, null, 0, cancellationToken);
+            var paymentDate = DateTime.UtcNow;
+            if (!string.IsNullOrWhiteSpace(request.PaymentDate) && DateTime.TryParse(request.PaymentDate, out var pd))
+            {
+                paymentDate = pd;
+            }
 
-        // 3. Advance Next Due Date
-        bill.NextDueDate = bill.Cycle switch
-        {
-            RecurrenceCycle.Weekly => bill.NextDueDate.AddDays(7),
-            RecurrenceCycle.Monthly => bill.NextDueDate.AddMonths(1),
-            RecurrenceCycle.Quarterly => bill.NextDueDate.AddMonths(3),
-            RecurrenceCycle.Yearly => bill.NextDueDate.AddYears(1),
-            _ => bill.NextDueDate.AddMonths(1)
-        };
-        bill.ModifiedTime = DateTime.UtcNow;
+            await EnsureAccountingPeriodOpenAsync(normalizedTenantId, paymentDate, ct);
 
-        await _unitOfWork.SaveChangesAsync();
-        return new PayBillResultDto { Success = true, TransactionId = tx.Id };
+            var now = DateTime.UtcNow;
+            var tx = new FinancialTransaction
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = normalizedTenantId,
+                Code = await NextTransactionCodeAsync(normalizedTenantId, ct),
+                Status = FinancialTransactionStatus.Completed,
+                SourceDocumentType = FinanceSourceDocumentType.RecurringBill,
+                SourceDocumentId = bill.Id,
+                Direction = FinanceTransactionDirection.Credit,
+                Amount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(bill.Amount, bill.Currency), bill.Currency),
+                Currency = FinanceMoney.CanonicalCurrency,
+                PaymentMethod = FinancePaymentMethod.BankTransfer,
+                FinanceAccountId = account.Id,
+                BranchId = bill.BranchId ?? account.BranchId,
+                Category = bill.Category,
+                CounterpartyName = bill.VendorName,
+                Description = !string.IsNullOrWhiteSpace(request.Note) ? request.Note : $"Payment for {bill.Name}",
+                TransactionDate = paymentDate,
+                IsAutomated = false,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+            await _unitOfWork.Finance.AddTransactionAsync(tx, ct);
+
+            await PostTransactionAsync(tx, null, ct);
+
+            bill.NextDueDate = bill.Cycle switch
+            {
+                RecurrenceCycle.Weekly => bill.NextDueDate.AddDays(7),
+                RecurrenceCycle.Monthly => bill.NextDueDate.AddMonths(1),
+                RecurrenceCycle.Quarterly => bill.NextDueDate.AddMonths(3),
+                RecurrenceCycle.Yearly => bill.NextDueDate.AddYears(1),
+                _ => bill.NextDueDate.AddMonths(1)
+            };
+            bill.ModifiedTime = now;
+
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            return new PayBillResultDto { Success = true, TransactionId = tx.Id };
+        }, cancellationToken);
     }
 
     // Payroll
@@ -1112,9 +1453,13 @@ public sealed class FinanceService : IFinanceService
             await _unitOfWork.Finance.AddPayrollRunAsync(run, cancellationToken);
         }
 
-        var bonus = request.Bonus ?? 0m;
-        var deductions = request.Deductions ?? 0m;
-        var netPay = request.NetPay ?? Math.Max(0m, request.BaseSalary + bonus - deductions);
+        var inputCurrency = FinanceMoney.ParseCurrency(request.Currency, FinanceCurrency.IRR);
+        var normalizedBaseSalary = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.BaseSalary, inputCurrency), inputCurrency);
+        var bonus = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.Bonus ?? 0m, inputCurrency), inputCurrency);
+        var deductions = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.Deductions ?? 0m, inputCurrency), inputCurrency);
+        var netPay = request.NetPay.HasValue
+            ? FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.NetPay.Value, inputCurrency), inputCurrency)
+            : Math.Max(0m, normalizedBaseSalary + bonus - deductions);
 
         var line = new PayrollLine
         {
@@ -1124,10 +1469,10 @@ public sealed class FinanceService : IFinanceService
             EmployeeName = request.EmployeeName.Trim(),
             Position = request.Position?.Trim(),
             BranchId = run.BranchId,
-            BaseSalary = Math.Round(request.BaseSalary, 2),
-            Bonus = Math.Round(bonus, 2),
-            Deductions = Math.Round(deductions, 2),
-            NetPay = Math.Round(netPay, 2),
+            BaseSalary = normalizedBaseSalary,
+            Bonus = bonus,
+            Deductions = deductions,
+            NetPay = netPay,
             CreatedTime = DateTime.UtcNow,
             ModifiedTime = DateTime.UtcNow
         };
@@ -1154,58 +1499,77 @@ public sealed class FinanceService : IFinanceService
 
     public async Task<PayBillResultDto> PayPayrollEntryAsync(string id, PayPayrollEntryDto request, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
     {
-        var line = await _unitOfWork.Finance.GetPayrollLineForUpdateAsync(id, cancellationToken);
-        if (line is null) throw new KeyNotFoundException($"Payroll entry '{id}' was not found.");
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        await EnsureDefaultsForTenantAsync(normalizedTenantId, cancellationToken);
 
-        var run = await _unitOfWork.Finance.GetPayrollRunForUpdateAsync(line.PayrollRunId, tenantId, cancellationToken);
-        if (run is null) throw new KeyNotFoundException($"Payroll run for '{id}' was not found.");
-
-        var account = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.AccountId, tenantId, cancellationToken);
-        if (account is null) throw new KeyNotFoundException($"Finance account '{request.AccountId}' was not found.");
-
-        // 1. Transaction
-        var tx = new FinancialTransaction
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            Id = Guid.NewGuid().ToString(),
-            TenantId = tenantId,
-            Code = await NextTransactionCodeAsync(tenantId, cancellationToken),
-            Status = FinancialTransactionStatus.Completed,
-            SourceDocumentType = FinanceSourceDocumentType.Payroll,
-            SourceDocumentId = line.Id,
-            Direction = FinanceTransactionDirection.Credit,
-            Amount = line.NetPay,
-            Currency = run.Currency,
-            PaymentMethod = FinancePaymentMethod.BankTransfer,
-            FinanceAccountId = account.Id,
-            BranchId = line.BranchId,
-            Category = "Salary",
-            CounterpartyName = line.EmployeeName,
-            Description = !string.IsNullOrWhiteSpace(request.Note) ? request.Note : $"Payroll payment to {line.EmployeeName}",
-            TransactionDate = DateTime.UtcNow,
-            IsAutomated = false,
-            CreatedTime = DateTime.UtcNow,
-            ModifiedTime = DateTime.UtcNow
-        };
-        await _unitOfWork.Finance.AddTransactionAsync(tx, cancellationToken);
+            var line = await _unitOfWork.Finance.GetPayrollLineForUpdateAsync(id, ct);
+            if (line is null) throw new KeyNotFoundException($"Payroll entry '{id}' was not found.");
 
-        // 2. Journal Entry
-        await PostTransactionAsync(tx, null, 0, cancellationToken);
+            var run = await _unitOfWork.Finance.GetPayrollRunForUpdateAsync(line.PayrollRunId, normalizedTenantId, ct);
+            if (run is null) throw new KeyNotFoundException($"Payroll run for '{id}' was not found.");
 
-        // 3. Mark Run as Paid if all lines are paid
-        var remainingUnpaidLines = await _unitOfWork.Finance.PayrollLines
-            .Where(l => l.PayrollRunId == run.Id && l.Id != line.Id && !l.IsDeleted &&
-                        !_unitOfWork.Finance.FinancialTransactions.Any(t => t.SourceDocumentType == FinanceSourceDocumentType.Payroll && t.SourceDocumentId == l.Id && t.Status == FinancialTransactionStatus.Completed))
-            .AnyAsync(cancellationToken);
+            var account = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.AccountId, normalizedTenantId, ct);
+            if (account is null) throw new KeyNotFoundException($"Finance account '{request.AccountId}' was not found.");
 
-        if (!remainingUnpaidLines)
-        {
-            run.Status = PayrollRunStatus.Paid;
-            run.PaidOn = DateTime.UtcNow;
-            run.ModifiedTime = DateTime.UtcNow;
-        }
+            var alreadyPaid = await _unitOfWork.Finance.FinancialTransactions.AnyAsync(
+                t => t.TenantId == normalizedTenantId
+                     && t.SourceDocumentType == FinanceSourceDocumentType.Payroll
+                     && t.SourceDocumentId == line.Id
+                     && t.Status == FinancialTransactionStatus.Completed
+                     && !t.IsDeleted,
+                ct);
+            if (alreadyPaid)
+            {
+                throw new InvalidOperationException($"Payroll entry '{line.Id}' has already been paid.");
+            }
 
-        await _unitOfWork.SaveChangesAsync();
-        return new PayBillResultDto { Success = true, TransactionId = tx.Id };
+            var paymentDate = DateTime.UtcNow;
+            await EnsureAccountingPeriodOpenAsync(normalizedTenantId, paymentDate, ct);
+
+            var tx = new FinancialTransaction
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = normalizedTenantId,
+                Code = await NextTransactionCodeAsync(normalizedTenantId, ct),
+                Status = FinancialTransactionStatus.Completed,
+                SourceDocumentType = FinanceSourceDocumentType.Payroll,
+                SourceDocumentId = line.Id,
+                IdempotencyKey = $"payroll:{line.Id}",
+                Direction = FinanceTransactionDirection.Credit,
+                Amount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(line.NetPay, run.Currency), run.Currency),
+                Currency = FinanceMoney.CanonicalCurrency,
+                PaymentMethod = FinancePaymentMethod.BankTransfer,
+                FinanceAccountId = account.Id,
+                BranchId = line.BranchId ?? account.BranchId,
+                Category = "Salary",
+                CounterpartyName = line.EmployeeName,
+                Description = !string.IsNullOrWhiteSpace(request.Note) ? request.Note : $"Payroll payment to {line.EmployeeName}",
+                TransactionDate = paymentDate,
+                IsAutomated = false,
+                CreatedTime = paymentDate,
+                ModifiedTime = paymentDate
+            };
+            await _unitOfWork.Finance.AddTransactionAsync(tx, ct);
+
+            await PostTransactionAsync(tx, null, ct);
+
+            var remainingUnpaidLines = await _unitOfWork.Finance.PayrollLines
+                .Where(l => l.PayrollRunId == run.Id && l.Id != line.Id && !l.IsDeleted &&
+                            !_unitOfWork.Finance.FinancialTransactions.Any(t => t.TenantId == normalizedTenantId && t.SourceDocumentType == FinanceSourceDocumentType.Payroll && t.SourceDocumentId == l.Id && t.Status == FinancialTransactionStatus.Completed && !t.IsDeleted))
+                .AnyAsync(ct);
+
+            if (!remainingUnpaidLines)
+            {
+                run.Status = PayrollRunStatus.Paid;
+                run.PaidOn = paymentDate;
+                run.ModifiedTime = paymentDate;
+            }
+
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            return new PayBillResultDto { Success = true, TransactionId = tx.Id };
+        }, cancellationToken);
     }
 
     public async Task<RunPayrollCycleResultDto> RunPayrollCycleAsync(RunPayrollCycleDto request, CancellationToken cancellationToken = default)
@@ -1215,75 +1579,85 @@ public sealed class FinanceService : IFinanceService
         var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
         await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
 
-        var account = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.AccountId, tenantId, cancellationToken);
-        if (account is null) throw new KeyNotFoundException($"Finance account '{request.AccountId}' was not found.");
-
-        var branchId = string.IsNullOrWhiteSpace(request.BranchId) || request.BranchId == "all" ? null : request.BranchId;
-
-        var runs = await _unitOfWork.Finance.PayrollRuns
-            .AsTracking()
-            .Where(r => r.TenantId == tenantId && r.PeriodCode == request.Period && (branchId == null || r.BranchId == branchId) && !r.IsDeleted)
-            .ToListAsync(cancellationToken);
-
-        int processed = 0;
-        decimal totalAmount = 0m;
-
-        foreach (var run in runs)
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            var lines = await _unitOfWork.Finance.PayrollLines
-                .Where(l => l.PayrollRunId == run.Id && !l.IsDeleted)
-                .ToListAsync(cancellationToken);
+            var paymentDate = DateTime.UtcNow;
+            await EnsureAccountingPeriodOpenAsync(tenantId, paymentDate, ct);
 
-            var alreadyPaidLineIds = await _unitOfWork.Finance.FinancialTransactions
+            var account = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.AccountId, tenantId, ct);
+            if (account is null) throw new KeyNotFoundException($"Finance account '{request.AccountId}' was not found.");
+
+            var branchId = string.IsNullOrWhiteSpace(request.BranchId) || request.BranchId == "all" ? null : request.BranchId;
+
+            var runs = await _unitOfWork.Finance.PayrollRuns
+                .AsTracking()
+                .Where(r => r.TenantId == tenantId && r.PeriodCode == request.Period && (branchId == null || r.BranchId == branchId) && !r.IsDeleted)
+                .ToListAsync(ct);
+
+            var alreadyPaidLineIds = (await _unitOfWork.Finance.FinancialTransactions
                 .Where(t => t.TenantId == tenantId && t.SourceDocumentType == FinanceSourceDocumentType.Payroll && t.SourceDocumentId != null && t.Status == FinancialTransactionStatus.Completed && !t.IsDeleted)
                 .Select(t => t.SourceDocumentId!)
-                .ToListAsync(cancellationToken);
+                .ToListAsync(ct))
+                .ToHashSet(StringComparer.Ordinal);
 
-            var unpaidLines = lines.Where(l => !alreadyPaidLineIds.Contains(l.Id)).ToList();
+            int processed = 0;
+            decimal totalAmount = 0m;
 
-            foreach (var line in unpaidLines)
+            foreach (var run in runs)
             {
-                var tx = new FinancialTransaction
-                {
-                    Id = Guid.NewGuid().ToString(),
-                    TenantId = tenantId,
-                    Code = await NextTransactionCodeAsync(tenantId, cancellationToken, processed),
-                    Status = FinancialTransactionStatus.Completed,
-                    SourceDocumentType = FinanceSourceDocumentType.Payroll,
-                    SourceDocumentId = line.Id,
-                    Direction = FinanceTransactionDirection.Credit,
-                    Amount = line.NetPay,
-                    Currency = run.Currency,
-                    PaymentMethod = FinancePaymentMethod.BankTransfer,
-                    FinanceAccountId = account.Id,
-                    BranchId = line.BranchId,
-                    Category = "Salary",
-                    CounterpartyName = line.EmployeeName,
-                    Description = $"Payroll cycle {request.Period} payment to {line.EmployeeName}",
-                    TransactionDate = DateTime.UtcNow,
-                    IsAutomated = true,
-                    CreatedTime = DateTime.UtcNow,
-                    ModifiedTime = DateTime.UtcNow
-                };
-                await _unitOfWork.Finance.AddTransactionAsync(tx, cancellationToken);
-                await PostTransactionAsync(tx, null, processed, cancellationToken);
+                var lines = await _unitOfWork.Finance.PayrollLines
+                    .Where(l => l.PayrollRunId == run.Id && !l.IsDeleted)
+                    .ToListAsync(ct);
 
-                processed++;
-                totalAmount += line.NetPay;
+                var unpaidLines = lines.Where(l => !alreadyPaidLineIds.Contains(l.Id)).ToList();
+
+                foreach (var line in unpaidLines)
+                {
+                    var amount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(line.NetPay, run.Currency), run.Currency);
+                    var tx = new FinancialTransaction
+                    {
+                        Id = Guid.NewGuid().ToString(),
+                        TenantId = tenantId,
+                        Code = await NextTransactionCodeAsync(tenantId, ct),
+                        Status = FinancialTransactionStatus.Completed,
+                        SourceDocumentType = FinanceSourceDocumentType.Payroll,
+                        SourceDocumentId = line.Id,
+                        IdempotencyKey = $"payroll:{line.Id}",
+                        Direction = FinanceTransactionDirection.Credit,
+                        Amount = amount,
+                        Currency = FinanceMoney.CanonicalCurrency,
+                        PaymentMethod = FinancePaymentMethod.BankTransfer,
+                        FinanceAccountId = account.Id,
+                        BranchId = line.BranchId ?? account.BranchId,
+                        Category = "Salary",
+                        CounterpartyName = line.EmployeeName,
+                        Description = $"Payroll cycle {request.Period} payment to {line.EmployeeName}",
+                        TransactionDate = paymentDate,
+                        IsAutomated = true,
+                        CreatedTime = paymentDate,
+                        ModifiedTime = paymentDate
+                    };
+                    await _unitOfWork.Finance.AddTransactionAsync(tx, ct);
+                    await PostTransactionAsync(tx, null, ct);
+                    alreadyPaidLineIds.Add(line.Id);
+
+                    processed++;
+                    totalAmount += amount;
+                }
+
+                run.Status = PayrollRunStatus.Paid;
+                run.PaidOn = paymentDate;
+                run.ModifiedTime = paymentDate;
             }
 
-            run.Status = PayrollRunStatus.Paid;
-            run.PaidOn = DateTime.UtcNow;
-            run.ModifiedTime = DateTime.UtcNow;
-        }
-
-        await _unitOfWork.SaveChangesAsync();
-        return new RunPayrollCycleResultDto
-        {
-            Success = true,
-            ProcessedCount = processed,
-            TotalAmount = totalAmount
-        };
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            return new RunPayrollCycleResultDto
+            {
+                Success = true,
+                ProcessedCount = processed,
+                TotalAmount = totalAmount
+            };
+        }, cancellationToken);
     }
 
     // Overview & Reports
@@ -1295,8 +1669,15 @@ public sealed class FinanceService : IFinanceService
             tx = tx.Where(x => x.BranchId == branchId);
         }
 
-        var income = await tx.Where(x => x.Direction == FinanceTransactionDirection.Debit).SumAsync(x => x.Amount, cancellationToken);
-        var expense = await tx.Where(x => x.Direction == FinanceTransactionDirection.Credit).SumAsync(x => x.Amount, cancellationToken);
+        var grossIncome = await tx
+            .Where(x => x.Direction == FinanceTransactionDirection.Debit && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund)
+            .SumAsync(x => x.Amount, cancellationToken);
+        var refunds = await tx
+            .Where(x => x.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund && x.Direction == FinanceTransactionDirection.Credit)
+            .SumAsync(x => x.Amount, cancellationToken);
+        var expense = await tx
+            .Where(x => x.Direction == FinanceTransactionDirection.Credit && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund)
+            .SumAsync(x => x.Amount, cancellationToken);
 
         var pending = _unitOfWork.Finance.FinancialTransactions.Where(x => x.TenantId == tenantId && x.Status == FinancialTransactionStatus.PendingApproval && !x.IsDeleted);
         if (!string.IsNullOrWhiteSpace(branchId) && branchId != "all")
@@ -1310,16 +1691,31 @@ public sealed class FinanceService : IFinanceService
             accountsQuery = accountsQuery.Where(x => x.BranchId == branchId);
         }
 
+        var accountBalances = await accountsQuery
+            .Select(x => new { x.CurrentBalance, x.Currency })
+            .ToListAsync(cancellationToken);
+        var cashOnHand = accountBalances.Sum(a =>
+            a.Currency is FinanceCurrency.IRR or FinanceCurrency.IRT
+                ? FinanceMoney.ToCanonical(a.CurrentBalance, a.Currency)
+                : 0m);
+
+        var scheduledQuery = _unitOfWork.Finance.FinancialTransactions
+            .Where(x => x.TenantId == tenantId && x.Status == FinancialTransactionStatus.Scheduled && !x.IsDeleted);
+        if (!string.IsNullOrWhiteSpace(branchId) && branchId != "all")
+        {
+            scheduledQuery = scheduledQuery.Where(x => x.BranchId == branchId);
+        }
+
         return new FinanceOverviewDto
         {
-            TotalIncome = income,
+            TotalIncome = grossIncome - refunds,
             TotalExpense = expense,
-            CashOnHand = await accountsQuery.SumAsync(x => x.CurrentBalance, cancellationToken),
+            CashOnHand = cashOnHand,
             PendingApprovals = await pending.CountAsync(cancellationToken),
             PendingApprovalAmount = await pending.SumAsync(x => x.Amount, cancellationToken),
-            ScheduledPayments = await _unitOfWork.Finance.FinancialTransactions.CountAsync(x => x.TenantId == tenantId && x.Status == FinancialTransactionStatus.Scheduled && !x.IsDeleted && (branchId == null || x.BranchId == branchId), cancellationToken),
+            ScheduledPayments = await scheduledQuery.CountAsync(cancellationToken),
             BranchCount = await _unitOfWork.Finance.FinanceBranches.CountAsync(x => x.TenantId == tenantId && x.IsActive && !x.IsDeleted, cancellationToken),
-            Currency = FinanceCurrency.IRR
+            Currency = FinanceMoney.CanonicalCurrency
         };
     }
 
@@ -1368,8 +1764,9 @@ public sealed class FinanceService : IFinanceService
             .Select(g => new
             {
                 BranchId = g.Key,
-                Income = g.Where(x => x.Direction == FinanceTransactionDirection.Debit).Sum(x => x.Amount),
-                Expense = g.Where(x => x.Direction == FinanceTransactionDirection.Credit).Sum(x => x.Amount)
+                GrossIncome = g.Where(x => x.Direction == FinanceTransactionDirection.Debit && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund).Sum(x => x.Amount),
+                Refunds = g.Where(x => x.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund && x.Direction == FinanceTransactionDirection.Credit).Sum(x => x.Amount),
+                Expense = g.Where(x => x.Direction == FinanceTransactionDirection.Credit && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund).Sum(x => x.Amount)
             })
             .ToListAsync(cancellationToken);
 
@@ -1380,7 +1777,7 @@ public sealed class FinanceService : IFinanceService
             {
                 BranchId = branch.Id,
                 BranchName = branch.Name,
-                Income = row?.Income ?? 0m,
+                Income = (row?.GrossIncome ?? 0m) - (row?.Refunds ?? 0m),
                 Expense = row?.Expense ?? 0m
             };
         }).ToList();
@@ -1398,56 +1795,345 @@ public sealed class FinanceService : IFinanceService
         var requestList = requests?.ToList() ?? new List<RecordOrderFinanceDto>();
         if (requestList.Count == 0) return Array.Empty<FinancialTransactionDto>();
 
-        foreach (var tenantId in requestList
+        var tenantIds = requestList
             .Select(r => string.IsNullOrWhiteSpace(r.TenantId) ? FinanceDefaults.TenantId : r.TenantId.Trim())
-            .Distinct(StringComparer.Ordinal))
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        foreach (var tenantId in tenantIds)
         {
             await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
         }
 
-        var results = new List<FinancialTransactionDto>();
-        var orderIds = requestList.Select(r => r.OrderId).Distinct().ToList();
-        var ordersDict = new Dictionary<string, Order>();
-
-        foreach (var orderId in orderIds)
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
-            if (string.IsNullOrWhiteSpace(orderId)) throw new ArgumentException("Order id is required.");
-            var order = await _unitOfWork.Orders.GetOrderWithItemsAsync(orderId)
-                ?? throw new KeyNotFoundException($"Order {orderId} was not found.");
-            if (order.IsDeleted) throw new KeyNotFoundException($"Order {orderId} was not found.");
-            if (order.TotalAmount <= 0m) throw new InvalidOperationException("Cannot post a zero or negative order total.");
-            ordersDict[orderId] = order;
-        }
+            var results = new List<FinancialTransactionDto>(requestList.Count);
+            var ordersDict = new Dictionary<string, Order>(StringComparer.Ordinal);
+            var existingPaidByKey = new Dictionary<(string TenantId, string OrderId), decimal>();
+            var batchPaidByKey = new Dictionary<(string TenantId, string OrderId), decimal>();
+            var seenIdempotencyKeys = new Dictionary<(string TenantId, string Key), FinancialTransactionDto>();
+            var seenPaymentKeys = new Dictionary<(string TenantId, string OrderId, string PaymentId), FinancialTransactionDto>();
+            var createdAny = false;
 
-        for (int i = 0; i < requestList.Count; i++)
-        {
-            var request = requestList[i];
-            var order = ordersDict[request.OrderId];
-            var createDto = new CreateFinancialTransactionDto
+            foreach (var orderId in requestList.Select(r => r.OrderId).Distinct(StringComparer.Ordinal))
             {
-                TenantId = request.TenantId,
-                SourceDocumentType = FinanceSourceDocumentType.SalesOrder,
-                SourceDocumentId = order.Id,
-                Direction = FinanceTransactionDirection.Debit,
-                Amount = order.TotalAmount,
-                Currency = FinanceCurrency.IRR,
-                PaymentMethod = request.PaymentMethod,
-                FinanceAccountId = request.FinanceAccountId,
-                BranchId = request.BranchId,
-                Category = "Sales",
-                CounterpartyId = request.CounterpartyId ?? order.CustomerId,
-                CounterpartyName = request.CounterpartyName,
-                Description = $"Sales order {order.Id}",
-                TransactionDate = order.PaymentDate ?? DateTime.UtcNow,
-                AutoPost = true
-            };
+                if (string.IsNullOrWhiteSpace(orderId)) throw new ArgumentException("Order id is required.");
+                var order = await _unitOfWork.Orders.GetOrderWithItemsAsync(orderId)
+                    ?? throw new KeyNotFoundException($"Order {orderId} was not found.");
+                if (order.IsDeleted) throw new KeyNotFoundException($"Order {orderId} was not found.");
+                ordersDict[orderId] = order;
+            }
 
-            var tx = await BuildAndPostTransactionAsync(createDto, i, cancellationToken);
-            results.Add(ToTransactionDto(tx));
+            foreach (var request in requestList)
+            {
+                var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+                var order = ordersDict[request.OrderId];
+                var paymentId = NormalizeOptional(request.PaymentId);
+                var idempotencyKey = NormalizeOptional(request.IdempotencyKey);
+
+                if (idempotencyKey is not null && seenIdempotencyKeys.TryGetValue((tenantId, idempotencyKey), out var batchDupByKey))
+                {
+                    results.Add(batchDupByKey);
+                    continue;
+                }
+                if (paymentId is not null && seenPaymentKeys.TryGetValue((tenantId, order.Id, paymentId), out var batchDupByPayment))
+                {
+                    results.Add(batchDupByPayment);
+                    continue;
+                }
+
+                var existing = await FindExistingTransactionByIdempotencyAsync(
+                    tenantId,
+                    idempotencyKey,
+                    FinanceSourceDocumentType.SalesOrder,
+                    order.Id,
+                    paymentId,
+                    ct);
+                if (existing is not null)
+                {
+                    var existingDto = ToTransactionDto(existing);
+                    if (idempotencyKey is not null) seenIdempotencyKeys[(tenantId, idempotencyKey)] = existingDto;
+                    if (paymentId is not null) seenPaymentKeys[(tenantId, order.Id, paymentId)] = existingDto;
+                    results.Add(existingDto);
+                    continue;
+                }
+
+                var normalizedAmount = FinanceMoney.Normalize(request.Amount, request.Currency);
+                if (normalizedAmount <= 0m)
+                {
+                    throw new ArgumentException($"Payment amount for order '{order.Id}' must be greater than zero.");
+                }
+                var canonicalAmount = FinanceMoney.ToCanonical(normalizedAmount, request.Currency);
+
+                var orderFinalAmount = FinanceMoney.Normalize(order.FinalAmount, FinanceMoney.CanonicalCurrency);
+                if (orderFinalAmount <= 0m)
+                {
+                    throw new InvalidOperationException("Cannot post a zero or negative order total.");
+                }
+
+                var orderKey = (tenantId, order.Id);
+                if (!existingPaidByKey.TryGetValue(orderKey, out var existingPaid))
+                {
+                    existingPaid = await _unitOfWork.Finance.FinancialTransactions
+                        .Where(x => x.TenantId == tenantId
+                                    && x.SourceDocumentType == FinanceSourceDocumentType.SalesOrder
+                                    && x.SourceDocumentId == order.Id
+                                    && x.Status == FinancialTransactionStatus.Completed
+                                    && !x.IsDeleted)
+                        .SumAsync(x => x.Amount, ct);
+                    existingPaidByKey[orderKey] = existingPaid;
+                }
+
+                var newTotalForOrder = batchPaidByKey.GetValueOrDefault(orderKey) + canonicalAmount;
+                if (existingPaid + newTotalForOrder > orderFinalAmount)
+                {
+                    throw new InvalidOperationException(
+                        $"Total completed payments ({existingPaid + newTotalForOrder}) for order '{order.Id}' would exceed order final amount ({orderFinalAmount}).");
+                }
+
+                batchPaidByKey[orderKey] = newTotalForOrder;
+
+                var createDto = new CreateFinancialTransactionDto
+                {
+                    TenantId = tenantId,
+                    SourceDocumentType = FinanceSourceDocumentType.SalesOrder,
+                    SourceDocumentId = order.Id,
+                    PaymentId = paymentId,
+                    IdempotencyKey = idempotencyKey,
+                    Direction = FinanceTransactionDirection.Debit,
+                    Amount = canonicalAmount,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    PaymentMethod = request.PaymentMethod,
+                    FinanceAccountId = request.FinanceAccountId,
+                    BranchId = request.BranchId,
+                    Category = "Sales",
+                    CounterpartyId = request.CounterpartyId ?? order.CustomerId,
+                    CounterpartyName = request.CounterpartyName,
+                    Description = $"Sales order {order.Id}",
+                    TransactionDate = order.PaymentDate ?? DateTime.UtcNow,
+                    AutoPost = true
+                };
+
+                var tx = await BuildAndPostTransactionAsync(createDto, ct);
+                var dto = ToTransactionDto(tx);
+                if (idempotencyKey is not null) seenIdempotencyKeys[(tenantId, idempotencyKey)] = dto;
+                if (paymentId is not null) seenPaymentKeys[(tenantId, order.Id, paymentId)] = dto;
+                results.Add(dto);
+                createdAny = true;
+            }
+
+            if (createdAny)
+            {
+                await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            }
+
+            return results;
+        }, cancellationToken);
+    }
+
+    public async Task<IReadOnlyList<FinancialTransactionDto>> RecordOrderRefundsAsync(IEnumerable<RecordOrderRefundDto> requests, CancellationToken cancellationToken = default)
+    {
+        var requestList = requests?.ToList() ?? new List<RecordOrderRefundDto>();
+        if (requestList.Count == 0) return Array.Empty<FinancialTransactionDto>();
+
+        var tenantIds = requestList
+            .Select(r => string.IsNullOrWhiteSpace(r.TenantId) ? FinanceDefaults.TenantId : r.TenantId.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+        foreach (var tenantId in tenantIds)
+        {
+            await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
         }
 
-        await _unitOfWork.SaveChangesAsync();
-        return results;
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var results = new List<FinancialTransactionDto>(requestList.Count);
+            var ordersDict = new Dictionary<string, Order>(StringComparer.Ordinal);
+            var existingRefundedByKey = new Dictionary<(string TenantId, string OrderId), decimal>();
+            var batchRefundedByKey = new Dictionary<(string TenantId, string OrderId), decimal>();
+            var seenIdempotencyKeys = new Dictionary<(string TenantId, string Key), FinancialTransactionDto>();
+            var seenPaymentKeys = new Dictionary<(string TenantId, string OrderId, string PaymentId), FinancialTransactionDto>();
+            var createdAny = false;
+
+            foreach (var orderId in requestList.Select(r => r.OrderId).Distinct(StringComparer.Ordinal))
+            {
+                if (string.IsNullOrWhiteSpace(orderId)) throw new ArgumentException("Order id is required.");
+                var order = await _unitOfWork.Orders.GetOrderWithItemsAsync(orderId)
+                    ?? throw new KeyNotFoundException($"Order {orderId} was not found.");
+                if (order.IsDeleted) throw new KeyNotFoundException($"Order {orderId} was not found.");
+                ordersDict[orderId] = order;
+            }
+
+            foreach (var request in requestList)
+            {
+                var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+                var order = ordersDict[request.OrderId];
+                var paymentId = NormalizeOptional(request.PaymentId);
+                var idempotencyKey = NormalizeOptional(request.IdempotencyKey);
+
+                if (idempotencyKey is not null && seenIdempotencyKeys.TryGetValue((tenantId, idempotencyKey), out var batchDupByKey))
+                {
+                    results.Add(batchDupByKey);
+                    continue;
+                }
+                if (paymentId is not null && seenPaymentKeys.TryGetValue((tenantId, order.Id, paymentId), out var batchDupByPayment))
+                {
+                    results.Add(batchDupByPayment);
+                    continue;
+                }
+
+                var existing = await FindExistingTransactionByIdempotencyAsync(
+                    tenantId,
+                    idempotencyKey,
+                    FinanceSourceDocumentType.CustomerRefund,
+                    order.Id,
+                    paymentId,
+                    ct);
+                if (existing is not null)
+                {
+                    var existingDto = ToTransactionDto(existing);
+                    if (idempotencyKey is not null) seenIdempotencyKeys[(tenantId, idempotencyKey)] = existingDto;
+                    if (paymentId is not null) seenPaymentKeys[(tenantId, order.Id, paymentId)] = existingDto;
+                    results.Add(existingDto);
+                    continue;
+                }
+
+                var normalizedAmount = FinanceMoney.Normalize(request.Amount, request.Currency);
+                if (normalizedAmount <= 0m)
+                {
+                    throw new ArgumentException($"Refund amount for order '{order.Id}' must be greater than zero.");
+                }
+                var canonicalAmount = FinanceMoney.ToCanonical(normalizedAmount, request.Currency);
+
+                var orderFinalAmount = FinanceMoney.Normalize(order.FinalAmount, FinanceMoney.CanonicalCurrency);
+                if (orderFinalAmount <= 0m)
+                {
+                    throw new InvalidOperationException("Cannot refund a zero or negative order total.");
+                }
+
+                var orderKey = (tenantId, order.Id);
+                if (!existingRefundedByKey.TryGetValue(orderKey, out var existingRefunded))
+                {
+                    existingRefunded = await _unitOfWork.Finance.FinancialTransactions
+                        .Where(x => x.TenantId == tenantId
+                                    && x.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund
+                                    && x.SourceDocumentId == order.Id
+                                    && x.Status == FinancialTransactionStatus.Completed
+                                    && !x.IsDeleted)
+                        .SumAsync(x => x.Amount, ct);
+                    existingRefundedByKey[orderKey] = existingRefunded;
+                }
+
+                var newRefundTotalForOrder = batchRefundedByKey.GetValueOrDefault(orderKey) + canonicalAmount;
+                if (existingRefunded + newRefundTotalForOrder > orderFinalAmount)
+                {
+                    throw new InvalidOperationException(
+                        $"Total refunds ({existingRefunded + newRefundTotalForOrder}) for order '{order.Id}' would exceed order final amount ({orderFinalAmount}).");
+                }
+
+                batchRefundedByKey[orderKey] = newRefundTotalForOrder;
+
+                var createDto = new CreateFinancialTransactionDto
+                {
+                    TenantId = tenantId,
+                    SourceDocumentType = FinanceSourceDocumentType.CustomerRefund,
+                    SourceDocumentId = order.Id,
+                    PaymentId = paymentId,
+                    IdempotencyKey = idempotencyKey,
+                    Direction = FinanceTransactionDirection.Credit,
+                    Amount = canonicalAmount,
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    PaymentMethod = request.PaymentMethod,
+                    FinanceAccountId = request.FinanceAccountId,
+                    BranchId = request.BranchId,
+                    Category = "Sales Returns & Allowances",
+                    CounterpartyId = request.CounterpartyId ?? order.CustomerId,
+                    CounterpartyName = request.CounterpartyName,
+                    Description = string.IsNullOrWhiteSpace(request.Description) ? $"Customer refund for order {order.Id}" : request.Description.Trim(),
+                    TransactionDate = request.RefundDate ?? DateTime.UtcNow,
+                    AutoPost = true
+                };
+
+                var tx = await BuildAndPostTransactionAsync(createDto, ct);
+                var dto = ToTransactionDto(tx);
+                if (idempotencyKey is not null) seenIdempotencyKeys[(tenantId, idempotencyKey)] = dto;
+                if (paymentId is not null) seenPaymentKeys[(tenantId, order.Id, paymentId)] = dto;
+                results.Add(dto);
+                createdAny = true;
+            }
+
+            if (createdAny)
+            {
+                await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+            }
+
+            return results;
+        }, cancellationToken);
+    }
+
+    public Task<JournalEntryDto?> RecordInventoryCogsAsync(RecordInventoryCogsDto request, CancellationToken cancellationToken = default) =>
+        RecordInventoryCogsInternalAsync(request, isReversal: false, cancellationToken);
+
+    public Task<JournalEntryDto?> RecordInventoryCogsReversalAsync(RecordInventoryCogsDto request, CancellationToken cancellationToken = default) =>
+        RecordInventoryCogsInternalAsync(request, isReversal: true, cancellationToken);
+
+    private async Task<JournalEntryDto?> RecordInventoryCogsInternalAsync(
+        RecordInventoryCogsDto request,
+        bool isReversal,
+        CancellationToken cancellationToken)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        var normalizedAmount = FinanceMoney.Normalize(request.Amount, request.Currency);
+        var canonicalAmount = FinanceMoney.ToCanonical(normalizedAmount, request.Currency);
+        if (canonicalAmount <= 0m) return null;
+
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var accounts = await _unitOfWork.Finance.ChartOfAccounts
+            .Where(a => a.TenantId == tenantId && (a.Code == InventoryAccountCode || a.Code == CogsAccountCode) && !a.IsDeleted)
+            .ToDictionaryAsync(a => a.Code, StringComparer.Ordinal, cancellationToken);
+
+        if (!accounts.TryGetValue(InventoryAccountCode, out var inventoryAccount))
+        {
+            throw new InvalidOperationException($"Chart of account '{InventoryAccountCode}' (Inventory) was not found for tenant '{tenantId}'.");
+        }
+        if (!accounts.TryGetValue(CogsAccountCode, out var cogsAccount))
+        {
+            throw new InvalidOperationException($"Chart of account '{CogsAccountCode}' (Cost of Goods Sold) was not found for tenant '{tenantId}'.");
+        }
+
+        var description = !string.IsNullOrWhiteSpace(request.Description)
+            ? request.Description.Trim()
+            : isReversal
+                ? $"Inventory/COGS reversal for order {request.OrderId}"
+                : $"Cost of goods sold for order {request.OrderId}";
+
+        var journalDto = new CreateJournalEntryDto
+        {
+            TenantId = tenantId,
+            BranchId = request.BranchId,
+            Date = (request.AccountingDate ?? DateTime.UtcNow).ToString("o"),
+            Description = description,
+            Currency = FinanceMoney.CanonicalCurrency,
+            Lines = isReversal
+                ? new List<CreateJournalEntryLineDto>
+                {
+                    new() { AccountId = inventoryAccount.Id, Debit = canonicalAmount, Credit = 0m, Description = "Inventory restored" },
+                    new() { AccountId = cogsAccount.Id, Debit = 0m, Credit = canonicalAmount, Description = "COGS reversed" }
+                }
+                : new List<CreateJournalEntryLineDto>
+                {
+                    new() { AccountId = cogsAccount.Id, Debit = canonicalAmount, Credit = 0m, Description = "COGS recognized" },
+                    new() { AccountId = inventoryAccount.Id, Debit = 0m, Credit = canonicalAmount, Description = "Inventory issued" }
+                }
+        };
+
+        return await CreateJournalEntryCoreAsync(
+            journalDto,
+            FinanceSourceDocumentType.InventoryAdjustment,
+            NormalizeOptional(request.OrderId),
+            explicitUserId: null,
+            cancellationToken);
     }
 
     private IQueryable<FinancialTransaction> FilterCompletedTransactions(string tenantId, DateTime? from, DateTime? to)
@@ -1455,11 +2141,12 @@ public sealed class FinanceService : IFinanceService
         return _unitOfWork.Finance.FinancialTransactions.Where(x => x.TenantId == tenantId && x.Status == FinancialTransactionStatus.Completed && !x.IsDeleted && (from == null || x.TransactionDate >= from) && (to == null || x.TransactionDate <= to));
     }
 
-    private async Task<FinancialTransaction> BuildAndPostTransactionAsync(CreateFinancialTransactionDto request, int indexOffset, CancellationToken cancellationToken)
+    private async Task<FinancialTransaction> BuildAndPostTransactionAsync(CreateFinancialTransactionDto request, CancellationToken cancellationToken)
     {
         ValidateTransactionRequest(request);
 
-        var amount = FinanceMoney.Normalize(request.Amount, request.Currency);
+        var normalizedAmount = FinanceMoney.Normalize(request.Amount, request.Currency);
+        var canonicalAmount = FinanceMoney.ToCanonical(normalizedAmount, request.Currency);
         var status = request.AutoPost ? FinancialTransactionStatus.Completed : FinancialTransactionStatus.PendingApproval;
 
         DateTime txDate = request.TransactionDate ?? DateTime.UtcNow;
@@ -1468,18 +2155,43 @@ public sealed class FinanceService : IFinanceService
             txDate = parsedDate;
         }
 
+        var sourceDocType = request.SourceDocumentType;
+        var direction = request.Direction;
+        if (!string.IsNullOrWhiteSpace(request.Type))
+        {
+            var normalizedType = request.Type.Trim().ToLowerInvariant();
+            var dto = new FinancialTransactionDto { Type = normalizedType };
+            sourceDocType = dto.SourceDocumentType;
+            direction = normalizedType switch
+            {
+                "refund" or "purchase" or "salary" or "bill" or "tax" or "expense" => FinanceTransactionDirection.Credit,
+                "sale" or "income_other" => FinanceTransactionDirection.Debit,
+                _ => direction
+            };
+        }
+
+        var paymentMethod = request.PaymentMethod;
+        if (!string.IsNullOrWhiteSpace(request.Method))
+        {
+            var dto = new FinancialTransactionDto { Method = request.Method };
+            paymentMethod = dto.PaymentMethod;
+        }
+
+        var now = DateTime.UtcNow;
         var tx = new FinancialTransaction
         {
             Id = Guid.NewGuid().ToString(),
             TenantId = request.TenantId,
-            Code = await NextTransactionCodeAsync(request.TenantId, cancellationToken, indexOffset),
+            Code = await NextTransactionCodeAsync(request.TenantId, cancellationToken),
             Status = status,
-            SourceDocumentType = request.SourceDocumentType,
-            SourceDocumentId = request.SourceDocumentId,
-            Direction = request.Direction,
-            Amount = amount,
-            Currency = request.Currency,
-            PaymentMethod = request.PaymentMethod,
+            SourceDocumentType = sourceDocType,
+            SourceDocumentId = NormalizeOptional(request.SourceDocumentId),
+            PaymentId = NormalizeOptional(request.PaymentId),
+            IdempotencyKey = NormalizeOptional(request.IdempotencyKey),
+            Direction = direction,
+            Amount = canonicalAmount,
+            Currency = FinanceMoney.CanonicalCurrency,
+            PaymentMethod = paymentMethod,
             FinanceAccountId = request.FinanceAccountId,
             BranchId = request.BranchId,
             CostCenterId = request.CostCenterId,
@@ -1488,76 +2200,316 @@ public sealed class FinanceService : IFinanceService
             CounterpartyName = request.CounterpartyName,
             Description = request.Description,
             TransactionDate = txDate,
-            IsAutomated = request.SourceDocumentType != FinanceSourceDocumentType.ManualJournal,
-            CreatedTime = DateTime.UtcNow,
-            ModifiedTime = DateTime.UtcNow
+            IsAutomated = sourceDocType != FinanceSourceDocumentType.ManualJournal,
+            CreatedTime = now,
+            ModifiedTime = now
         };
-
-        if (!string.IsNullOrWhiteSpace(request.Type))
-        {
-            var dto = new FinancialTransactionDto { Type = request.Type };
-            tx.SourceDocumentType = dto.SourceDocumentType;
-            tx.Direction = dto.Direction;
-        }
-
-        if (!string.IsNullOrWhiteSpace(request.Method))
-        {
-            var dto = new FinancialTransactionDto { Method = request.Method };
-            tx.PaymentMethod = dto.PaymentMethod;
-        }
 
         await _unitOfWork.Finance.AddTransactionAsync(tx, cancellationToken);
 
         if (request.AutoPost)
         {
-            await PostTransactionAsync(tx, null, indexOffset, cancellationToken);
+            await PostTransactionAsync(tx, null, cancellationToken);
         }
 
         return tx;
     }
 
-    private async Task PostTransactionAsync(FinancialTransaction tx, string? userId, int indexOffset, CancellationToken cancellationToken)
+    private async Task PostTransactionAsync(FinancialTransaction tx, string? userId, CancellationToken cancellationToken)
     {
         if (!string.IsNullOrEmpty(tx.JournalEntryId)) return;
 
+        await EnsureAccountingPeriodOpenAsync(tx.TenantId, tx.TransactionDate, cancellationToken);
+
         var financeAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(tx.FinanceAccountId, tx.TenantId, cancellationToken)
             ?? throw new KeyNotFoundException($"Finance account {tx.FinanceAccountId} was not found.");
-        if (financeAccount.Currency != tx.Currency)
+
+        var canonicalAmount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(tx.Amount, tx.Currency), tx.Currency);
+        tx.Amount = canonicalAmount;
+        tx.Currency = FinanceMoney.CanonicalCurrency;
+
+        if (financeAccount.Currency is not (FinanceCurrency.IRR or FinanceCurrency.IRT))
         {
-            throw new InvalidOperationException("Transaction currency must match the finance account currency.");
+            throw new InvalidOperationException($"Finance account '{financeAccount.Name}' uses '{financeAccount.Currency}' which requires an explicit exchange rate to post against the canonical '{FinanceMoney.CanonicalCurrency}' ledger.");
+        }
+
+        if (string.IsNullOrWhiteSpace(tx.BranchId))
+        {
+            tx.BranchId = financeAccount.BranchId;
+        }
+
+        var cashLedgerAccount = await _unitOfWork.Finance.ChartOfAccounts
+            .FirstOrDefaultAsync(x => x.TenantId == tx.TenantId && x.Id == financeAccount.LedgerAccountId && !x.IsDeleted, cancellationToken)
+            ?? throw new KeyNotFoundException($"Ledger account '{financeAccount.LedgerAccountId}' linked to finance account '{financeAccount.Name}' was not found.");
+        if (!cashLedgerAccount.IsActive || !cashLedgerAccount.IsPostingAllowed)
+        {
+            throw new InvalidOperationException($"Ledger account '{cashLedgerAccount.Code} - {cashLedgerAccount.Name}' does not allow postings.");
         }
 
         var offsetAccount = await ResolveOffsetLedgerAccountAsync(tx, cancellationToken);
+        if (!offsetAccount.IsActive || !offsetAccount.IsPostingAllowed)
+        {
+            throw new InvalidOperationException($"Offset ledger account '{offsetAccount.Code} - {offsetAccount.Name}' does not allow postings.");
+        }
+
+        var now = DateTime.UtcNow;
         var journal = new JournalEntry
         {
             Id = Guid.NewGuid().ToString(),
             TenantId = tx.TenantId,
-            JournalNumber = await NextJournalNumberAsync(tx.TenantId, cancellationToken, indexOffset),
+            JournalNumber = await NextJournalNumberAsync(tx.TenantId, cancellationToken),
             AccountingDate = tx.TransactionDate,
             Status = JournalEntryStatus.Posted,
             SourceDocumentType = tx.SourceDocumentType,
             SourceDocumentId = tx.SourceDocumentId,
             BranchId = tx.BranchId,
             Description = tx.Description,
-            PostedOn = DateTime.UtcNow,
-            PostedBy = userId,
-            CreatedTime = DateTime.UtcNow,
-            ModifiedTime = DateTime.UtcNow
+            PostedOn = now,
+            PostedBy = ResolveCurrentUserId(userId),
+            CreatedTime = now,
+            ModifiedTime = now
         };
 
-        var cashDebit = tx.Direction == FinanceTransactionDirection.Debit ? tx.Amount : 0m;
-        var cashCredit = tx.Direction == FinanceTransactionDirection.Credit ? tx.Amount : 0m;
-        var offsetDebit = tx.Direction == FinanceTransactionDirection.Credit ? tx.Amount : 0m;
-        var offsetCredit = tx.Direction == FinanceTransactionDirection.Debit ? tx.Amount : 0m;
+        var cashDebit = tx.Direction == FinanceTransactionDirection.Debit ? canonicalAmount : 0m;
+        var cashCredit = tx.Direction == FinanceTransactionDirection.Credit ? canonicalAmount : 0m;
+        var offsetDebit = tx.Direction == FinanceTransactionDirection.Credit ? canonicalAmount : 0m;
+        var offsetCredit = tx.Direction == FinanceTransactionDirection.Debit ? canonicalAmount : 0m;
 
         journal.Lines.Add(CreateJournalLine(journal.Id, financeAccount.LedgerAccountId, tx, cashDebit, cashCredit, tx.Description));
         journal.Lines.Add(CreateJournalLine(journal.Id, offsetAccount.Id, tx, offsetDebit, offsetCredit, tx.Category));
         await _unitOfWork.Finance.AddJournalEntryAsync(journal, cancellationToken);
 
-        financeAccount.CurrentBalance = FinanceMoney.NormalizeSigned(financeAccount.CurrentBalance + (tx.Direction == FinanceTransactionDirection.Debit ? tx.Amount : -tx.Amount), financeAccount.Currency);
-        financeAccount.ModifiedTime = DateTime.UtcNow;
+        var signedIrrDelta = tx.Direction == FinanceTransactionDirection.Debit ? canonicalAmount : -canonicalAmount;
+        ApplyAccountBalanceDelta(financeAccount, signedIrrDelta, FinanceMoney.CanonicalCurrency);
         tx.JournalEntryId = journal.Id;
         tx.Status = FinancialTransactionStatus.Completed;
+    }
+
+    private async Task<JournalEntry?> ReverseJournalEntryCoreAsync(
+        string journalEntryId,
+        string reason,
+        string actor,
+        DateTime reversalDate,
+        string? exactFinanceAccountId,
+        CancellationToken cancellationToken)
+    {
+        var original = await _unitOfWork.Finance.GetJournalEntryForUpdateAsync(journalEntryId, cancellationToken);
+        if (original is null) return null;
+
+        if (original.Status == JournalEntryStatus.Reversed)
+        {
+            throw new InvalidOperationException($"Journal entry '{original.JournalNumber}' has already been reversed.");
+        }
+        if (original.Status != JournalEntryStatus.Posted)
+        {
+            throw new InvalidOperationException("Only posted journal entries can be reversed.");
+        }
+
+        var alreadyHasReversal = await _unitOfWork.Finance.JournalEntries.AnyAsync(
+            j => j.TenantId == original.TenantId && j.ReversalOfJournalEntryId == original.Id && !j.IsDeleted,
+            cancellationToken);
+        if (alreadyHasReversal)
+        {
+            throw new InvalidOperationException($"Journal entry '{original.JournalNumber}' already has a reversal entry.");
+        }
+
+        await EnsureAccountingPeriodOpenAsync(original.TenantId, reversalDate, cancellationToken);
+
+        var reversal = new JournalEntry
+        {
+            Id = Guid.NewGuid().ToString(),
+            TenantId = original.TenantId,
+            JournalNumber = await NextJournalNumberAsync(original.TenantId, cancellationToken),
+            AccountingDate = reversalDate,
+            Status = JournalEntryStatus.Posted,
+            SourceDocumentType = original.SourceDocumentType,
+            SourceDocumentId = original.SourceDocumentId,
+            BranchId = original.BranchId,
+            Description = $"Reversal of {original.JournalNumber}: {reason}",
+            PostedOn = reversalDate,
+            PostedBy = actor,
+            ReversalOfJournalEntryId = original.Id,
+            CreatedTime = reversalDate,
+            ModifiedTime = reversalDate
+        };
+
+        var lineLedgerIds = original.Lines.Select(l => l.LedgerAccountId).Distinct(StringComparer.Ordinal).ToList();
+        var chartAccounts = await _unitOfWork.Finance.ChartOfAccounts
+            .Where(a => a.TenantId == original.TenantId && lineLedgerIds.Contains(a.Id) && !a.IsDeleted)
+            .ToDictionaryAsync(a => a.Id, StringComparer.Ordinal, cancellationToken);
+
+        FinanceAccount? exactAccount = null;
+        if (!string.IsNullOrWhiteSpace(exactFinanceAccountId))
+        {
+            exactAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(exactFinanceAccountId, original.TenantId, cancellationToken);
+        }
+
+        foreach (var line in original.Lines)
+        {
+            var revLine = new JournalEntryLine
+            {
+                Id = Guid.NewGuid().ToString(),
+                JournalEntryId = reversal.Id,
+                LedgerAccountId = line.LedgerAccountId,
+                CostCenterId = line.CostCenterId,
+                BranchId = line.BranchId ?? original.BranchId,
+                DebitAmount = line.CreditAmount,
+                CreditAmount = line.DebitAmount,
+                Currency = line.Currency,
+                ExchangeRateToBase = line.ExchangeRateToBase,
+                Description = $"Reversal: {line.Description}",
+                CreatedTime = reversalDate,
+                ModifiedTime = reversalDate
+            };
+            reversal.Lines.Add(revLine);
+
+            var signedDelta = revLine.DebitAmount - revLine.CreditAmount;
+            if (exactAccount is not null && string.Equals(exactAccount.LedgerAccountId, line.LedgerAccountId, StringComparison.Ordinal))
+            {
+                ApplyAccountBalanceDelta(exactAccount, signedDelta, revLine.Currency);
+            }
+            else if (chartAccounts.TryGetValue(line.LedgerAccountId, out var coa))
+            {
+                await ApplyFinanceAccountDeltaForLedgerLineAsync(
+                    original.TenantId,
+                    coa,
+                    revLine.BranchId,
+                    explicitFinanceAccountId: null,
+                    signedDelta,
+                    cancellationToken,
+                    sourceCurrency: revLine.Currency);
+            }
+        }
+
+        original.Status = JournalEntryStatus.Reversed;
+        original.ModifiedTime = reversalDate;
+
+        await _unitOfWork.Finance.AddJournalEntryAsync(reversal, cancellationToken);
+        return reversal;
+    }
+
+    private async Task ApplyFinanceAccountDeltaForLedgerLineAsync(
+        string tenantId,
+        ChartOfAccount coa,
+        string? branchId,
+        string? explicitFinanceAccountId,
+        decimal signedDelta,
+        CancellationToken cancellationToken,
+        FinanceCurrency sourceCurrency = FinanceCurrency.IRR)
+    {
+        if (!string.IsNullOrWhiteSpace(explicitFinanceAccountId))
+        {
+            var explicitAcc = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(explicitFinanceAccountId.Trim(), tenantId, cancellationToken)
+                ?? throw new KeyNotFoundException($"Finance account '{explicitFinanceAccountId}' was not found.");
+            if (!string.Equals(explicitAcc.LedgerAccountId, coa.Id, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Finance account '{explicitAcc.Name}' is not linked to ledger account '{coa.Code}'.");
+            }
+            if (!string.IsNullOrWhiteSpace(branchId) && !string.Equals(explicitAcc.BranchId, branchId, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Finance account '{explicitAcc.Name}' does not belong to branch '{branchId}'.");
+            }
+            ApplyAccountBalanceDelta(explicitAcc, signedDelta, sourceCurrency);
+            return;
+        }
+
+        var linkedAccounts = await _unitOfWork.Finance.FinanceAccounts
+            .AsTracking()
+            .Where(a => a.TenantId == tenantId && a.LedgerAccountId == coa.Id && !a.IsDeleted)
+            .ToListAsync(cancellationToken);
+
+        if (linkedAccounts.Count == 0)
+        {
+            return;
+        }
+
+        if (string.IsNullOrWhiteSpace(branchId))
+        {
+            throw new InvalidOperationException($"BranchId is required when posting to ledger account '{coa.Code} - {coa.Name}' because it is linked to a finance account.");
+        }
+
+        var branchMatches = linkedAccounts
+            .Where(a => string.Equals(a.BranchId, branchId, StringComparison.Ordinal))
+            .ToList();
+
+        if (branchMatches.Count == 0)
+        {
+            return;
+        }
+
+        if (branchMatches.Count > 1)
+        {
+            throw new InvalidOperationException($"Multiple finance accounts are linked to ledger account '{coa.Code}' in branch '{branchId}'. Specify FinanceAccountId on the journal line.");
+        }
+
+        ApplyAccountBalanceDelta(branchMatches[0], signedDelta, sourceCurrency);
+    }
+
+    private static void ApplyAccountBalanceDelta(FinanceAccount account, decimal signedDelta, FinanceCurrency deltaCurrency)
+    {
+        var canonicalDelta = FinanceMoney.ToCanonical(signedDelta, deltaCurrency);
+        var accountDelta = account.Currency switch
+        {
+            FinanceCurrency.IRR => canonicalDelta,
+            FinanceCurrency.IRT => FinanceMoney.ToToman(canonicalDelta, FinanceCurrency.IRR),
+            _ => throw new InvalidOperationException($"Finance account '{account.Name}' uses '{account.Currency}' which requires an explicit exchange rate.")
+        };
+
+        account.CurrentBalance = FinanceMoney.NormalizeSigned(account.CurrentBalance + accountDelta, account.Currency);
+        account.ModifiedTime = DateTime.UtcNow;
+    }
+
+    private async Task EnsureAccountingPeriodOpenAsync(string tenantId, DateTime accountingDate, CancellationToken cancellationToken)
+    {
+        var blockingPeriod = await _unitOfWork.Finance.AccountingPeriods
+            .Where(p => p.TenantId == tenantId
+                        && !p.IsDeleted
+                        && p.StartsOn <= accountingDate
+                        && p.EndsOn >= accountingDate
+                        && (p.Status != AccountingPeriodStatus.Open || p.IsClosed))
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (blockingPeriod is not null)
+        {
+            var status = blockingPeriod.Status == AccountingPeriodStatus.Open && blockingPeriod.IsClosed
+                ? AccountingPeriodStatus.Closed
+                : blockingPeriod.Status;
+            throw new InvalidOperationException(
+                $"Accounting period '{blockingPeriod.Name}' is {status} and cannot accept postings for {accountingDate:yyyy-MM-dd}.");
+        }
+    }
+
+    private async Task<FinancialTransaction?> FindExistingTransactionByIdempotencyAsync(
+        string tenantId,
+        string? idempotencyKey,
+        FinanceSourceDocumentType sourceDocumentType,
+        string? sourceDocumentId,
+        string? paymentId,
+        CancellationToken cancellationToken)
+    {
+        var normalizedKey = NormalizeOptional(idempotencyKey);
+        if (normalizedKey is not null)
+        {
+            var byKey = await _unitOfWork.Finance.FinancialTransactions
+                .FirstOrDefaultAsync(x => x.TenantId == tenantId && x.IdempotencyKey == normalizedKey && !x.IsDeleted, cancellationToken);
+            if (byKey is not null) return byKey;
+        }
+
+        var normalizedSourceId = NormalizeOptional(sourceDocumentId);
+        var normalizedPaymentId = NormalizeOptional(paymentId);
+        if (normalizedSourceId is not null && normalizedPaymentId is not null)
+        {
+            return await _unitOfWork.Finance.FinancialTransactions
+                .FirstOrDefaultAsync(
+                    x => x.TenantId == tenantId
+                         && x.SourceDocumentType == sourceDocumentType
+                         && x.SourceDocumentId == normalizedSourceId
+                         && x.PaymentId == normalizedPaymentId
+                         && !x.IsDeleted,
+                    cancellationToken);
+        }
+
+        return null;
     }
 
     private static JournalEntryLine CreateJournalLine(string journalId, string ledgerAccountId, FinancialTransaction tx, decimal debit, decimal credit, string? description)
@@ -1571,7 +2523,7 @@ public sealed class FinanceService : IFinanceService
             BranchId = tx.BranchId,
             DebitAmount = debit,
             CreditAmount = credit,
-            Currency = tx.Currency,
+            Currency = FinanceMoney.CanonicalCurrency,
             ExchangeRateToBase = 1m,
             Description = description,
             CreatedTime = DateTime.UtcNow,
@@ -1581,9 +2533,19 @@ public sealed class FinanceService : IFinanceService
 
     private async Task<ChartOfAccount> ResolveOffsetLedgerAccountAsync(FinancialTransaction tx, CancellationToken cancellationToken)
     {
+        if (tx.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund)
+        {
+            var contraRevenue = await _unitOfWork.Finance.ChartOfAccounts
+                .FirstOrDefaultAsync(x => x.TenantId == tx.TenantId && x.Code == ContraRevenueAccountCode && x.IsActive && !x.IsDeleted, cancellationToken);
+            if (contraRevenue is not null) return contraRevenue;
+
+            return await _unitOfWork.Finance.ChartOfAccounts
+                .FirstAsync(x => x.TenantId == tx.TenantId && x.Code == RevenueAccountCode && !x.IsDeleted, cancellationToken);
+        }
+
         var code = tx.SourceDocumentType switch
         {
-            FinanceSourceDocumentType.SalesOrder or FinanceSourceDocumentType.CustomerRefund => RevenueAccountCode,
+            FinanceSourceDocumentType.SalesOrder => RevenueAccountCode,
             FinanceSourceDocumentType.InventoryAdjustment or FinanceSourceDocumentType.PurchaseOrder or FinanceSourceDocumentType.SupplierInvoice => InventoryAccountCode,
             FinanceSourceDocumentType.Payroll => "5100",
             FinanceSourceDocumentType.RecurringBill => "5200",
@@ -1609,17 +2571,82 @@ public sealed class FinanceService : IFinanceService
         ModifiedTime = DateTime.UtcNow
     };
 
-    private async Task<string> NextTransactionCodeAsync(string tenantId, CancellationToken cancellationToken, int offset = 0)
+    private async Task<string> NextTransactionCodeAsync(string tenantId, CancellationToken cancellationToken)
     {
-        var count = await _unitOfWork.Finance.FinancialTransactions.CountAsync(x => x.TenantId == tenantId, cancellationToken) + 1 + offset;
-        return $"FT-{DateTime.UtcNow:yyyyMMdd}-{count:000000}";
+        var utcNow = DateTime.UtcNow;
+        var next = await _unitOfWork.Finance.GetNextSequenceValueAsync(tenantId, TransactionSequenceType, utcNow, cancellationToken);
+        return $"FT-{utcNow:yyyyMMdd}-{next:000000}";
     }
 
-    private async Task<string> NextJournalNumberAsync(string tenantId, CancellationToken cancellationToken, int offset = 0)
+    private async Task<string> NextJournalNumberAsync(string tenantId, CancellationToken cancellationToken)
     {
-        var count = await _unitOfWork.Finance.JournalEntries.CountAsync(x => x.TenantId == tenantId, cancellationToken) + 1 + offset;
-        return $"JE-{DateTime.UtcNow:yyyyMMdd}-{count:000000}";
+        var utcNow = DateTime.UtcNow;
+        var next = await _unitOfWork.Finance.GetNextSequenceValueAsync(tenantId, JournalSequenceType, utcNow, cancellationToken);
+        return $"JE-{utcNow:yyyyMMdd}-{next:000000}";
     }
+
+    private static string FormatJournalStatus(JournalEntryStatus status) => status switch
+    {
+        JournalEntryStatus.Posted => "posted",
+        JournalEntryStatus.Reversed => "reversed",
+        JournalEntryStatus.PendingApproval => "pending_approval",
+        JournalEntryStatus.Rejected => "rejected",
+        _ => "draft"
+    };
+
+    private static DateTime NormalizePeriodStart(DateTime dt) =>
+        DateTime.SpecifyKind(dt.Date, DateTimeKind.Utc);
+
+    private static DateTime NormalizePeriodEnd(DateTime dt) =>
+        dt.TimeOfDay == TimeSpan.Zero
+            ? DateTime.SpecifyKind(dt.Date.AddDays(1).AddTicks(-1), DateTimeKind.Utc)
+            : (dt.Kind == DateTimeKind.Unspecified ? DateTime.SpecifyKind(dt, DateTimeKind.Utc) : dt.ToUniversalTime());
+
+    private static string? NormalizeOptional(string? value) =>
+        string.IsNullOrWhiteSpace(value) ? null : value.Trim();
+
+    private static string EscapeJson(string value) =>
+        value.Replace("\\", "\\\\").Replace("\"", "\\\"").Replace("\r", "\\r").Replace("\n", "\\n");
+
+    private static AccountingPeriodDto ToAccountingPeriodDto(AccountingPeriod p) => new()
+    {
+        Id = p.Id,
+        TenantId = p.TenantId,
+        Name = p.Name,
+        StartsOn = p.StartsOn,
+        EndsOn = p.EndsOn,
+        Status = p.Status,
+        IsClosed = p.IsClosed || p.Status != AccountingPeriodStatus.Open,
+        ClosedOn = p.ClosedOn,
+        ClosedBy = p.ClosedBy,
+        LockedOn = p.LockedOn,
+        LockedBy = p.LockedBy
+    };
+
+    private static JournalEntryDto ToJournalEntryDto(JournalEntry journal) => new()
+    {
+        Id = journal.Id,
+        EntryNumber = journal.JournalNumber,
+        Date = journal.AccountingDate.ToString("o"),
+        Description = journal.Description ?? string.Empty,
+        BranchId = journal.BranchId,
+        Status = FormatJournalStatus(journal.Status),
+        TotalDebit = journal.Lines.Sum(l => l.DebitAmount),
+        TotalCredit = journal.Lines.Sum(l => l.CreditAmount),
+        Lines = journal.Lines.Select(l => new JournalEntryLineDto
+        {
+            Id = l.Id,
+            AccountId = l.LedgerAccountId,
+            CostCenterId = l.CostCenterId,
+            Debit = l.DebitAmount,
+            Credit = l.CreditAmount,
+            Description = l.Description
+        }).ToList(),
+        CreatedBy = journal.PostedBy,
+        ApprovedBy = journal.PostedBy,
+        ReversalOfJournalEntryId = journal.ReversalOfJournalEntryId,
+        CreatedAt = journal.CreatedTime.ToString("o")
+    };
 
     private static FinanceBranchType ParseBranchType(string? type)
     {
@@ -1667,6 +2694,8 @@ public sealed class FinanceService : IFinanceService
         Status = x.Status,
         SourceDocumentType = x.SourceDocumentType,
         SourceDocumentId = x.SourceDocumentId,
+        PaymentId = x.PaymentId,
+        IdempotencyKey = x.IdempotencyKey,
         Direction = x.Direction,
         Amount = x.Amount,
         Currency = x.Currency,

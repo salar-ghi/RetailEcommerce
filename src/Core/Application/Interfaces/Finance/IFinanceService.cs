@@ -24,6 +24,14 @@ public interface IFinanceService
     // Journal Entries (Double Entry Bookkeeping)
     Task<PagedResult<JournalEntryDto>> GetJournalEntriesAsync(JournalEntryQueryParams query, CancellationToken cancellationToken = default);
     Task<JournalEntryDto> CreateJournalEntryAsync(CreateJournalEntryDto request, CancellationToken cancellationToken = default);
+    Task<JournalEntryDto?> ReverseJournalEntryAsync(string id, string reason, string userId, CancellationToken cancellationToken = default);
+
+    // Accounting Periods
+    Task<IReadOnlyList<AccountingPeriodDto>> GetAccountingPeriodsAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
+    Task<AccountingPeriodDto> OpenAccountingPeriodAsync(CreateAccountingPeriodDto request, CancellationToken cancellationToken = default);
+    Task<AccountingPeriodDto?> ReopenAccountingPeriodAsync(string id, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
+    Task<AccountingPeriodDto?> CloseAccountingPeriodAsync(string id, string? userId = null, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
+    Task<AccountingPeriodDto?> LockAccountingPeriodAsync(string id, string? userId = null, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
 
     // Trial Balance
     Task<IReadOnlyList<TrialBalanceItemDto>> GetTrialBalanceAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, DateTime? from = null, DateTime? to = null, CancellationToken cancellationToken = default);
@@ -35,6 +43,7 @@ public interface IFinanceService
     Task<FinancialTransactionDto?> UpdateTransactionAsync(string id, UpdateFinancialTransactionDto request, CancellationToken cancellationToken = default);
     Task<FinancialTransactionDto?> ApproveTransactionAsync(string id, ApprovalDecisionDto request, CancellationToken cancellationToken = default);
     Task<FinancialTransactionDto?> RejectTransactionAsync(string id, ApprovalDecisionDto request, CancellationToken cancellationToken = default);
+    Task<FinancialTransactionDto?> ReverseTransactionAsync(string id, string reason, string userId, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FinancialApprovalLogDto>> GetApprovalLogsAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
 
     // Recurring Bills
@@ -58,4 +67,7 @@ public interface IFinanceService
     // Order Integration
     Task<FinancialTransactionDto> RecordOrderPaymentAsync(RecordOrderFinanceDto request, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FinancialTransactionDto>> RecordOrderPaymentsAsync(IEnumerable<RecordOrderFinanceDto> requests, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<FinancialTransactionDto>> RecordOrderRefundsAsync(IEnumerable<RecordOrderRefundDto> requests, CancellationToken cancellationToken = default);
+    Task<JournalEntryDto?> RecordInventoryCogsAsync(RecordInventoryCogsDto request, CancellationToken cancellationToken = default);
+    Task<JournalEntryDto?> RecordInventoryCogsReversalAsync(RecordInventoryCogsDto request, CancellationToken cancellationToken = default);
 }

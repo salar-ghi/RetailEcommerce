@@ -1,4 +1,4 @@
-﻿namespace Domain.Entities;
+namespace Domain.Entities;
 
 public class FinanceAccount : BaseModel<string>
 {
@@ -15,4 +15,7 @@ public class FinanceAccount : BaseModel<string>
     public string? AccountNumberMasked { get; set; }
     public bool RequiresReconciliation { get; set; } = true;
     public bool IsActive { get; set; } = true;
+
+    [Timestamp]
+    public byte[] RowVersion { get; set; } = Array.Empty<byte>();
 }

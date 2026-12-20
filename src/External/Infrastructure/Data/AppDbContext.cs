@@ -82,6 +82,7 @@ public class AppDbContext : DbContext
     public DbSet<PayrollLine> PayrollLines { get; set; }
     public DbSet<FinancialApprovalLog> FinancialApprovalLogs { get; set; }
     public DbSet<FinancialAuditLog> FinancialAuditLogs { get; set; }
+    public DbSet<FinanceNumberSequence> FinanceNumberSequences { get; set; }
 
 
     public AppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
@@ -148,6 +149,7 @@ public class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new PayrollLineConfiguration());
         modelBuilder.ApplyConfiguration(new FinancialApprovalLogConfiguration());
         modelBuilder.ApplyConfiguration(new FinancialAuditLogConfiguration());
+        modelBuilder.ApplyConfiguration(new FinanceNumberSequenceConfiguration());
 
         modelBuilder.ApplyConfiguration(new PromotionConfiguration());
         modelBuilder.ApplyConfiguration(new PromotionConditionConfiguration());

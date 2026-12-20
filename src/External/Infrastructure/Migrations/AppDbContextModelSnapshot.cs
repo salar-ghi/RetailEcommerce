@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261206140011_Init";
+    public override string LastMigrationId => "20261220064500_AccountingIntegrityHardening";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -33,7 +33,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("nvarchar(450)");
 
                 b.Property<string>("ClosedBy")
-                    .HasColumnType("nvarchar(max)");
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
 
                 b.Property<DateTime?>("ClosedOn")
                     .HasColumnType("datetime2");
@@ -53,6 +54,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
+                b.Property<string>("LockedBy")
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
+
+                b.Property<DateTime?>("LockedOn")
+                    .HasColumnType("datetime2");
+
                 b.Property<string>("ModifiedBy")
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
@@ -67,6 +75,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTime>("StartsOn")
                     .HasColumnType("datetime2");
+
+                b.Property<int>("Status")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int")
+                    .HasDefaultValue(1);
 
                 b.Property<string>("TenantId")
                     .IsRequired()
@@ -1629,6 +1642,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<bool>("RequiresReconciliation")
                     .HasColumnType("bit");
 
+                b.Property<byte[]>("RowVersion")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("rowversion");
+
                 b.Property<string>("TenantId")
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
@@ -1867,6 +1886,36 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("FinancialAuditLogs");
             });
 
+        modelBuilder.Entity("Domain.Entities.FinanceNumberSequence", b =>
+            {
+                b.Property<string>("TenantId")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("SequenceType")
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)");
+
+                b.Property<int>("PeriodKey")
+                    .HasColumnType("int");
+
+                b.Property<long>("LastValue")
+                    .HasColumnType("bigint");
+
+                b.Property<byte[]>("RowVersion")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("rowversion");
+
+                b.Property<DateTime>("UpdatedOn")
+                    .HasColumnType("datetime2");
+
+                b.HasKey("TenantId", "SequenceType", "PeriodKey");
+
+                b.ToTable("FinanceNumberSequences");
+            });
+
         modelBuilder.Entity("Domain.Entities.FinancialTransaction", b =>
             {
                 b.Property<string>("Id")
@@ -1923,6 +1972,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasColumnType("nvarchar(450)");
 
+                b.Property<string>("IdempotencyKey")
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
                 b.Property<bool>("IsAutomated")
                     .HasColumnType("bit");
 
@@ -1939,11 +1992,16 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime>("ModifiedTime")
                     .HasColumnType("datetime2");
 
+                b.Property<string>("PaymentId")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
                 b.Property<int>("PaymentMethod")
                     .HasColumnType("int");
 
                 b.Property<string>("SourceDocumentId")
-                    .HasColumnType("nvarchar(max)");
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
 
                 b.Property<int>("SourceDocumentType")
                     .HasColumnType("int");
@@ -1970,6 +2028,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("TenantId", "Code")
                     .IsUnique();
+
+                b.HasIndex("TenantId", "IdempotencyKey")
+                    .IsUnique()
+                    .HasFilter("[IdempotencyKey] IS NOT NULL");
+
+                b.HasIndex("TenantId", "SourceDocumentType", "SourceDocumentId", "PaymentId")
+                    .IsUnique()
+                    .HasFilter("[SourceDocumentId] IS NOT NULL AND [PaymentId] IS NOT NULL");
 
                 b.ToTable("FinancialTransactions");
             });

@@ -143,6 +143,7 @@ public class FinanceServiceTests : IDisposable
 
         var request = new CreateJournalEntryDto
         {
+            BranchId = "default-branch",
             Description = "Manual cash sale entry",
             Lines = new List<CreateJournalEntryLineDto>
             {
@@ -157,6 +158,9 @@ public class FinanceServiceTests : IDisposable
         Assert.Equal(500_000m, entry.TotalDebit);
         Assert.Equal(500_000m, entry.TotalCredit);
         Assert.Equal("posted", entry.Status);
+
+        var cashAfter = (await _financeService.GetAccountsAsync()).First(a => a.Id == "default-cash");
+        Assert.Equal(500_000m, cashAfter.CurrentBalance);
 
         // Check trial balance reflects turnover
         var trial = await _financeService.GetTrialBalanceAsync();

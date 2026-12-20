@@ -119,7 +119,7 @@ public sealed class FinancialTransactionStatusJsonConverter : JsonConverter<Fina
             FinancialTransactionStatus.Rejected => "rejected",
             FinancialTransactionStatus.Scheduled => "scheduled",
             FinancialTransactionStatus.Cancelled => "rejected",
-            FinancialTransactionStatus.Reversed => "rejected",
+            FinancialTransactionStatus.Reversed => "reversed",
             _ => "completed"
         };
         writer.WriteStringValue(str);

@@ -151,6 +151,13 @@ public class OrderFinanceServiceTests : IDisposable
         Assert.Equal(3, transactions.Count);
         Assert.All(transactions, tx => Assert.Equal(FinancialTransactionStatus.Completed, tx.Status));
         Assert.All(transactions, tx => Assert.NotNull(tx.JournalEntryId));
+        Assert.All(transactions, tx => Assert.Equal(100m, tx.Amount));
+        Assert.All(transactions, tx => Assert.False(string.IsNullOrWhiteSpace(tx.PaymentId)));
+        Assert.All(transactions, tx => Assert.False(string.IsNullOrWhiteSpace(tx.IdempotencyKey)));
+        Assert.Equal(3, transactions.Select(t => t.PaymentId).Distinct().Count());
+
+        var cashAfter = (await _financeService.GetAccountsAsync()).First(a => a.Id == "default-cash");
+        Assert.Equal(300m, cashAfter.CurrentBalance);
     }
 
     [Fact]
@@ -198,6 +205,10 @@ public class OrderFinanceServiceTests : IDisposable
         var requests = Enumerable.Range(1, splitCount).Select(i => new RecordOrderFinanceDto
         {
             OrderId = order.Id,
+            Amount = 25m,
+            Currency = FinanceCurrency.IRR,
+            PaymentId = $"pay-{i}",
+            IdempotencyKey = $"idem-{order.Id}-{i}",
             FinanceAccountId = "default-cash",
             BranchId = "default-branch",
             PaymentMethod = FinancePaymentMethod.Cash,
@@ -213,6 +224,8 @@ public class OrderFinanceServiceTests : IDisposable
         _output.WriteLine($"Batch RecordOrderPaymentsAsync for {splitCount} splits took: {batchTimeMs} ms ({sw.Elapsed.TotalMicroseconds} us)");
 
         Assert.Equal(splitCount, batchResults.Count);
+        Assert.Equal(500m, batchResults.Sum(r => r.Amount));
+        Assert.Equal(splitCount, batchResults.Select(r => r.Code).Distinct().Count());
     }
 
     public void Dispose()

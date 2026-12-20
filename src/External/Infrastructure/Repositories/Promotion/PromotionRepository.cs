@@ -1,4 +1,4 @@
-﻿namespace Infrastructure.Repositories;
+namespace Infrastructure.Repositories;
 
 public class PromotionRepository : Repository<Promotion, int>, IPromotionRepository
 {
@@ -36,6 +36,44 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
         var normalizedCode = NormalizeCode(code);
         return !string.IsNullOrWhiteSpace(normalizedCode)
             && await _context.Promotions.AsNoTracking().AnyAsync(p => p.Code == normalizedCode);
+    }
+
+    public async Task AddOrderPromotionAsync(OrderPromotion orderPromotion, CancellationToken cancellationToken = default) =>
+        await _context.OrderPromotion.AddAsync(orderPromotion, cancellationToken);
+
+    public async Task<bool> TryIncrementDiscountUsageAsync(int discountId, CancellationToken cancellationToken = default)
+    {
+        if (!_context.Database.IsRelational())
+        {
+            var discount = await _context.Discount
+                .AsTracking()
+                .FirstOrDefaultAsync(d => d.Id == discountId && !d.IsDeleted, cancellationToken);
+            if (discount is null) return false;
+            if (discount.MaxUsage.HasValue && discount.UsedCount >= discount.MaxUsage.Value) return false;
+            discount.UsedCount += 1;
+            discount.ModifiedTime = DateTime.UtcNow;
+            return true;
+        }
+
+        var updated = await _context.Discount
+            .Where(d => d.Id == discountId && !d.IsDeleted && (!d.MaxUsage.HasValue || d.UsedCount < d.MaxUsage.Value))
+            .ExecuteUpdateAsync(setters => setters
+                .SetProperty(d => d.UsedCount, d => d.UsedCount + 1)
+                .SetProperty(d => d.ModifiedTime, DateTime.UtcNow),
+                cancellationToken);
+
+        if (updated == 0) return false;
+
+        var tracked = _context.ChangeTracker.Entries<Discount>()
+            .FirstOrDefault(e => e.Entity.Id == discountId);
+        if (tracked is not null)
+        {
+            tracked.Entity.UsedCount += 1;
+            tracked.Property(d => d.UsedCount).OriginalValue = tracked.Entity.UsedCount;
+            tracked.Property(d => d.UsedCount).IsModified = false;
+        }
+
+        return true;
     }
 
     private IQueryable<Promotion> QueryWithDetails(bool asNoTracking)

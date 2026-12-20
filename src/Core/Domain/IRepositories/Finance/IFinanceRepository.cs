@@ -8,6 +8,7 @@ public interface IFinanceRepository
     IQueryable<FinanceAccount> FinanceAccounts { get; }
     IQueryable<FinancialTransaction> FinancialTransactions { get; }
     IQueryable<FinancialApprovalLog> FinancialApprovalLogs { get; }
+    IQueryable<FinancialAuditLog> FinancialAuditLogs { get; }
     IQueryable<RecurringFinancialObligation> RecurringFinancialObligations { get; }
     IQueryable<PayrollRun> PayrollRuns { get; }
     IQueryable<PayrollLine> PayrollLines { get; }
@@ -24,16 +25,22 @@ public interface IFinanceRepository
     Task AddTransactionAsync(FinancialTransaction transaction, CancellationToken cancellationToken = default);
     Task AddJournalEntryAsync(JournalEntry journalEntry, CancellationToken cancellationToken = default);
     Task AddApprovalLogAsync(FinancialApprovalLog approvalLog, CancellationToken cancellationToken = default);
+    Task AddAuditLogAsync(FinancialAuditLog auditLog, CancellationToken cancellationToken = default);
+    Task AddAccountingPeriodAsync(AccountingPeriod period, CancellationToken cancellationToken = default);
     Task AddCostCenterAsync(CostCenter costCenter, CancellationToken cancellationToken = default);
     Task AddBillAsync(RecurringFinancialObligation bill, CancellationToken cancellationToken = default);
     Task AddPayrollRunAsync(PayrollRun run, CancellationToken cancellationToken = default);
     Task AddPayrollLineAsync(PayrollLine line, CancellationToken cancellationToken = default);
 
     Task<FinancialTransaction?> GetTransactionForUpdateAsync(string id, CancellationToken cancellationToken = default);
+    Task<JournalEntry?> GetJournalEntryForUpdateAsync(string id, CancellationToken cancellationToken = default);
+    Task<AccountingPeriod?> GetAccountingPeriodForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
     Task<FinanceAccount?> GetFinanceAccountForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
     Task<FinanceBranch?> GetBranchForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
     Task<RecurringFinancialObligation?> GetBillForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
     Task<PayrollLine?> GetPayrollLineForUpdateAsync(string id, CancellationToken cancellationToken = default);
     Task<PayrollRun?> GetPayrollRunForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default);
+    Task<long> GetNextSequenceValueAsync(string tenantId, string sequenceType, DateTime dateUtc, CancellationToken cancellationToken = default);
+    Task SaveChangesWithAccountBalanceRetryAsync(CancellationToken cancellationToken = default, int maxRetries = 10);
     Task EnsureDefaultsSeededAsync(string tenantId = "default-tenant", bool forceVerify = false, CancellationToken cancellationToken = default);
 }

@@ -95,7 +95,7 @@ public class UnitOfWork : IUnitOfWork
     {
         ArgumentNullException.ThrowIfNull(operation);
 
-        if (!_context.Database.IsRelational())
+        if (!_context.Database.IsRelational() || _context.Database.CurrentTransaction is not null)
         {
             return await operation(cancellationToken);
         }

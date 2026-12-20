@@ -1,4 +1,6 @@
-﻿namespace Infrastructure.EntityTypeConfiguration;
+using Domain.Enums;
+
+namespace Infrastructure.EntityTypeConfiguration;
 
 public class FinanceTenantConfiguration : IEntityTypeConfiguration<FinanceTenant>
 {
@@ -58,6 +60,7 @@ public class FinanceAccountConfiguration : IEntityTypeConfiguration<FinanceAccou
         builder.Property(x => x.CurrentBalance).HasColumnType("decimal(18,2)");
         builder.Property(x => x.BankName).HasMaxLength(120);
         builder.Property(x => x.AccountNumberMasked).HasMaxLength(80);
+        builder.Property(x => x.RowVersion).IsRowVersion();
         builder.HasOne(x => x.Branch).WithMany(x => x.FinanceAccounts).HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.LedgerAccount).WithMany().HasForeignKey(x => x.LedgerAccountId).OnDelete(DeleteBehavior.Restrict);
     }
@@ -69,7 +72,22 @@ public class AccountingPeriodConfiguration : IEntityTypeConfiguration<Accounting
     {
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Name).HasMaxLength(120).IsRequired();
+        builder.Property(x => x.Status).HasDefaultValue(AccountingPeriodStatus.Open).IsRequired();
+        builder.Property(x => x.ClosedBy).HasMaxLength(120);
+        builder.Property(x => x.LockedBy).HasMaxLength(120);
         builder.HasIndex(x => new { x.TenantId, x.StartsOn, x.EndsOn }).IsUnique();
+    }
+}
+
+public class FinanceNumberSequenceConfiguration : IEntityTypeConfiguration<FinanceNumberSequence>
+{
+    public void Configure(EntityTypeBuilder<FinanceNumberSequence> builder)
+    {
+        builder.HasKey(x => new { x.TenantId, x.SequenceType, x.PeriodKey });
+        builder.Property(x => x.TenantId).HasMaxLength(100).IsRequired();
+        builder.Property(x => x.SequenceType).HasMaxLength(20).IsRequired();
+        builder.Property(x => x.LastValue).IsRequired();
+        builder.Property(x => x.RowVersion).IsRowVersion();
     }
 }
 
@@ -108,11 +126,20 @@ public class FinancialTransactionConfiguration : IEntityTypeConfiguration<Financ
     {
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Code).HasMaxLength(80).IsRequired();
+        builder.Property(x => x.SourceDocumentId).HasMaxLength(120);
+        builder.Property(x => x.PaymentId).HasMaxLength(100);
+        builder.Property(x => x.IdempotencyKey).HasMaxLength(200);
         builder.Property(x => x.Amount).HasColumnType("decimal(18,2)");
         builder.Property(x => x.Category).HasMaxLength(120);
         builder.Property(x => x.CounterpartyName).HasMaxLength(250);
         builder.Property(x => x.Description).HasMaxLength(1000);
         builder.HasIndex(x => new { x.TenantId, x.Code }).IsUnique();
+        builder.HasIndex(x => new { x.TenantId, x.IdempotencyKey })
+            .IsUnique()
+            .HasFilter("[IdempotencyKey] IS NOT NULL");
+        builder.HasIndex(x => new { x.TenantId, x.SourceDocumentType, x.SourceDocumentId, x.PaymentId })
+            .IsUnique()
+            .HasFilter("[SourceDocumentId] IS NOT NULL AND [PaymentId] IS NOT NULL");
         builder.HasOne(x => x.FinanceAccount).WithMany().HasForeignKey(x => x.FinanceAccountId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.Branch).WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
         builder.HasOne(x => x.CostCenter).WithMany().HasForeignKey(x => x.CostCenterId).OnDelete(DeleteBehavior.Restrict);
