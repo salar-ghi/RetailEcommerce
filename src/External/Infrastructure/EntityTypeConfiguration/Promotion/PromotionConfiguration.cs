@@ -1,4 +1,6 @@
-﻿namespace Infrastructure.EntityTypeConfiguration;
+using Domain.Enums;
+
+namespace Infrastructure.EntityTypeConfiguration;
 
 public class PromotionConfiguration : IEntityTypeConfiguration<Promotion>
 {
@@ -34,6 +36,25 @@ public class PromotionConfiguration : IEntityTypeConfiguration<Promotion>
         builder.Property(p => p.Scope)
             .IsRequired()
             .HasConversion<string>(); // Store enum as string in DB
+
+        builder.Property(p => p.Channel)
+            .IsRequired()
+            .HasMaxLength(32)
+            .HasConversion<string>()
+            .HasDefaultValue(PromotionChannel.All);
+
+        builder.Property(p => p.MaxDiscountAmount)
+            .HasColumnType("decimal(18,2)");
+
+        builder.Property(p => p.PerUserMaxUsage);
+
+        builder.Property(p => p.IsStackable)
+            .IsRequired()
+            .HasDefaultValue(false);
+
+        builder.Property(p => p.Priority)
+            .IsRequired()
+            .HasDefaultValue(0);
 
         builder.Property(p => p.IsEnabled)
             .IsRequired()
@@ -228,5 +249,71 @@ public class CategoryPromotionConfiguration : IEntityTypeConfiguration<CategoryP
 
         // Table name
         builder.ToTable("CategoryPromotions");
+    }
+}
+
+public class BrandPromotionConfiguration : IEntityTypeConfiguration<BrandPromotion>
+{
+    public void Configure(EntityTypeBuilder<BrandPromotion> builder)
+    {
+        builder.HasKey(bp => new { bp.BrandId, bp.PromotionId });
+        builder.HasOne(bp => bp.Brand).WithMany().HasForeignKey(bp => bp.BrandId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(bp => bp.Promotion).WithMany(p => p.Brands).HasForeignKey(bp => bp.PromotionId).OnDelete(DeleteBehavior.Cascade);
+        builder.ToTable("BrandPromotions");
+    }
+}
+
+public class UserPromotionConfiguration : IEntityTypeConfiguration<UserPromotion>
+{
+    public void Configure(EntityTypeBuilder<UserPromotion> builder)
+    {
+        builder.HasKey(up => new { up.UserId, up.PromotionId });
+        builder.Property(up => up.UserId).HasMaxLength(450).IsRequired();
+        builder.HasOne(up => up.User).WithMany().HasForeignKey(up => up.UserId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(up => up.Promotion).WithMany(p => p.Users).HasForeignKey(up => up.PromotionId).OnDelete(DeleteBehavior.Cascade);
+        builder.ToTable("UserPromotions");
+    }
+}
+
+public class RolePromotionConfiguration : IEntityTypeConfiguration<RolePromotion>
+{
+    public void Configure(EntityTypeBuilder<RolePromotion> builder)
+    {
+        builder.HasKey(rp => new { rp.RoleId, rp.PromotionId });
+        builder.HasOne(rp => rp.Role).WithMany().HasForeignKey(rp => rp.RoleId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(rp => rp.Promotion).WithMany(p => p.Roles).HasForeignKey(rp => rp.PromotionId).OnDelete(DeleteBehavior.Cascade);
+        builder.ToTable("RolePromotions");
+    }
+}
+
+public class BranchPromotionConfiguration : IEntityTypeConfiguration<BranchPromotion>
+{
+    public void Configure(EntityTypeBuilder<BranchPromotion> builder)
+    {
+        builder.HasKey(bp => new { bp.BranchId, bp.PromotionId });
+        builder.Property(bp => bp.BranchId).HasMaxLength(450).IsRequired();
+        builder.HasOne(bp => bp.Branch).WithMany().HasForeignKey(bp => bp.BranchId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(bp => bp.Promotion).WithMany(p => p.Branches).HasForeignKey(bp => bp.PromotionId).OnDelete(DeleteBehavior.Cascade);
+        builder.ToTable("BranchPromotions");
+    }
+}
+
+public class PromotionRedemptionConfiguration : IEntityTypeConfiguration<PromotionRedemption>
+{
+    public void Configure(EntityTypeBuilder<PromotionRedemption> builder)
+    {
+        builder.HasKey(r => r.Id);
+        builder.Property(r => r.OrderId).HasMaxLength(450).IsRequired();
+        builder.Property(r => r.UserId).HasMaxLength(450).IsRequired();
+        builder.Property(r => r.DiscountAmount).HasColumnType("decimal(18,2)").IsRequired();
+        builder.Property(r => r.RedeemedAt).IsRequired();
+        builder.HasIndex(r => new { r.OrderId, r.PromotionId }).IsUnique();
+        builder.HasIndex(r => new { r.PromotionId, r.UserId });
+        builder.HasIndex(r => new { r.DiscountId, r.UserId });
+        builder.HasOne(r => r.Promotion).WithMany(p => p.Redemptions).HasForeignKey(r => r.PromotionId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(r => r.Discount).WithMany().HasForeignKey(r => r.DiscountId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(r => r.Order).WithMany().HasForeignKey(r => r.OrderId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(r => r.User).WithMany().HasForeignKey(r => r.UserId).OnDelete(DeleteBehavior.Restrict);
+        builder.ToTable("PromotionRedemptions");
     }
 }

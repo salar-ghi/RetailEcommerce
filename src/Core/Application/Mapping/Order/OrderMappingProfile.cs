@@ -26,6 +26,8 @@ public class OrderMappingProfile : IRegister
             .Map(dest => dest.CashierShiftId, src => src.CashierShiftId)
             .Map(dest => dest.Status, src => MapOrderStatus(src.Status))
             .Map(dest => dest.DiscountAmount, src => src.DiscountAmount)
+            .Map(dest => dest.AppliedPromotionCode, src => src.AppliedPromotionCode)
+            .Map(dest => dest.AppliedPromotionId, src => src.AppliedPromotionId)
             .Map(dest => dest.TaxRate, src => src.TaxRate)
             .Map(dest => dest.TaxAmount, src => src.TaxAmount)
             .Map(dest => dest.ShippingAmount, src => src.ShippingAmount)
@@ -47,6 +49,8 @@ public class OrderMappingProfile : IRegister
 
         config.NewConfig<OrderItem, OrderItemDto>()
             .Map(dest => dest.ProductName, src => src.Product != null ? src.Product.Name : string.Empty)
+            .Map(dest => dest.DiscountAmount, src => src.DiscountAmount)
+            .Map(dest => dest.DiscountedPrice, src => src.DiscountedPrice)
             .Map(dest => dest.TotalPrice, src => src.Subtotal)
             .TwoWays();
     }

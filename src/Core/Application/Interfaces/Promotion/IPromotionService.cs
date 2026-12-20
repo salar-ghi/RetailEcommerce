@@ -1,4 +1,4 @@
-﻿namespace Application.Interfaces;
+namespace Application.Interfaces;
 
 public interface IPromotionService
 {
@@ -10,6 +10,8 @@ public interface IPromotionService
     Task<PromotionDiscountDto> UpdateDiscountAsync(int discountId, UpdateDiscountRequestDto request);
     Task DeleteDiscountAsync(int discountId);
     Task<DiscountCalculationResultDto> CalculateDiscountAsync(DiscountCalculationRequestDto request);
+    Task<DiscountReservationResultDto> ValidateAndReserveDiscountAsync(ReserveDiscountRequestDto request, CancellationToken cancellationToken = default);
+    Task ReleaseOrderDiscountAsync(string orderId, CancellationToken cancellationToken = default);
     Task ApplyPromotionsToOrderAsync(Order order);
     Task ApplyPromotionsToProductAsync(Product product);
 }

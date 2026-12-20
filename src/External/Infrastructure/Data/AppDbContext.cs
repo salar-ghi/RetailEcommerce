@@ -65,6 +65,11 @@ public class AppDbContext : DbContext
     public DbSet<PromotionCondition> PromotionCondition { get; set; }
     public DbSet<Discount> Discount { get; set; }
     public DbSet<CategoryPromotion> CategoryPromotion { get; set; }
+    public DbSet<BrandPromotion> BrandPromotion { get; set; }
+    public DbSet<UserPromotion> UserPromotion { get; set; }
+    public DbSet<RolePromotion> RolePromotion { get; set; }
+    public DbSet<BranchPromotion> BranchPromotion { get; set; }
+    public DbSet<PromotionRedemption> PromotionRedemptions { get; set; }
     public DbSet<OrderPromotion> OrderPromotion { get; set; }
     public DbSet<ProductPromotion> ProductPromotion { get; set; }
     public DbSet<Payment> Payments { get; set; }
@@ -167,6 +172,11 @@ public class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new ProductPromotionConfiguration());
         modelBuilder.ApplyConfiguration(new OrderPromotionConfiguration());
         modelBuilder.ApplyConfiguration(new CategoryPromotionConfiguration());
+        modelBuilder.ApplyConfiguration(new BrandPromotionConfiguration());
+        modelBuilder.ApplyConfiguration(new UserPromotionConfiguration());
+        modelBuilder.ApplyConfiguration(new RolePromotionConfiguration());
+        modelBuilder.ApplyConfiguration(new BranchPromotionConfiguration());
+        modelBuilder.ApplyConfiguration(new PromotionRedemptionConfiguration());
     }
 
     private static void ConfigureEavAttributes(ModelBuilder modelBuilder)

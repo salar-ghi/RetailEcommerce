@@ -10,6 +10,8 @@ public class Order : BaseModel<string>
 
     public OrderStatus Status { get; set; } = OrderStatus.Pending;
     public decimal DiscountAmount { get; set; } = 0m;
+    public string? AppliedPromotionCode { get; set; }
+    public int? AppliedPromotionId { get; set; }
     public decimal TaxRate { get; set; } = 0m;
     public decimal TaxAmount { get; set; } = 0m;
     public decimal ShippingAmount { get; set; } = 0m;

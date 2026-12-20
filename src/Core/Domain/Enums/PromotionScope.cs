@@ -1,4 +1,4 @@
-﻿namespace Domain.Enums;
+namespace Domain.Enums;
 
 public enum PromotionScope
 {
@@ -6,5 +6,8 @@ public enum PromotionScope
     Order,
     Category,
     Brand,
-    Sitewide
+    Sitewide,
+    All,
+    User,
+    Role
 }

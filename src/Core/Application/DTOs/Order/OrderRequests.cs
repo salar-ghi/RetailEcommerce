@@ -38,6 +38,7 @@ public sealed class CreateStorefrontOrderRequest
     public string? Provider { get; set; }
     public string? BranchId { get; set; }
     public string? PromotionCode { get; set; }
+    public string? DiscountCode { get; set; }
     public decimal TaxRate { get; set; }
     public decimal ShippingAmount { get; set; }
 }

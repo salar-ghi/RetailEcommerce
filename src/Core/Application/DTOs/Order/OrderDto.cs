@@ -17,6 +17,8 @@ public class OrderDto
     public string Date { get; set; }
     public string Status { get; set; }
     public decimal DiscountAmount { get; set; }
+    public string? AppliedPromotionCode { get; set; }
+    public int? AppliedPromotionId { get; set; }
     public decimal TaxRate { get; set; }
     public decimal TaxAmount { get; set; }
     public decimal ShippingAmount { get; set; }

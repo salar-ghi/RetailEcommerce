@@ -13,6 +13,7 @@ public class OrderService : IOrderService
     private readonly IFinanceService _financeService;
     private readonly IPaymentService? _paymentService;
     private readonly PaymentGatewaysOptions _gatewayOptions;
+    private readonly IPromotionService? _promotionService;
 
     public OrderService(IUnitOfWork unitOfWork,
         IBasketService basketService,
@@ -20,7 +21,8 @@ public class OrderService : IOrderService
         IRedisCacheService cacheService,
         IFinanceService financeService,
         IPaymentService? paymentService = null,
-        IOptions<PaymentGatewaysOptions>? gatewayOptions = null)
+        IOptions<PaymentGatewaysOptions>? gatewayOptions = null,
+        IPromotionService? promotionService = null)
     {
         _unitOfWork = unitOfWork;
         _basketService = basketService;
@@ -29,6 +31,7 @@ public class OrderService : IOrderService
         _financeService = financeService;
         _paymentService = paymentService;
         _gatewayOptions = gatewayOptions?.Value ?? new PaymentGatewaysOptions();
+        _promotionService = promotionService;
     }
 
     public async Task<OrderDto> CreateStorefrontOrderAsync(CreateStorefrontOrderRequest request)
@@ -93,10 +96,12 @@ public class OrderService : IOrderService
                 Items = request.Items.Select(item => new OrderItem { ProductId = item.ProductId, Quantity = item.Quantity, UnitPrice = item.Price }).ToList()
             };
 
-            if (!string.IsNullOrWhiteSpace(request.PromotionCode))
+            var storefrontPromoCode = !string.IsNullOrWhiteSpace(request.DiscountCode)
+                ? request.DiscountCode
+                : request.PromotionCode;
+            if (!string.IsNullOrWhiteSpace(storefrontPromoCode))
             {
-                var promoDiscount = await ApplyPromotionCodeAsync(orderEntity, request.PromotionCode, subtotal, ct);
-                orderEntity.DiscountAmount = promoDiscount;
+                await ApplyPromotionCodeAsync(orderEntity, storefrontPromoCode, ct);
             }
 
             await ComputeOrderTaxAndShippingAsync(orderEntity, request.TaxRate, request.ShippingAmount, ct);
@@ -259,13 +264,12 @@ public class OrderService : IOrderService
                 }).ToList()
             };
 
-            if (!string.IsNullOrWhiteSpace(request.PromotionCode))
+            var manualPromoCode = !string.IsNullOrWhiteSpace(request.DiscountCode)
+                ? request.DiscountCode
+                : request.PromotionCode;
+            if (!string.IsNullOrWhiteSpace(manualPromoCode))
             {
-                var promoDiscount = await ApplyPromotionCodeAsync(orderEntity, request.PromotionCode, subtotal, ct);
-                if (orderEntity.DiscountAmount <= 0m)
-                {
-                    orderEntity.DiscountAmount = promoDiscount;
-                }
+                await ApplyPromotionCodeAsync(orderEntity, manualPromoCode, ct);
             }
 
             await ComputeOrderTaxAndShippingAsync(orderEntity, request.TaxRate, request.ShippingAmount, ct);
@@ -558,6 +562,10 @@ public class OrderService : IOrderService
             order.ModifiedTime = DateTime.UtcNow;
 
             var restoredCogs = await RestoreInventoryForOrderAsync(itemsToRestore);
+            if (order.Status == OrderStatus.Returned)
+            {
+                await _unitOfWork.Promotions.ReleaseOrderPromotionsAsync(order.Id, ct);
+            }
             await _unitOfWork.SaveChangesAsync();
 
             await SyncRefundsToFinanceAsync(order, request, ct);
@@ -991,46 +999,48 @@ public class OrderService : IOrderService
             onlineDefaults?.FinanceAccountId);
     }
 
-    private async Task<decimal> ApplyPromotionCodeAsync(Order order, string promotionCode, decimal subtotal, CancellationToken cancellationToken)
+    private async Task ApplyPromotionCodeAsync(Order order, string promotionCode, CancellationToken cancellationToken)
     {
-        var promotion = await _unitOfWork.Promotions.GetPromotionByCodeAsync(promotionCode, asNoTracking: false);
-        if (promotion is null || promotion.IsDeleted)
-        {
-            throw new InvalidOperationException($"Promotion code '{promotionCode}' was not found.");
-        }
-
-        var now = DateTime.UtcNow;
-        if (!promotion.IsEnabled) throw new InvalidOperationException($"Promotion code '{promotion.Code}' is inactive.");
-        if (now < promotion.StartDate) throw new InvalidOperationException($"Promotion code '{promotion.Code}' has not started yet.");
-        if (now > promotion.EndDate) throw new InvalidOperationException($"Promotion code '{promotion.Code}' has expired.");
-
-        var minOrderCondition = promotion.Conditions?.FirstOrDefault(c => c.Type == ConditionType.MinOrderAmount);
-        if (minOrderCondition is not null
-            && decimal.TryParse(minOrderCondition.Value, System.Globalization.NumberStyles.Any, System.Globalization.CultureInfo.InvariantCulture, out var minAmount)
-            && subtotal < minAmount)
-        {
-            throw new InvalidOperationException($"Order subtotal ({subtotal}) is below minimum amount ({minAmount}) for promotion '{promotion.Code}'.");
-        }
-
-        var discount = promotion.Discounts?.FirstOrDefault()
-            ?? throw new InvalidOperationException($"Promotion '{promotion.Code}' has no discount definition.");
-
-        var incremented = await _unitOfWork.Promotions.TryIncrementDiscountUsageAsync(discount.Id, cancellationToken);
-        if (!incremented)
-        {
-            throw new InvalidOperationException($"Promotion code '{promotion.Code}' usage limit has been reached.");
-        }
-
-        await _unitOfWork.Promotions.AddOrderPromotionAsync(new OrderPromotion
+        var promoService = _promotionService ?? new PromotionService(_unitOfWork, _mapper, _cacheService);
+        var reservation = await promoService.ValidateAndReserveDiscountAsync(new ReserveDiscountRequestDto
         {
             OrderId = order.Id,
-            PromotionId = promotion.Id
+            Code = promotionCode,
+            UserId = order.CustomerId,
+            Channel = order.Channel,
+            BranchId = order.BranchId,
+            IncludeSubcategories = true,
+            Items = order.Items.Select(i => new DiscountCalculationItemDto
+            {
+                ProductId = i.ProductId,
+                Quantity = i.Quantity,
+                UnitPrice = i.UnitPrice
+            }).ToList()
         }, cancellationToken);
 
-        var rawDiscount = discount.Type == DiscountType.Percentage
-            ? subtotal * (discount.Value / 100m)
-            : discount.Value;
-        return FinanceMoney.Normalize(Math.Min(subtotal, Math.Max(0m, rawDiscount)), FinanceMoney.CanonicalCurrency);
+        order.AppliedPromotionCode = reservation.Code;
+        order.AppliedPromotionId = reservation.PromotionId;
+        order.DiscountAmount = reservation.DiscountAmount;
+
+        // Map allocated line-item discounts back onto OrderItem rows (consuming duplicates in order).
+        var linesByProduct = reservation.Lines
+            .GroupBy(l => l.ProductId)
+            .ToDictionary(g => g.Key, g => new Queue<DiscountCalculationLineDto>(g));
+
+        foreach (var item in order.Items)
+        {
+            if (linesByProduct.TryGetValue(item.ProductId, out var queue) && queue.Count > 0)
+            {
+                var line = queue.Dequeue();
+                item.DiscountAmount = line.DiscountAmount;
+                item.DiscountedPrice = line.DiscountedUnitPrice;
+            }
+            else
+            {
+                item.DiscountAmount = 0m;
+                item.DiscountedPrice = 0m;
+            }
+        }
     }
 
     private static List<OrderItem> ResolveReturnItemsToRestore(Order order, CreateReturnRequest request)

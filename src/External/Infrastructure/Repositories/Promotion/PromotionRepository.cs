@@ -41,6 +41,18 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
     public async Task AddOrderPromotionAsync(OrderPromotion orderPromotion, CancellationToken cancellationToken = default) =>
         await _context.OrderPromotion.AddAsync(orderPromotion, cancellationToken);
 
+    public async Task AddRedemptionAsync(PromotionRedemption redemption, CancellationToken cancellationToken = default) =>
+        await _context.PromotionRedemptions.AddAsync(redemption, cancellationToken);
+
+    public async Task<int> CountUserRedemptionsAsync(int promotionId, string userId, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(userId)) return 0;
+        var normalizedUserId = userId.Trim();
+        return await _context.PromotionRedemptions
+            .AsNoTracking()
+            .CountAsync(r => r.PromotionId == promotionId && r.UserId == normalizedUserId && !r.IsDeleted, cancellationToken);
+    }
+
     public async Task<bool> TryIncrementDiscountUsageAsync(int discountId, CancellationToken cancellationToken = default)
     {
         if (!_context.Database.IsRelational())
@@ -78,20 +90,32 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
 
     public async Task<int> ReleaseOrderPromotionsAsync(string orderId, CancellationToken cancellationToken = default)
     {
+        var redemptions = await _context.PromotionRedemptions
+            .AsTracking()
+            .Where(r => r.OrderId == orderId && !r.IsDeleted)
+            .ToListAsync(cancellationToken);
+
         var orderPromotions = await _context.OrderPromotion
             .AsTracking()
             .Where(op => op.OrderId == orderId)
             .ToListAsync(cancellationToken);
 
-        if (orderPromotions.Count == 0)
+        if (redemptions.Count == 0 && orderPromotions.Count == 0)
         {
             return 0;
         }
 
-        var promotionIds = orderPromotions.Select(op => op.PromotionId).Distinct().ToList();
+        var discountIds = redemptions.Select(r => r.DiscountId).Distinct().ToList();
+        var redeemedPromotionIds = redemptions.Select(r => r.PromotionId).ToHashSet();
+        var fallbackPromotionIds = orderPromotions
+            .Select(op => op.PromotionId)
+            .Where(pid => !redeemedPromotionIds.Contains(pid))
+            .Distinct()
+            .ToList();
+
         var discounts = await _context.Discount
             .AsTracking()
-            .Where(d => promotionIds.Contains(d.PromotionId) && !d.IsDeleted)
+            .Where(d => (discountIds.Contains(d.Id) || fallbackPromotionIds.Contains(d.PromotionId)) && !d.IsDeleted)
             .ToListAsync(cancellationToken);
 
         var now = DateTime.UtcNow;
@@ -125,8 +149,16 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
             }
         }
 
-        _context.OrderPromotion.RemoveRange(orderPromotions);
-        return orderPromotions.Count;
+        if (redemptions.Count > 0)
+        {
+            _context.PromotionRedemptions.RemoveRange(redemptions);
+        }
+        if (orderPromotions.Count > 0)
+        {
+            _context.OrderPromotion.RemoveRange(orderPromotions);
+        }
+
+        return Math.Max(redemptions.Count, orderPromotions.Count);
     }
 
     private IQueryable<Promotion> QueryWithDetails(bool asNoTracking)
@@ -136,6 +168,10 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
             .Include(p => p.Discounts)
             .Include(p => p.Products)
             .Include(p => p.Categories)
+            .Include(p => p.Brands)
+            .Include(p => p.Users)
+            .Include(p => p.Roles)
+            .Include(p => p.Branches)
             .AsSplitQuery();
 
         return asNoTracking ? query.AsNoTracking() : query.AsTracking();

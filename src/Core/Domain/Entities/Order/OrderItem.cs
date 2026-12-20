@@ -6,6 +6,7 @@ public class OrderItem : BaseModel<int>
     public Product Product { get; set; }
     public decimal Quantity { get; set; }
     public decimal UnitPrice { get; set; }
+    public decimal DiscountAmount { get; set; } = 0m;
     public decimal DiscountedPrice { get; set; }
     public decimal Subtotal => Quantity * (DiscountedPrice > 0 ? DiscountedPrice : UnitPrice);
     public string SaleUnit { get; set; } = "piece";

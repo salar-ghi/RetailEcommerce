@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261220083000_PaymentGatewayAndPendingOrderStatus";
+    public override string LastMigrationId => "20261220090000_RuleBasedScopedPromotions";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2647,6 +2647,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .ValueGeneratedOnAdd()
                     .HasColumnType("nvarchar(450)");
 
+                b.Property<string>("AppliedPromotionCode")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<int?>("AppliedPromotionId")
+                    .HasColumnType("int");
+
                 b.Property<string>("BasketId")
                     .HasMaxLength(50)
                     .HasColumnType("nvarchar(50)");
@@ -2783,6 +2790,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<DateTime>("CreatedTime")
                     .HasColumnType("datetime2");
+
+                b.Property<decimal>("DiscountAmount")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("decimal(18,2)")
+                    .HasDefaultValue(0m);
 
                 b.Property<decimal>("DiscountedPrice")
                     .HasColumnType("decimal(18,2)");
@@ -3566,6 +3578,125 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("ProductPromotions");
             });
 
+        modelBuilder.Entity("Domain.Entities.BrandPromotion", b =>
+            {
+                b.Property<int>("BrandId")
+                    .HasColumnType("int");
+
+                b.Property<int>("PromotionId")
+                    .HasColumnType("int");
+
+                b.HasKey("BrandId", "PromotionId");
+
+                b.HasIndex("PromotionId");
+
+                b.ToTable("BrandPromotions");
+            });
+
+        modelBuilder.Entity("Domain.Entities.BranchPromotion", b =>
+            {
+                b.Property<string>("BranchId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<int>("PromotionId")
+                    .HasColumnType("int");
+
+                b.HasKey("BranchId", "PromotionId");
+
+                b.HasIndex("PromotionId");
+
+                b.ToTable("BranchPromotions");
+            });
+
+        modelBuilder.Entity("Domain.Entities.RolePromotion", b =>
+            {
+                b.Property<int>("RoleId")
+                    .HasColumnType("int");
+
+                b.Property<int>("PromotionId")
+                    .HasColumnType("int");
+
+                b.HasKey("RoleId", "PromotionId");
+
+                b.HasIndex("PromotionId");
+
+                b.ToTable("RolePromotions");
+            });
+
+        modelBuilder.Entity("Domain.Entities.UserPromotion", b =>
+            {
+                b.Property<string>("UserId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<int>("PromotionId")
+                    .HasColumnType("int");
+
+                b.HasKey("UserId", "PromotionId");
+
+                b.HasIndex("PromotionId");
+
+                b.ToTable("UserPromotions");
+            });
+
+        modelBuilder.Entity("Domain.Entities.PromotionRedemption", b =>
+            {
+                b.Property<string>("Id")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("CreatedBy")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("CreatedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<decimal>("DiscountAmount")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<int>("DiscountId")
+                    .HasColumnType("int");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("bit");
+
+                b.Property<string>("ModifiedBy")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("ModifiedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("OrderId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<int>("PromotionId")
+                    .HasColumnType("int");
+
+                b.Property<DateTime>("RedeemedAt")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("UserId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("UserId");
+
+                b.HasIndex("DiscountId", "UserId");
+
+                b.HasIndex("OrderId", "PromotionId")
+                    .IsUnique();
+
+                b.HasIndex("PromotionId", "UserId");
+
+                b.ToTable("PromotionRedemptions");
+            });
+
         modelBuilder.Entity("Domain.Entities.ProductReview", b =>
             {
                 var id = b.Property<long>("Id")
@@ -4001,6 +4132,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
 
+                b.Property<string>("Channel")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasMaxLength(32)
+                    .HasColumnType("nvarchar(32)")
+                    .HasDefaultValue("All");
+
                 b.Property<string>("Code")
                     .IsRequired()
                     .HasMaxLength(50)
@@ -4029,6 +4167,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("bit")
                     .HasDefaultValue(true);
 
+                b.Property<bool>("IsStackable")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
+                b.Property<decimal?>("MaxDiscountAmount")
+                    .HasColumnType("decimal(18,2)");
+
                 b.Property<string>("ModifiedBy")
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
@@ -4040,6 +4186,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .IsRequired()
                     .HasMaxLength(100)
                     .HasColumnType("nvarchar(100)");
+
+                b.Property<int?>("PerUserMaxUsage")
+                    .HasColumnType("int");
+
+                b.Property<int>("Priority")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int")
+                    .HasDefaultValue(0);
 
                 b.Property<string>("Scope")
                     .IsRequired()
@@ -5824,6 +5978,117 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Promotion");
             });
 
+        modelBuilder.Entity("Domain.Entities.BrandPromotion", b =>
+            {
+                b.HasOne("Domain.Entities.Brand", "Brand")
+                    .WithMany()
+                    .HasForeignKey("BrandId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.Promotion", "Promotion")
+                    .WithMany("Brands")
+                    .HasForeignKey("PromotionId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Brand");
+
+                b.Navigation("Promotion");
+            });
+
+        modelBuilder.Entity("Domain.Entities.BranchPromotion", b =>
+            {
+                b.HasOne("Domain.Entities.FinanceBranch", "Branch")
+                    .WithMany()
+                    .HasForeignKey("BranchId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.Promotion", "Promotion")
+                    .WithMany("Branches")
+                    .HasForeignKey("PromotionId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Branch");
+
+                b.Navigation("Promotion");
+            });
+
+        modelBuilder.Entity("Domain.Entities.RolePromotion", b =>
+            {
+                b.HasOne("Domain.Entities.Role", "Role")
+                    .WithMany()
+                    .HasForeignKey("RoleId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.Promotion", "Promotion")
+                    .WithMany("Roles")
+                    .HasForeignKey("PromotionId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Role");
+
+                b.Navigation("Promotion");
+            });
+
+        modelBuilder.Entity("Domain.Entities.UserPromotion", b =>
+            {
+                b.HasOne("Domain.Entities.User", "User")
+                    .WithMany()
+                    .HasForeignKey("UserId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.Promotion", "Promotion")
+                    .WithMany("Users")
+                    .HasForeignKey("PromotionId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("User");
+
+                b.Navigation("Promotion");
+            });
+
+        modelBuilder.Entity("Domain.Entities.PromotionRedemption", b =>
+            {
+                b.HasOne("Domain.Entities.Discount", "Discount")
+                    .WithMany()
+                    .HasForeignKey("DiscountId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.Order", "Order")
+                    .WithMany()
+                    .HasForeignKey("OrderId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.Promotion", "Promotion")
+                    .WithMany("Redemptions")
+                    .HasForeignKey("PromotionId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.User", "User")
+                    .WithMany()
+                    .HasForeignKey("UserId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.Navigation("Discount");
+
+                b.Navigation("Order");
+
+                b.Navigation("Promotion");
+
+                b.Navigation("User");
+            });
+
         modelBuilder.Entity("Domain.Entities.ProductReview", b =>
             {
                 b.HasOne("Domain.Entities.Product", "Product")
@@ -6242,6 +6507,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
         modelBuilder.Entity("Domain.Entities.Promotion", b =>
             {
+                b.Navigation("Branches");
+
+                b.Navigation("Brands");
+
                 b.Navigation("Categories");
 
                 b.Navigation("Conditions");
@@ -6251,6 +6520,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Orders");
 
                 b.Navigation("Products");
+
+                b.Navigation("Redemptions");
+
+                b.Navigation("Roles");
+
+                b.Navigation("Users");
             });
 
         modelBuilder.Entity("Domain.Entities.Role", b =>

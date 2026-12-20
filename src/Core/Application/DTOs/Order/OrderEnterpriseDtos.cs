@@ -42,6 +42,7 @@ public sealed class CreateManualOrderRequest
     public decimal FinalTotal { get; set; }
     public List<OrderPaymentSplitDto> Payments { get; set; } = new();
     public string? PromotionCode { get; set; }
+    public string? DiscountCode { get; set; }
     public string? Notes { get; set; }
 }
 

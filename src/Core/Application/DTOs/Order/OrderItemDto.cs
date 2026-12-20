@@ -7,6 +7,8 @@ public class OrderItemDto
     public string ProductName { get; set; }
     public decimal Quantity { get; set; }
     public decimal UnitPrice { get; set; }
+    public decimal DiscountAmount { get; set; }
+    public decimal DiscountedPrice { get; set; }
     public decimal TotalPrice { get; set; }
     public string SaleUnit { get; set; }
     public string WeightUnit { get; set; }

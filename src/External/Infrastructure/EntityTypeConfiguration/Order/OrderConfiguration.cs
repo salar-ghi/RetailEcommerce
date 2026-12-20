@@ -13,6 +13,8 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(o => o.CustomerId).IsRequired();
         builder.Property(o => o.Status).IsRequired();
         builder.Property(o => o.DiscountAmount).HasPrecision(18, 2).HasDefaultValue(0m);
+        builder.Property(o => o.AppliedPromotionCode).HasMaxLength(100);
+        builder.Property(o => o.AppliedPromotionId);
         builder.Property(o => o.TaxRate).HasPrecision(18, 4).HasDefaultValue(0m);
         builder.Property(o => o.TaxAmount).HasPrecision(18, 2).HasDefaultValue(0m);
         builder.Property(o => o.ShippingAmount).HasPrecision(18, 2).HasDefaultValue(0m);
@@ -104,6 +106,10 @@ public class OrderItemConfiguration : IEntityTypeConfiguration<OrderItem>
         builder.Property(oi => oi.ShelfCode).HasMaxLength(80).IsRequired(false);
         builder.Property(oi => oi.SerialNumber).HasMaxLength(150).IsRequired(false);
         builder.Property(oi => oi.BatchCode).HasMaxLength(100).IsRequired(false);
+
+        builder.Property(oi => oi.DiscountAmount)
+            .HasColumnType("decimal(18,2)")
+            .HasDefaultValue(0m);
 
         builder.Property(oi => oi.DiscountedPrice)
             .HasColumnType("decimal(18,2)");
