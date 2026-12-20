@@ -264,7 +264,7 @@ public class OrderMapLocationTests : IDisposable
         Assert.NotNull(created.Coordinates);
         Assert.Equal(35.6997, created.Coordinates!.Latitude);
         Assert.Equal(51.3380, created.Coordinates.Longitude);
-        Assert.Equal("panel", created.Channel);
+        Assert.Equal("online", created.Channel);
         Assert.Equal(string.Empty, created.Notes);
         Assert.Single(created.Items);
         Assert.Equal("SN-2026-001", created.Items[0].SerialNumber);

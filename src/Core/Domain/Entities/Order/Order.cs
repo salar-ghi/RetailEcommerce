@@ -18,6 +18,13 @@ public class Order : BaseModel<string>
     // collect it. Default it so orders created without an optional note persist.
     public string Notes { get; set; } = string.Empty;
     public OrderSource Source { get; set; } = OrderSource.Storefront;
+    public OrderChannel Channel { get; set; } = OrderChannel.Online;
+    public string? BranchId { get; set; }
+    public FinanceBranch? Branch { get; set; }
+    public string? RegisterId { get; set; }
+    public CashRegister? Register { get; set; }
+    public string? CashierShiftId { get; set; }
+    public CashierShift? CashierShift { get; set; }
     public string? BasketId { get; set; }
     public ShippingAddress ShippingAddress { get; set; } = new ShippingAddress();
     public double? ShippingLatitude { get; set; }

@@ -66,12 +66,12 @@ public class OrderFinanceServiceTests : IDisposable
 
         // Assert
         var accounts = await _financeService.GetChartOfAccountsAsync();
-        Assert.Equal(11, accounts.Count);
+        Assert.Equal(12, accounts.Count);
 
         // Calling it again should be idempotent and not attempt re-adding existing codes
         await _financeService.EnsureDefaultsAsync();
         var accountsAfterSecondCall = await _financeService.GetChartOfAccountsAsync();
-        Assert.Equal(11, accountsAfterSecondCall.Count);
+        Assert.Equal(12, accountsAfterSecondCall.Count);
     }
 
     [Fact]

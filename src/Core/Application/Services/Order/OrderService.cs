@@ -4,8 +4,6 @@ namespace Application.Services;
 
 public class OrderService : IOrderService
 {
-    private const string DefaultBranchId = "default-branch";
-    private const string DefaultFinanceAccountId = "default-cash";
     private readonly IUnitOfWork _unitOfWork;
     private readonly IRedisCacheService _cacheService;
     private readonly IBasketService _basketService;
@@ -54,6 +52,7 @@ public class OrderService : IOrderService
 
         var order = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
+            var resolved = await ResolveOrderContextAsync(OrderChannel.Online, request.BranchId, registerId: null, cashierShiftId: null, ct);
             var subtotal = request.Items.Sum(item => item.Quantity * item.Price);
             var orderEntity = new Order
             {
@@ -62,6 +61,10 @@ public class OrderService : IOrderService
                 CreatedTime = DateTime.UtcNow,
                 Status = OrderStatus.Pending,
                 Source = OrderSource.Storefront,
+                Channel = resolved.Channel,
+                BranchId = resolved.BranchId,
+                RegisterId = resolved.RegisterId,
+                CashierShiftId = resolved.CashierShiftId,
                 Notes = request.Notes?.Trim() ?? string.Empty,
                 RowVersion = Array.Empty<byte>(),
                 ShippingAddress = shippingAddress,
@@ -87,8 +90,8 @@ public class OrderService : IOrderService
                     Status = PaymentStatus.Pending,
                     PaymentDate = DateTime.UtcNow,
                     TransactionId = string.Empty,
-                    FinanceAccountId = DefaultFinanceAccountId,
-                    BranchId = DefaultBranchId,
+                    FinanceAccountId = resolved.DefaultFinanceAccountId ?? string.Empty,
+                    BranchId = resolved.BranchId ?? string.Empty,
                     RowVersion = Array.Empty<byte>()
                 }
             };
@@ -104,7 +107,7 @@ public class OrderService : IOrderService
                     OrderId = orderEntity.Id,
                     Amount = cogsAmount,
                     Currency = FinanceMoney.CanonicalCurrency,
-                    BranchId = DefaultBranchId,
+                    BranchId = resolved.BranchId,
                     Description = $"COGS for storefront order {orderEntity.Id}",
                     AccountingDate = orderEntity.CreatedTime
                 }, ct);
@@ -134,6 +137,8 @@ public class OrderService : IOrderService
 
         var order = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
+            var channel = ResolveOrderChannel(request.Channel, request.RegisterId);
+            var resolved = await ResolveOrderContextAsync(channel, request.BranchId, request.RegisterId, request.CashierShiftId, ct);
             var customerId = await ResolveCustomerAsync(request, coordinates);
             var subtotal = request.Items.Sum(i => i.TotalPrice > 0 ? i.TotalPrice : i.Quantity * i.UnitPrice);
             var paid = request.Payments.Where(p => !IsCredit(p.Method)).Sum(p => p.Amount);
@@ -149,6 +154,10 @@ public class OrderService : IOrderService
                 CustomerId = customerId,
                 CreatedTime = DateTime.UtcNow,
                 Source = ResolveOrderSource(request.Channel),
+                Channel = resolved.Channel,
+                BranchId = resolved.BranchId,
+                RegisterId = resolved.RegisterId,
+                CashierShiftId = resolved.CashierShiftId,
                 DiscountAmount = request.DiscountAmount,
                 Notes = request.Notes?.Trim() ?? string.Empty,
                 RowVersion = Array.Empty<byte>(),
@@ -180,8 +189,8 @@ public class OrderService : IOrderService
                     Status = p.Status,
                     TransactionId = NormalizeTransactionId(p.GatewayTxnId),
                     DueDate = p.DueDate,
-                    FinanceAccountId = NormalizeFinanceAccountId(p.FinanceAccountId),
-                    BranchId = NormalizeBranchId(p.BranchId),
+                    FinanceAccountId = ResolvePaymentAccountId(p.FinanceAccountId, resolved.DefaultFinanceAccountId),
+                    BranchId = ResolvePaymentBranchId(p.BranchId, resolved.BranchId),
                     PaymentDate = DateTime.UtcNow,
                     RowVersion = Array.Empty<byte>()
                 }).ToList()
@@ -202,7 +211,7 @@ public class OrderService : IOrderService
             var cogsAmount = await DeductInventoryForOrderAsync(orderEntity.Items);
             await _unitOfWork.Orders.AddAsync(orderEntity);
             await _unitOfWork.SaveChangesAsync();
-            await SyncPaymentsToFinanceAsync(orderEntity, ct);
+            await SyncPaymentsToFinanceAsync(orderEntity, resolved, ct);
 
             if (cogsAmount > 0m)
             {
@@ -571,7 +580,7 @@ public class OrderService : IOrderService
         return user.Id;
     }
 
-    private async Task SyncPaymentsToFinanceAsync(Order order, CancellationToken cancellationToken)
+    private async Task SyncPaymentsToFinanceAsync(Order order, ResolvedOrderContext resolved, CancellationToken cancellationToken)
     {
         var dtos = order.Payments
             .Where(p => p.Method != PaymentMethod.Credit && p.Status == PaymentStatus.Completed && p.Amount > 0m)
@@ -582,8 +591,8 @@ public class OrderService : IOrderService
                 Currency = FinanceMoney.CanonicalCurrency,
                 PaymentId = payment.Id,
                 IdempotencyKey = $"order-payment:{order.Id}:{payment.Id}",
-                FinanceAccountId = NormalizeFinanceAccountId(payment.FinanceAccountId),
-                BranchId = NormalizeBranchId(payment.BranchId),
+                FinanceAccountId = ResolvePaymentAccountId(payment.FinanceAccountId, resolved.DefaultFinanceAccountId),
+                BranchId = string.IsNullOrWhiteSpace(payment.BranchId) ? order.BranchId : payment.BranchId,
                 PaymentMethod = MapFinanceMethod(payment.Method),
                 CounterpartyId = order.CustomerId,
                 CounterpartyName = order.Customer?.FirstName
@@ -599,6 +608,16 @@ public class OrderService : IOrderService
     private async Task SyncRefundsToFinanceAsync(Order order, CreateReturnRequest request, CancellationToken cancellationToken)
     {
         var refunds = request.Refunds ?? new List<OrderPaymentSplitDto>();
+        if (refunds.Count == 0) return;
+
+        var needsFallback = refunds.Any(r => !IsCredit(r.Method) && r.Amount > 0m && (string.IsNullOrWhiteSpace(r.FinanceAccountId) || string.IsNullOrWhiteSpace(r.BranchId)));
+        OnlineStoreFinanceDefaultsDto? onlineDefaults = needsFallback
+            ? await _financeService.ResolveOnlineStoreDefaultsAsync(cancellationToken: cancellationToken)
+            : null;
+        var fallbackBranchId = order.BranchId ?? onlineDefaults?.BranchId;
+        var fallbackAccountId = order.Payments?.Select(p => p.FinanceAccountId).FirstOrDefault(a => !string.IsNullOrWhiteSpace(a))
+            ?? onlineDefaults?.FinanceAccountId;
+
         var dtos = refunds
             .Where(s => !IsCredit(s.Method) && s.Amount > 0m)
             .Select(refund =>
@@ -616,8 +635,8 @@ public class OrderService : IOrderService
                     Currency = FinanceMoney.CanonicalCurrency,
                     PaymentId = refundKey,
                     IdempotencyKey = $"order-refund:{order.Id}:{refundKey}",
-                    FinanceAccountId = NormalizeFinanceAccountId(refund.FinanceAccountId),
-                    BranchId = NormalizeBranchId(refund.BranchId),
+                    FinanceAccountId = ResolvePaymentAccountId(refund.FinanceAccountId, fallbackAccountId),
+                    BranchId = string.IsNullOrWhiteSpace(refund.BranchId) ? fallbackBranchId : refund.BranchId.Trim(),
                     PaymentMethod = MapFinanceMethod(refund.Method),
                     CounterpartyId = order.CustomerId,
                     CounterpartyName = order.Customer?.FirstName,
@@ -632,6 +651,128 @@ public class OrderService : IOrderService
         {
             await _financeService.RecordOrderRefundsAsync(dtos, cancellationToken);
         }
+    }
+
+    private sealed record ResolvedOrderContext(
+        OrderChannel Channel,
+        string? BranchId,
+        string? RegisterId,
+        string? CashierShiftId,
+        string? DefaultFinanceAccountId);
+
+    private static OrderChannel ResolveOrderChannel(string? channel, string? registerId)
+    {
+        var normalized = (channel ?? string.Empty).Trim().Replace("-", "_").ToLowerInvariant();
+        return normalized switch
+        {
+            "online" or "storefront" => OrderChannel.Online,
+            "physical_pos" or "physicalpos" or "pos" or "in_store" or "instore" => OrderChannel.PhysicalPos,
+            "phone" or "call" or "telephone" => OrderChannel.Phone,
+            "marketplace" or "market" => OrderChannel.Marketplace,
+            _ => !string.IsNullOrWhiteSpace(registerId) ? OrderChannel.PhysicalPos : OrderChannel.Online
+        };
+    }
+
+    private async Task<ResolvedOrderContext> ResolveOrderContextAsync(
+        OrderChannel channel,
+        string? requestedBranchId,
+        string? registerId,
+        string? cashierShiftId,
+        CancellationToken cancellationToken)
+    {
+        if (channel == OrderChannel.PhysicalPos)
+        {
+            if (string.IsNullOrWhiteSpace(requestedBranchId))
+            {
+                throw new InvalidOperationException("Physical POS orders require an active BranchId.");
+            }
+            if (string.IsNullOrWhiteSpace(registerId))
+            {
+                throw new InvalidOperationException("Physical POS orders require an active RegisterId.");
+            }
+
+            var branchId = requestedBranchId.Trim();
+            var regId = registerId.Trim();
+
+            var branch = await _unitOfWork.Finance.FinanceBranches
+                .FirstOrDefaultAsync(b => b.Id == branchId && !b.IsDeleted, cancellationToken)
+                ?? throw new KeyNotFoundException($"Branch '{branchId}' was not found.");
+            if (!branch.IsActive)
+            {
+                throw new InvalidOperationException($"Branch '{branch.Name}' is inactive and cannot accept POS orders.");
+            }
+
+            var register = await _unitOfWork.Finance.CashRegisters
+                .FirstOrDefaultAsync(r => r.Id == regId && !r.IsDeleted, cancellationToken)
+                ?? throw new KeyNotFoundException($"Cash register '{regId}' was not found.");
+            if (!register.IsActive)
+            {
+                throw new InvalidOperationException($"Cash register '{register.Name}' is inactive.");
+            }
+            if (!string.Equals(register.BranchId, branch.Id, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Cash register '{register.Name}' does not belong to branch '{branch.Name}'.");
+            }
+
+            string? resolvedShiftId = null;
+            if (!string.IsNullOrWhiteSpace(cashierShiftId))
+            {
+                var shiftId = cashierShiftId.Trim();
+                var shift = await _unitOfWork.Finance.CashierShifts
+                    .FirstOrDefaultAsync(s => s.Id == shiftId && !s.IsDeleted, cancellationToken)
+                    ?? throw new KeyNotFoundException($"Cashier shift '{shiftId}' was not found.");
+                if (!string.Equals(shift.RegisterId, register.Id, StringComparison.Ordinal)
+                    || !string.Equals(shift.BranchId, branch.Id, StringComparison.Ordinal))
+                {
+                    throw new InvalidOperationException($"Cashier shift '{shiftId}' does not match register '{register.Name}' and branch '{branch.Name}'.");
+                }
+                if (shift.Status != CashierShiftStatus.Open)
+                {
+                    throw new InvalidOperationException($"Cashier shift '{shiftId}' is {shift.Status} and cannot accept new POS orders.");
+                }
+                resolvedShiftId = shift.Id;
+            }
+            else
+            {
+                resolvedShiftId = await _unitOfWork.Finance.CashierShifts
+                    .Where(s => s.RegisterId == register.Id && s.Status == CashierShiftStatus.Open && !s.IsDeleted)
+                    .Select(s => s.Id)
+                    .FirstOrDefaultAsync(cancellationToken);
+            }
+
+            return new ResolvedOrderContext(channel, branch.Id, register.Id, resolvedShiftId, register.FinanceAccountId);
+        }
+
+        if (!string.IsNullOrWhiteSpace(requestedBranchId))
+        {
+            var branchId = requestedBranchId.Trim();
+            var branch = await _unitOfWork.Finance.FinanceBranches
+                .FirstOrDefaultAsync(b => b.Id == branchId && !b.IsDeleted, cancellationToken)
+                ?? throw new KeyNotFoundException($"Branch '{branchId}' was not found.");
+            if (!branch.IsActive)
+            {
+                throw new InvalidOperationException($"Branch '{branch.Name}' is inactive.");
+            }
+
+            var accountId = await _unitOfWork.Finance.FinanceAccounts
+                .Where(a => a.BranchId == branch.Id && a.Type == FinanceAccountType.PaymentGateway && a.IsActive && !a.IsDeleted)
+                .Select(a => a.Id)
+                .FirstOrDefaultAsync(cancellationToken)
+                ?? await _unitOfWork.Finance.FinanceAccounts
+                    .Where(a => a.BranchId == branch.Id && a.IsActive && !a.IsDeleted)
+                    .Select(a => a.Id)
+                    .FirstOrDefaultAsync(cancellationToken);
+
+            return new ResolvedOrderContext(channel, branch.Id, null, null, accountId);
+        }
+
+        var onlineDefaults = await _financeService.ResolveOnlineStoreDefaultsAsync(cancellationToken: cancellationToken);
+        return new ResolvedOrderContext(
+            channel,
+            onlineDefaults?.BranchId,
+            null,
+            null,
+            onlineDefaults?.FinanceAccountId);
     }
 
     private async Task<decimal> ApplyPromotionCodeAsync(Order order, string promotionCode, decimal subtotal, CancellationToken cancellationToken)
@@ -721,11 +862,18 @@ public class OrderService : IOrderService
         return resolved;
     }
 
-    private static string ResolveOrderBranchId(Order order)
+    private static string? ResolveOrderBranchId(Order order)
     {
+        if (!string.IsNullOrWhiteSpace(order.BranchId)) return order.BranchId;
         var branchId = order.Payments?.Select(p => p.BranchId).FirstOrDefault(b => !string.IsNullOrWhiteSpace(b));
-        return NormalizeBranchId(branchId);
+        return string.IsNullOrWhiteSpace(branchId) ? null : branchId.Trim();
     }
+
+    private static string ResolvePaymentBranchId(string? requestedBranchId, string? fallbackBranchId) =>
+        !string.IsNullOrWhiteSpace(requestedBranchId) ? requestedBranchId.Trim() : (fallbackBranchId ?? string.Empty);
+
+    private static string ResolvePaymentAccountId(string? requestedAccountId, string? fallbackAccountId) =>
+        !string.IsNullOrWhiteSpace(requestedAccountId) ? requestedAccountId.Trim() : (fallbackAccountId ?? string.Empty);
 
     private static PaymentMethod ParsePaymentMethod(string method) => Enum.TryParse<PaymentMethod>(method, true, out var parsed) ? parsed : PaymentMethod.OnlineGateway;
     private static bool IsCredit(string? method) => NormalizePaymentMethod(method) == "credit";
@@ -761,8 +909,6 @@ public class OrderService : IOrderService
     };
 
     private static string NormalizePaymentMethod(string? method) => (method ?? "cash").Trim().Replace("-", "_").ToLowerInvariant();
-    private static string NormalizeBranchId(string? branchId) => string.IsNullOrWhiteSpace(branchId) ? DefaultBranchId : branchId.Trim();
-    private static string NormalizeFinanceAccountId(string? financeAccountId) => string.IsNullOrWhiteSpace(financeAccountId) ? DefaultFinanceAccountId : financeAccountId.Trim();
     private static string NormalizeTransactionId(string? transactionId) => string.IsNullOrWhiteSpace(transactionId) ? string.Empty : transactionId.Trim();
 
     private async Task<decimal> DeductInventoryForOrderAsync(IEnumerable<OrderItem> items)

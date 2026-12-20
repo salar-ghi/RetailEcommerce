@@ -24,6 +24,9 @@ public class OrderDto
     public decimal FinalTotal { get; set; }
     public string Source { get; set; }
     public string Channel { get; set; }
+    public string? BranchId { get; set; }
+    public string? RegisterId { get; set; }
+    public string? CashierShiftId { get; set; }
     public string? BasketId { get; set; }
     public string Notes { get; set; }
     public ShippingAddressDto ShippingAddress { get; set; }

@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261220064500_AccountingIntegrityHardening";
+    public override string LastMigrationId => "20261220071500_MultiStorePosAndTransfers";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2226,6 +2226,228 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.ToTable("JournalEntryLines");
             });
 
+        modelBuilder.Entity("Domain.Entities.CashRegister", b =>
+            {
+                b.Property<string>("Id")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("BranchId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("Code")
+                    .IsRequired()
+                    .HasMaxLength(50)
+                    .HasColumnType("nvarchar(50)");
+
+                b.Property<string>("CreatedBy")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("CreatedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("FinanceAccountId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<bool>("IsActive")
+                    .HasColumnType("bit");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("bit");
+
+                b.Property<string>("ModifiedBy")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("ModifiedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("Name")
+                    .IsRequired()
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.Property<string>("TenantId")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("BranchId");
+
+                b.HasIndex("FinanceAccountId");
+
+                b.HasIndex("TenantId", "Code")
+                    .IsUnique();
+
+                b.ToTable("CashRegisters");
+            });
+
+        modelBuilder.Entity("Domain.Entities.CashShiftMovement", b =>
+            {
+                b.Property<string>("Id")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<decimal>("Amount")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<string>("CounterpartyAccountId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("CreatedBy")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("CreatedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<int>("Currency")
+                    .HasColumnType("int");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("bit");
+
+                b.Property<string>("JournalEntryId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("ModifiedBy")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("ModifiedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime>("OccurredAt")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("PerformedBy")
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
+
+                b.Property<string>("Reason")
+                    .HasMaxLength(500)
+                    .HasColumnType("nvarchar(500)");
+
+                b.Property<string>("ShiftId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("TenantId")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<int>("Type")
+                    .HasColumnType("int");
+
+                b.HasKey("Id");
+
+                b.HasIndex("CounterpartyAccountId");
+
+                b.HasIndex("JournalEntryId");
+
+                b.HasIndex("ShiftId", "OccurredAt");
+
+                b.ToTable("CashShiftMovements");
+            });
+
+        modelBuilder.Entity("Domain.Entities.CashierShift", b =>
+            {
+                b.Property<string>("Id")
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("BranchId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("CashierUserId")
+                    .IsRequired()
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)");
+
+                b.Property<DateTime?>("ClosedAt")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("ClosingNotes")
+                    .HasMaxLength(1000)
+                    .HasColumnType("nvarchar(1000)");
+
+                b.Property<decimal?>("CountedCash")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<string>("CreatedBy")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("CreatedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<decimal>("ExpectedCash")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("bit");
+
+                b.Property<string>("ModifiedBy")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("ModifiedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime>("OpenedAt")
+                    .HasColumnType("datetime2");
+
+                b.Property<decimal>("OpeningFloat")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<string>("RegisterId")
+                    .IsRequired()
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<byte[]>("RowVersion")
+                    .IsConcurrencyToken()
+                    .IsRequired()
+                    .ValueGeneratedOnAddOrUpdate()
+                    .HasColumnType("rowversion");
+
+                b.Property<int>("Status")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int")
+                    .HasDefaultValue(1);
+
+                b.Property<string>("TenantId")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<decimal?>("Variance")
+                    .HasColumnType("decimal(18,2)");
+
+                b.Property<string>("VarianceJournalEntryId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("BranchId", "Status");
+
+                b.HasIndex("RegisterId")
+                    .IsUnique()
+                    .HasFilter("[Status] = 1 AND [IsDeleted] = 0");
+
+                b.HasIndex("VarianceJournalEntryId");
+
+                b.ToTable("CashierShifts");
+            });
+
         modelBuilder.Entity("Domain.Entities.Order", b =>
             {
                 b.Property<string>("Id")
@@ -2235,6 +2457,19 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("BasketId")
                     .HasMaxLength(50)
                     .HasColumnType("nvarchar(50)");
+
+                b.Property<string>("BranchId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<string>("CashierShiftId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
+                b.Property<int>("Channel")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int")
+                    .HasDefaultValue(0);
 
                 b.Property<string>("CreatedBy")
                     .HasColumnType("nvarchar(max)");
@@ -2270,6 +2505,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime?>("PaymentDate")
                     .HasColumnType("datetime2");
 
+                b.Property<string>("RegisterId")
+                    .HasMaxLength(450)
+                    .HasColumnType("nvarchar(450)");
+
                 b.Property<byte[]>("RowVersion")
                     .IsConcurrencyToken()
                     .IsRequired()
@@ -2297,6 +2536,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("BasketId");
+
+                b.HasIndex("BranchId");
+
+                b.HasIndex("CashierShiftId");
+
+                b.HasIndex("RegisterId");
+
+                b.HasIndex("BranchId", "Channel");
 
                 b.HasIndex("CustomerId");
 
@@ -4900,13 +5147,98 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("LedgerAccount");
             });
 
+        modelBuilder.Entity("Domain.Entities.CashRegister", b =>
+            {
+                b.HasOne("Domain.Entities.FinanceBranch", "Branch")
+                    .WithMany()
+                    .HasForeignKey("BranchId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.FinanceAccount", "FinanceAccount")
+                    .WithMany()
+                    .HasForeignKey("FinanceAccountId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.Navigation("Branch");
+
+                b.Navigation("FinanceAccount");
+            });
+
+        modelBuilder.Entity("Domain.Entities.CashShiftMovement", b =>
+            {
+                b.HasOne("Domain.Entities.FinanceAccount", "CounterpartyAccount")
+                    .WithMany()
+                    .HasForeignKey("CounterpartyAccountId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Domain.Entities.JournalEntry", "JournalEntry")
+                    .WithMany()
+                    .HasForeignKey("JournalEntryId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Domain.Entities.CashierShift", "Shift")
+                    .WithMany("Movements")
+                    .HasForeignKey("ShiftId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("CounterpartyAccount");
+
+                b.Navigation("JournalEntry");
+
+                b.Navigation("Shift");
+            });
+
+        modelBuilder.Entity("Domain.Entities.CashierShift", b =>
+            {
+                b.HasOne("Domain.Entities.FinanceBranch", "Branch")
+                    .WithMany()
+                    .HasForeignKey("BranchId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.CashRegister", "Register")
+                    .WithMany("Shifts")
+                    .HasForeignKey("RegisterId")
+                    .OnDelete(DeleteBehavior.Restrict)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.JournalEntry", "VarianceJournalEntry")
+                    .WithMany()
+                    .HasForeignKey("VarianceJournalEntryId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.Navigation("Branch");
+
+                b.Navigation("Register");
+
+                b.Navigation("VarianceJournalEntry");
+            });
+
         modelBuilder.Entity("Domain.Entities.Order", b =>
             {
+                b.HasOne("Domain.Entities.FinanceBranch", "Branch")
+                    .WithMany()
+                    .HasForeignKey("BranchId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
+                b.HasOne("Domain.Entities.CashierShift", "CashierShift")
+                    .WithMany()
+                    .HasForeignKey("CashierShiftId")
+                    .OnDelete(DeleteBehavior.Restrict);
+
                 b.HasOne("Domain.Entities.User", "Customer")
                     .WithMany()
                     .HasForeignKey("CustomerId")
                     .OnDelete(DeleteBehavior.Restrict)
                     .IsRequired();
+
+                b.HasOne("Domain.Entities.CashRegister", "Register")
+                    .WithMany()
+                    .HasForeignKey("RegisterId")
+                    .OnDelete(DeleteBehavior.Restrict);
 
                 b.HasOne("Domain.Entities.User", null)
                     .WithMany("Orders")
@@ -5507,6 +5839,16 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("CategoryAttributeDefinitions");
 
                 b.Navigation("Products");
+            });
+
+        modelBuilder.Entity("Domain.Entities.CashRegister", b =>
+            {
+                b.Navigation("Shifts");
+            });
+
+        modelBuilder.Entity("Domain.Entities.CashierShift", b =>
+            {
+                b.Navigation("Movements");
             });
 
         modelBuilder.Entity("Domain.Entities.ChartOfAccount", b =>

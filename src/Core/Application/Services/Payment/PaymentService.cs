@@ -2,8 +2,6 @@ namespace Application.Services;
 
 public class PaymentService : IPaymentService
 {
-    private const string DefaultBranchId = "default-branch";
-    private const string DefaultFinanceAccountId = "default-cash";
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
     private readonly IFinanceService _financeService;
@@ -19,11 +17,21 @@ public class PaymentService : IPaymentService
     {
         var payment = _mapper.Map<Payment>(paymentDto);
         payment.Id = Guid.NewGuid().ToString();
-        payment.BranchId = NormalizeBranchId(payment.BranchId);
-        payment.FinanceAccountId = NormalizeFinanceAccountId(payment.FinanceAccountId);
         payment.TransactionId = NormalizeTransactionId(payment.TransactionId);
         if (payment.PaymentDate == default) payment.PaymentDate = DateTime.UtcNow;
         payment.Amount = FinanceMoney.Normalize(payment.Amount, FinanceMoney.CanonicalCurrency);
+
+        if (string.IsNullOrWhiteSpace(payment.BranchId) || string.IsNullOrWhiteSpace(payment.FinanceAccountId))
+        {
+            var onlineDefaults = await _financeService.ResolveOnlineStoreDefaultsAsync();
+            if (string.IsNullOrWhiteSpace(payment.BranchId)) payment.BranchId = onlineDefaults?.BranchId ?? string.Empty;
+            if (string.IsNullOrWhiteSpace(payment.FinanceAccountId)) payment.FinanceAccountId = onlineDefaults?.FinanceAccountId ?? string.Empty;
+        }
+        else
+        {
+            payment.BranchId = payment.BranchId.Trim();
+            payment.FinanceAccountId = payment.FinanceAccountId.Trim();
+        }
 
         if (payment.Status == PaymentStatus.Completed)
         {
@@ -46,7 +54,7 @@ public class PaymentService : IPaymentService
                     IdempotencyKey = $"order-payment:{payment.OrderId}:{payment.Id}",
                     FinanceAccountId = payment.FinanceAccountId,
                     PaymentMethod = MapPaymentMethod(payment.Method),
-                    BranchId = payment.BranchId,
+                    BranchId = string.IsNullOrWhiteSpace(payment.BranchId) ? null : payment.BranchId,
                     CounterpartyName = payment.Supplier?.Name
                 }, ct);
             }
@@ -69,8 +77,6 @@ public class PaymentService : IPaymentService
         return _mapper.Map<IEnumerable<PaymentDto>>(payments);
     }
 
-    private static string NormalizeBranchId(string? branchId) => string.IsNullOrWhiteSpace(branchId) ? DefaultBranchId : branchId.Trim();
-    private static string NormalizeFinanceAccountId(string? financeAccountId) => string.IsNullOrWhiteSpace(financeAccountId) ? DefaultFinanceAccountId : financeAccountId.Trim();
     private static string NormalizeTransactionId(string? transactionId) => string.IsNullOrWhiteSpace(transactionId) ? string.Empty : transactionId.Trim();
 
     private static FinancePaymentMethod MapPaymentMethod(PaymentMethod method) => method switch

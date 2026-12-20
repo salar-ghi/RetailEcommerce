@@ -35,6 +35,7 @@ public sealed class CreateStorefrontOrderRequest
     public string? Notes { get; set; }
 
     public string PaymentMethod { get; set; } = "online";
+    public string? BranchId { get; set; }
     public string? PromotionCode { get; set; }
 }
 

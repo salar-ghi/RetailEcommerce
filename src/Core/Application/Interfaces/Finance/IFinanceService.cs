@@ -65,9 +65,25 @@ public interface IFinanceService
     Task<IReadOnlyList<BranchPerformanceDto>> GetBranchPerformanceAsync(string tenantId = FinanceDefaults.TenantId, DateTime? from = null, DateTime? to = null, CancellationToken cancellationToken = default);
 
     // Order Integration
+    Task<OnlineStoreFinanceDefaultsDto> ResolveOnlineStoreDefaultsAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
     Task<FinancialTransactionDto> RecordOrderPaymentAsync(RecordOrderFinanceDto request, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FinancialTransactionDto>> RecordOrderPaymentsAsync(IEnumerable<RecordOrderFinanceDto> requests, CancellationToken cancellationToken = default);
     Task<IReadOnlyList<FinancialTransactionDto>> RecordOrderRefundsAsync(IEnumerable<RecordOrderRefundDto> requests, CancellationToken cancellationToken = default);
     Task<JournalEntryDto?> RecordInventoryCogsAsync(RecordInventoryCogsDto request, CancellationToken cancellationToken = default);
     Task<JournalEntryDto?> RecordInventoryCogsReversalAsync(RecordInventoryCogsDto request, CancellationToken cancellationToken = default);
+
+    // Cash Registers & Cashier Shifts (POS)
+    Task<IReadOnlyList<CashRegisterDto>> GetRegistersAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, CancellationToken cancellationToken = default);
+    Task<CashRegisterDto> CreateRegisterAsync(CreateCashRegisterDto request, CancellationToken cancellationToken = default);
+    Task<CashRegisterDto?> UpdateRegisterAsync(string id, UpdateCashRegisterDto request, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
+    Task<IReadOnlyList<CashierShiftDto>> GetShiftsAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, string? registerId = null, CashierShiftStatus? status = null, CancellationToken cancellationToken = default);
+    Task<CashierShiftDto> OpenShiftAsync(OpenCashierShiftDto request, CancellationToken cancellationToken = default);
+    Task<CashShiftMovementDto> RecordShiftCashMovementAsync(string shiftId, CashShiftMovementRequestDto request, CancellationToken cancellationToken = default);
+    Task<ShiftReportDto?> GetShiftXReportAsync(string shiftId, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
+    Task<ShiftReportDto> CloseShiftAsync(string shiftId, CloseCashierShiftDto request, CancellationToken cancellationToken = default);
+    Task<CashierShiftDto?> ReconcileShiftAsync(string shiftId, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default);
+
+    // Inter-Branch Transfers
+    Task<IReadOnlyList<InterBranchTransferResultDto>> GetTransfersAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, CancellationToken cancellationToken = default);
+    Task<InterBranchTransferResultDto> CreateInterBranchTransferAsync(CreateInterBranchTransferDto request, CancellationToken cancellationToken = default);
 }

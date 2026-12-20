@@ -15,6 +15,19 @@ public enum AccountingPeriodStatus
     Locked = 3
 }
 
+public enum CashierShiftStatus
+{
+    Open = 1,
+    Closed = 2,
+    Reconciled = 3
+}
+
+public enum CashShiftMovementType
+{
+    CashIn = 1,
+    CashDrop = 2
+}
+
 public enum FinanceBranchType
 {
     Supermarket = 1,

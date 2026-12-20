@@ -1,3 +1,5 @@
+using Domain.Enums;
+
 namespace Infrastructure.EntityTypeConfiguration;
 
 public class OrderConfiguration : IEntityTypeConfiguration<Order>
@@ -13,8 +15,16 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.Property(o => o.DiscountAmount).HasPrecision(18, 2).HasDefaultValue(0m);
         builder.Property(o => o.Notes).HasMaxLength(1000);
         builder.Property(o => o.Source).IsRequired();
+        builder.Property(o => o.Channel).HasDefaultValue(OrderChannel.Online).IsRequired();
+        builder.Property(o => o.BranchId).HasMaxLength(450).IsRequired(false);
+        builder.Property(o => o.RegisterId).HasMaxLength(450).IsRequired(false);
+        builder.Property(o => o.CashierShiftId).HasMaxLength(450).IsRequired(false);
         builder.Property(o => o.BasketId).HasMaxLength(50);
         builder.HasIndex(o => o.BasketId);
+        builder.HasIndex(o => o.BranchId);
+        builder.HasIndex(o => o.RegisterId);
+        builder.HasIndex(o => o.CashierShiftId);
+        builder.HasIndex(o => new { o.BranchId, o.Channel });
         //builder.Property(o => o.ShippingAddress).IsRequired().HasMaxLength(500);
         //builder.Property(o => o.PaymentMethod).IsRequired();
         builder.Property(o => o.RowVersion).IsConcurrencyToken();
@@ -37,6 +47,21 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.HasOne(o => o.Customer)
                .WithMany()
                .HasForeignKey(o => o.CustomerId)
+               .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(o => o.Branch)
+               .WithMany()
+               .HasForeignKey(o => o.BranchId)
+               .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(o => o.Register)
+               .WithMany()
+               .HasForeignKey(o => o.RegisterId)
+               .OnDelete(DeleteBehavior.Restrict);
+
+        builder.HasOne(o => o.CashierShift)
+               .WithMany()
+               .HasForeignKey(o => o.CashierShiftId)
                .OnDelete(DeleteBehavior.Restrict);
 
         builder.HasMany(o => o.Items)

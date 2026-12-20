@@ -314,4 +314,114 @@ public sealed class FinanceController : ControllerBase
     [HttpPost("source-documents/orders/post-refund")]
     public async Task<ActionResult<IReadOnlyList<FinancialTransactionDto>>> RecordOrderRefund([FromBody] RecordOrderRefundDto request, CancellationToken cancellationToken)
         => Ok(await _financeService.RecordOrderRefundsAsync(new[] { request }, cancellationToken));
+
+    // Cash Registers & Cashier Shifts (POS)
+    [HttpGet("registers")]
+    public async Task<ActionResult<IReadOnlyList<CashRegisterDto>>> GetRegisters(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetRegistersAsync(tenantId, branchId, cancellationToken));
+
+    [HttpPost("registers")]
+    public async Task<ActionResult<CashRegisterDto>> CreateRegister(
+        [FromBody] CreateCashRegisterDto request,
+        CancellationToken cancellationToken = default)
+    {
+        var register = await _financeService.CreateRegisterAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetRegisters), new { tenantId = register.TenantId, branchId = register.BranchId }, register);
+    }
+
+    [HttpPut("registers/{id}")]
+    public async Task<ActionResult<CashRegisterDto>> UpdateRegister(
+        string id,
+        [FromBody] UpdateCashRegisterDto request,
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var register = await _financeService.UpdateRegisterAsync(id, request, tenantId, cancellationToken);
+        return register is null ? NotFound() : Ok(register);
+    }
+
+    [HttpGet("shifts")]
+    public async Task<ActionResult<IReadOnlyList<CashierShiftDto>>> GetShifts(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        [FromQuery] string? registerId = null,
+        [FromQuery] CashierShiftStatus? status = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetShiftsAsync(tenantId, branchId, registerId, status, cancellationToken));
+
+    [HttpPost("shifts/open")]
+    public async Task<ActionResult<CashierShiftDto>> OpenShift(
+        [FromBody] OpenCashierShiftDto request,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.CashierUserId))
+        {
+            request.CashierUserId = _currentUserService.UserId;
+        }
+        var shift = await _financeService.OpenShiftAsync(request, cancellationToken);
+        return CreatedAtAction(nameof(GetShiftXReport), new { id = shift.Id, tenantId = shift.TenantId }, shift);
+    }
+
+    [HttpPost("shifts/{id}/cash-movement")]
+    public async Task<ActionResult<CashShiftMovementDto>> RecordShiftCashMovement(
+        string id,
+        [FromBody] CashShiftMovementRequestDto request,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.PerformedBy))
+        {
+            request.PerformedBy = _currentUserService.UserId;
+        }
+        return Ok(await _financeService.RecordShiftCashMovementAsync(id, request, cancellationToken));
+    }
+
+    [HttpGet("shifts/{id}/x-report")]
+    public async Task<ActionResult<ShiftReportDto>> GetShiftXReport(
+        string id,
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var report = await _financeService.GetShiftXReportAsync(id, tenantId, cancellationToken);
+        return report is null ? NotFound() : Ok(report);
+    }
+
+    [HttpPost("shifts/{id}/close")]
+    public async Task<ActionResult<ShiftReportDto>> CloseShift(
+        string id,
+        [FromBody] CloseCashierShiftDto request,
+        CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(request.ClosedBy))
+        {
+            request.ClosedBy = _currentUserService.UserId;
+        }
+        return Ok(await _financeService.CloseShiftAsync(id, request, cancellationToken));
+    }
+
+    [HttpPost("shifts/{id}/reconcile")]
+    public async Task<ActionResult<CashierShiftDto>> ReconcileShift(
+        string id,
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        CancellationToken cancellationToken = default)
+    {
+        var shift = await _financeService.ReconcileShiftAsync(id, tenantId, cancellationToken);
+        return shift is null ? NotFound() : Ok(shift);
+    }
+
+    // Inter-Branch Transfers
+    [HttpGet("transfers")]
+    public async Task<ActionResult<IReadOnlyList<InterBranchTransferResultDto>>> GetTransfers(
+        [FromQuery] string tenantId = FinanceDefaults.TenantId,
+        [FromQuery] string? branchId = null,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.GetTransfersAsync(tenantId, branchId, cancellationToken));
+
+    [HttpPost("transfers")]
+    public async Task<ActionResult<InterBranchTransferResultDto>> CreateTransfer(
+        [FromBody] CreateInterBranchTransferDto request,
+        CancellationToken cancellationToken = default)
+        => Ok(await _financeService.CreateInterBranchTransferAsync(request, cancellationToken));
 }

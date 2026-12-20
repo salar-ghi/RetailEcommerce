@@ -400,7 +400,7 @@ public class FinanceServiceTests : IDisposable
                 using var db = CreateSqliteFinanceDbContext(options);
                 var svc = new FinanceService(new UnitOfWork(db, mockCache.Object));
                 var overview = await svc.GetOverviewAsync();
-                Assert.Equal(1, overview.BranchCount);
+                Assert.Equal(2, overview.BranchCount);
             }),
             Task.Run(async () =>
             {
@@ -480,9 +480,12 @@ public class FinanceServiceTests : IDisposable
             {
                 Assert.Equal(1, await verifyDb.FinanceTenants.CountAsync(t => t.Id == FinanceDefaults.TenantId));
                 Assert.Equal(1, await verifyDb.FinanceBranches.CountAsync(b => b.Id == "default-branch"));
-                Assert.Equal(11, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId));
+                Assert.Equal(1, await verifyDb.FinanceBranches.CountAsync(b => b.Id == "online-store-branch"));
+                Assert.Equal(12, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId));
                 Assert.Equal(1, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId && c.Code == "4000"));
+                Assert.Equal(1, await verifyDb.ChartOfAccounts.CountAsync(c => c.TenantId == FinanceDefaults.TenantId && c.Code == "5900"));
                 Assert.Equal(1, await verifyDb.FinanceAccounts.CountAsync(a => a.Id == "default-cash"));
+                Assert.Equal(1, await verifyDb.FinanceAccounts.CountAsync(a => a.Id == "online-gateway"));
             }
         }
         finally

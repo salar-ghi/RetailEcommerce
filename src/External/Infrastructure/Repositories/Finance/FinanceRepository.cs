@@ -32,6 +32,9 @@ public sealed class FinanceRepository : IFinanceRepository
     public IQueryable<JournalEntryLine> JournalEntryLines => _context.JournalEntryLines.AsNoTracking();
     public IQueryable<CostCenter> CostCenters => _context.CostCenters.AsNoTracking();
     public IQueryable<AccountingPeriod> AccountingPeriods => _context.AccountingPeriods.AsNoTracking();
+    public IQueryable<CashRegister> CashRegisters => _context.CashRegisters.AsNoTracking();
+    public IQueryable<CashierShift> CashierShifts => _context.CashierShifts.AsNoTracking();
+    public IQueryable<CashShiftMovement> CashShiftMovements => _context.CashShiftMovements.AsNoTracking();
 
     public async Task AddTenantAsync(FinanceTenant tenant, CancellationToken cancellationToken = default) =>
         await _context.FinanceTenants.AddAsync(tenant, cancellationToken);
@@ -75,6 +78,15 @@ public sealed class FinanceRepository : IFinanceRepository
     public async Task AddPayrollLineAsync(PayrollLine line, CancellationToken cancellationToken = default) =>
         await _context.PayrollLines.AddAsync(line, cancellationToken);
 
+    public async Task AddCashRegisterAsync(CashRegister register, CancellationToken cancellationToken = default) =>
+        await _context.CashRegisters.AddAsync(register, cancellationToken);
+
+    public async Task AddCashierShiftAsync(CashierShift shift, CancellationToken cancellationToken = default) =>
+        await _context.CashierShifts.AddAsync(shift, cancellationToken);
+
+    public async Task AddCashShiftMovementAsync(CashShiftMovement movement, CancellationToken cancellationToken = default) =>
+        await _context.CashShiftMovements.AddAsync(movement, cancellationToken);
+
     public async Task<FinancialTransaction?> GetTransactionForUpdateAsync(string id, CancellationToken cancellationToken = default) =>
         await _context.FinancialTransactions.AsTracking().FirstOrDefaultAsync(x => x.Id == id && !x.IsDeleted, cancellationToken);
 
@@ -101,6 +113,17 @@ public sealed class FinanceRepository : IFinanceRepository
 
     public async Task<PayrollRun?> GetPayrollRunForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
         await _context.PayrollRuns.AsTracking().FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
+
+    public async Task<CashRegister?> GetCashRegisterForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
+        await _context.CashRegisters.AsTracking().FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
+
+    public async Task<CashierShift?> GetCashierShiftForUpdateAsync(string id, string tenantId, CancellationToken cancellationToken = default) =>
+        await _context.CashierShifts
+            .AsTracking()
+            .Include(x => x.Register)
+            .Include(x => x.Branch)
+            .Include(x => x.Movements.Where(m => !m.IsDeleted))
+            .FirstOrDefaultAsync(x => x.Id == id && x.TenantId == tenantId && !x.IsDeleted, cancellationToken);
 
     public async Task<long> GetNextSequenceValueAsync(string tenantId, string sequenceType, DateTime dateUtc, CancellationToken cancellationToken = default)
     {

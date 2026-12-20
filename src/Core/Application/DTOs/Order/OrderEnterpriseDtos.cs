@@ -31,6 +31,9 @@ public sealed class CreateManualOrderRequest
     public LocationCoordinatesDto? Coordinates { get; set; }
     public ShippingAddressDto? ShippingAddress { get; set; }
     public string? Channel { get; set; }
+    public string? BranchId { get; set; }
+    public string? RegisterId { get; set; }
+    public string? CashierShiftId { get; set; }
     public List<CreateOrderItemRequest> Items { get; set; } = new();
     public decimal Total { get; set; }
     public decimal DiscountAmount { get; set; }

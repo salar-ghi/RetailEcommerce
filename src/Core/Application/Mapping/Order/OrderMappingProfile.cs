@@ -20,7 +20,10 @@ public class OrderMappingProfile : IRegister
                 src.ShippingLatitude ?? (src.ShippingAddress != null ? src.ShippingAddress.Latitude : null),
                 src.ShippingLongitude ?? (src.ShippingAddress != null ? src.ShippingAddress.Longitude : null)))
             .Map(dest => dest.Source, src => ToClientEnum(src.Source.ToString()))
-            .Map(dest => dest.Channel, src => src.Source == OrderSource.Storefront ? "online" : "panel")
+            .Map(dest => dest.Channel, src => MapOrderChannel(src.Channel))
+            .Map(dest => dest.BranchId, src => src.BranchId)
+            .Map(dest => dest.RegisterId, src => src.RegisterId)
+            .Map(dest => dest.CashierShiftId, src => src.CashierShiftId)
             .Map(dest => dest.Status, src => MapOrderStatus(src.Status))
             .Map(dest => dest.DiscountAmount, src => src.DiscountAmount)
             .Map(dest => dest.TotalAmount, src => src.TotalAmount)
@@ -56,6 +59,15 @@ public class OrderMappingProfile : IRegister
             Longitude = longitude.Value
         };
     }
+
+    private static string MapOrderChannel(OrderChannel channel) => channel switch
+    {
+        OrderChannel.Online => "online",
+        OrderChannel.PhysicalPos => "physical_pos",
+        OrderChannel.Phone => "phone",
+        OrderChannel.Marketplace => "marketplace",
+        _ => "online"
+    };
 
     private static string MapOrderStatus(OrderStatus status) => status switch
     {

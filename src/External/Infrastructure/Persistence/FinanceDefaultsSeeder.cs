@@ -22,6 +22,8 @@ public static class FinanceDefaultsSeeder
     private const string ExpenseAccountCode = "5000";
     private const string DefaultBranchId = "default-branch";
     private const string DefaultCashAccountId = "default-cash";
+    private const string DefaultOnlineBranchId = "online-store-branch";
+    private const string DefaultOnlineGatewayAccountId = "online-gateway";
 
     private static readonly SemaphoreSlim _seedLock = new(1, 1);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> _tenantLocks = new(StringComparer.Ordinal);
@@ -39,7 +41,8 @@ public static class FinanceDefaultsSeeder
         (ExpenseAccountCode, "Operating Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
         ("5100", "Payroll Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
         ("5200", "Bill Expense", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
-        ("5300", "Cost of Goods Sold", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit)
+        ("5300", "Cost of Goods Sold", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit),
+        ("5900", "Cash Over/Short", LedgerAccountType.Expense, LedgerAccountNormalBalance.Debit)
     };
 
     public static async Task EnsureDefaultsAsync(
@@ -223,6 +226,71 @@ public static class FinanceDefaultsSeeder
                 };
                 await context.FinanceAccounts.AddAsync(cashAccount, cancellationToken);
                 await SaveIgnoringDuplicateKeyAsync(context, new object[] { cashAccount }, cancellationToken);
+            }
+        }
+
+        // 5. Ensure designated online store branch exists
+        var onlineBranchId = isDefaultTenant ? DefaultOnlineBranchId : $"{tenantId}-online-store-branch";
+        const string onlineBranchCode = "ONLINE";
+        var existingOnlineBranchId = await context.FinanceBranches
+            .Where(x => x.Id == onlineBranchId || (x.TenantId == tenantId && x.Code == onlineBranchCode))
+            .Select(x => x.Id)
+            .FirstOrDefaultAsync(cancellationToken);
+
+        if (existingOnlineBranchId == null)
+        {
+            var onlineBranch = new FinanceBranch
+            {
+                Id = onlineBranchId,
+                TenantId = tenantId,
+                Code = onlineBranchCode,
+                Name = "Online Store",
+                Type = FinanceBranchType.OnlineStore,
+                City = "Online",
+                IsActive = true,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+            await context.FinanceBranches.AddAsync(onlineBranch, cancellationToken);
+            await SaveIgnoringDuplicateKeyAsync(context, new object[] { onlineBranch }, cancellationToken);
+
+            existingOnlineBranchId = await context.FinanceBranches
+                .Where(x => x.Id == onlineBranchId || (x.TenantId == tenantId && x.Code == onlineBranchCode))
+                .Select(x => x.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+        }
+
+        // 6. Ensure designated online payment gateway account exists
+        var gatewayAccountId = isDefaultTenant ? DefaultOnlineGatewayAccountId : $"{tenantId}-online-gateway";
+        var gatewayAccountExists = await context.FinanceAccounts
+            .AnyAsync(x => x.Id == gatewayAccountId, cancellationToken);
+
+        if (!gatewayAccountExists)
+        {
+            var cashLedgerId = await context.ChartOfAccounts
+                .Where(x => x.TenantId == tenantId && x.Code == CashAccountCode)
+                .Select(x => x.Id)
+                .FirstOrDefaultAsync(cancellationToken);
+
+            if (!string.IsNullOrEmpty(cashLedgerId))
+            {
+                var gatewayAccount = new FinanceAccount
+                {
+                    Id = gatewayAccountId,
+                    TenantId = tenantId,
+                    BranchId = existingOnlineBranchId ?? onlineBranchId,
+                    LedgerAccountId = cashLedgerId,
+                    Name = "Online Payment Gateway",
+                    Type = FinanceAccountType.PaymentGateway,
+                    Currency = FinanceCurrency.IRR,
+                    CurrentBalance = 0m,
+                    RequiresReconciliation = true,
+                    IsActive = true,
+                    CreatedTime = now,
+                    ModifiedTime = now
+                };
+                await context.FinanceAccounts.AddAsync(gatewayAccount, cancellationToken);
+                await SaveIgnoringDuplicateKeyAsync(context, new object[] { gatewayAccount }, cancellationToken);
             }
         }
     }

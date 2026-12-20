@@ -221,3 +221,66 @@ public class FinancialAuditLogConfiguration : IEntityTypeConfiguration<Financial
         builder.HasIndex(x => new { x.TenantId, x.EntityName, x.EntityId, x.CreatedTime });
     }
 }
+
+public class CashRegisterConfiguration : IEntityTypeConfiguration<CashRegister>
+{
+    public void Configure(EntityTypeBuilder<CashRegister> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.TenantId).HasMaxLength(100).IsRequired();
+        builder.Property(x => x.BranchId).HasMaxLength(450).IsRequired();
+        builder.Property(x => x.Name).HasMaxLength(150).IsRequired();
+        builder.Property(x => x.Code).HasMaxLength(50).IsRequired();
+        builder.Property(x => x.FinanceAccountId).HasMaxLength(450).IsRequired();
+        builder.HasIndex(x => new { x.TenantId, x.Code }).IsUnique();
+        builder.HasIndex(x => x.BranchId);
+        builder.HasOne(x => x.Branch).WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.FinanceAccount).WithMany().HasForeignKey(x => x.FinanceAccountId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class CashierShiftConfiguration : IEntityTypeConfiguration<CashierShift>
+{
+    public void Configure(EntityTypeBuilder<CashierShift> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.TenantId).HasMaxLength(100).IsRequired();
+        builder.Property(x => x.RegisterId).HasMaxLength(450).IsRequired();
+        builder.Property(x => x.BranchId).HasMaxLength(450).IsRequired();
+        builder.Property(x => x.CashierUserId).HasMaxLength(120).IsRequired();
+        builder.Property(x => x.OpeningFloat).HasColumnType("decimal(18,2)");
+        builder.Property(x => x.ExpectedCash).HasColumnType("decimal(18,2)");
+        builder.Property(x => x.CountedCash).HasColumnType("decimal(18,2)");
+        builder.Property(x => x.Variance).HasColumnType("decimal(18,2)");
+        builder.Property(x => x.Status).HasDefaultValue(CashierShiftStatus.Open).IsRequired();
+        builder.Property(x => x.ClosingNotes).HasMaxLength(1000);
+        builder.Property(x => x.VarianceJournalEntryId).HasMaxLength(450);
+        builder.Property(x => x.RowVersion).IsRowVersion();
+        builder.HasIndex(x => x.RegisterId)
+            .IsUnique()
+            .HasFilter("[Status] = 1 AND [IsDeleted] = 0");
+        builder.HasIndex(x => new { x.BranchId, x.Status });
+        builder.HasOne(x => x.Register).WithMany(x => x.Shifts).HasForeignKey(x => x.RegisterId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.Branch).WithMany().HasForeignKey(x => x.BranchId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.VarianceJournalEntry).WithMany().HasForeignKey(x => x.VarianceJournalEntryId).OnDelete(DeleteBehavior.Restrict);
+    }
+}
+
+public class CashShiftMovementConfiguration : IEntityTypeConfiguration<CashShiftMovement>
+{
+    public void Configure(EntityTypeBuilder<CashShiftMovement> builder)
+    {
+        builder.HasKey(x => x.Id);
+        builder.Property(x => x.TenantId).HasMaxLength(100).IsRequired();
+        builder.Property(x => x.ShiftId).HasMaxLength(450).IsRequired();
+        builder.Property(x => x.Amount).HasColumnType("decimal(18,2)");
+        builder.Property(x => x.CounterpartyAccountId).HasMaxLength(450);
+        builder.Property(x => x.JournalEntryId).HasMaxLength(450);
+        builder.Property(x => x.Reason).HasMaxLength(500);
+        builder.Property(x => x.PerformedBy).HasMaxLength(120);
+        builder.HasIndex(x => new { x.ShiftId, x.OccurredAt });
+        builder.HasOne(x => x.Shift).WithMany(x => x.Movements).HasForeignKey(x => x.ShiftId).OnDelete(DeleteBehavior.Cascade);
+        builder.HasOne(x => x.CounterpartyAccount).WithMany().HasForeignKey(x => x.CounterpartyAccountId).OnDelete(DeleteBehavior.Restrict);
+        builder.HasOne(x => x.JournalEntry).WithMany().HasForeignKey(x => x.JournalEntryId).OnDelete(DeleteBehavior.Restrict);
+    }
+}

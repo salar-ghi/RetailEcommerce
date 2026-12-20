@@ -813,6 +813,176 @@ public sealed class AccountingPeriodActionDto
     public string? UserId { get; set; }
 }
 
+public sealed class OnlineStoreFinanceDefaultsDto
+{
+    public string BranchId { get; set; } = string.Empty;
+    public string BranchName { get; set; } = string.Empty;
+    public string FinanceAccountId { get; set; } = string.Empty;
+    public string FinanceAccountName { get; set; } = string.Empty;
+}
+
+public sealed class CashRegisterDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string BranchId { get; set; } = string.Empty;
+    public string? BranchName { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string FinanceAccountId { get; set; } = string.Empty;
+    public string? FinanceAccountName { get; set; }
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class CreateCashRegisterDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string BranchId { get; set; } = string.Empty;
+    public string Name { get; set; } = string.Empty;
+    public string Code { get; set; } = string.Empty;
+    public string FinanceAccountId { get; set; } = string.Empty;
+    public bool IsActive { get; set; } = true;
+}
+
+public sealed class UpdateCashRegisterDto
+{
+    public string? Name { get; set; }
+    public string? Code { get; set; }
+    public string? FinanceAccountId { get; set; }
+    public bool? IsActive { get; set; }
+}
+
+public sealed class CashierShiftDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string RegisterId { get; set; } = string.Empty;
+    public string? RegisterName { get; set; }
+    public string BranchId { get; set; } = string.Empty;
+    public string? BranchName { get; set; }
+    public string CashierUserId { get; set; } = string.Empty;
+    public DateTime OpenedAt { get; set; }
+    public DateTime? ClosedAt { get; set; }
+    public decimal OpeningFloat { get; set; }
+    public decimal ExpectedCash { get; set; }
+    public decimal? CountedCash { get; set; }
+    public decimal? Variance { get; set; }
+    public CashierShiftStatus Status { get; set; } = CashierShiftStatus.Open;
+    public string? ClosingNotes { get; set; }
+    public string? VarianceJournalEntryId { get; set; }
+}
+
+public sealed class OpenCashierShiftDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string RegisterId { get; set; } = string.Empty;
+    public string? CashierUserId { get; set; }
+    public decimal OpeningFloat { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+}
+
+public sealed class CashShiftMovementRequestDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public CashShiftMovementType Type { get; set; } = CashShiftMovementType.CashDrop;
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string? DestinationAccountId { get; set; }
+    public string? Reason { get; set; }
+    public string? PerformedBy { get; set; }
+}
+
+public sealed class CashShiftMovementDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string ShiftId { get; set; } = string.Empty;
+    public CashShiftMovementType Type { get; set; }
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string? CounterpartyAccountId { get; set; }
+    public string? JournalEntryId { get; set; }
+    public string? Reason { get; set; }
+    public string? PerformedBy { get; set; }
+    public DateTime OccurredAt { get; set; }
+    public decimal ExpectedCashAfter { get; set; }
+}
+
+public sealed class CloseCashierShiftDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public decimal CountedCash { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string? ClosingNotes { get; set; }
+    public string? ClosedBy { get; set; }
+}
+
+public sealed class ShiftReportDto
+{
+    public string ShiftId { get; set; } = string.Empty;
+    public string RegisterId { get; set; } = string.Empty;
+    public string? RegisterName { get; set; }
+    public string BranchId { get; set; } = string.Empty;
+    public string? BranchName { get; set; }
+    public string CashierUserId { get; set; } = string.Empty;
+    public CashierShiftStatus Status { get; set; }
+    public bool IsZReport { get; set; }
+    public DateTime OpenedAt { get; set; }
+    public DateTime? ClosedAt { get; set; }
+    public DateTime GeneratedAt { get; set; }
+    public int OrderCount { get; set; }
+    public decimal OpeningFloat { get; set; }
+    public decimal CashSales { get; set; }
+    public decimal CardPosSales { get; set; }
+    public decimal WalletSales { get; set; }
+    public decimal BankTransferSales { get; set; }
+    public decimal CreditSales { get; set; }
+    public decimal GrossSales { get; set; }
+    public decimal CashRefunds { get; set; }
+    public decimal TotalRefunds { get; set; }
+    public decimal NetSales { get; set; }
+    public decimal CashInTotal { get; set; }
+    public decimal CashDropTotal { get; set; }
+    public decimal ExpectedCash { get; set; }
+    public decimal? CountedCash { get; set; }
+    public decimal? Variance { get; set; }
+    public string? VarianceJournalEntryId { get; set; }
+    public string? ClosingNotes { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public List<CashShiftMovementDto> Movements { get; set; } = new();
+}
+
+public sealed class CreateInterBranchTransferDto
+{
+    public string? TenantId { get; set; } = FinanceDefaults.TenantId;
+    public string SourceAccountId { get; set; } = string.Empty;
+    public string DestinationAccountId { get; set; } = string.Empty;
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public string? TransferReference { get; set; }
+    public string? Description { get; set; }
+    public DateTime? TransferDate { get; set; }
+    public string? IdempotencyKey { get; set; }
+}
+
+public sealed class InterBranchTransferResultDto
+{
+    public string TransferReference { get; set; } = string.Empty;
+    public string JournalEntryId { get; set; } = string.Empty;
+    public string JournalNumber { get; set; } = string.Empty;
+    public string SourceTransactionId { get; set; } = string.Empty;
+    public string DestinationTransactionId { get; set; } = string.Empty;
+    public string SourceAccountId { get; set; } = string.Empty;
+    public string? SourceBranchId { get; set; }
+    public decimal SourceNewBalance { get; set; }
+    public string DestinationAccountId { get; set; } = string.Empty;
+    public string? DestinationBranchId { get; set; }
+    public decimal DestinationNewBalance { get; set; }
+    public decimal Amount { get; set; }
+    public FinanceCurrency Currency { get; set; } = FinanceCurrency.IRR;
+    public DateTime TransferDate { get; set; }
+    public string? Description { get; set; }
+}
+
 public static class FinanceDefaults
 {
     public const string TenantId = "default-tenant";

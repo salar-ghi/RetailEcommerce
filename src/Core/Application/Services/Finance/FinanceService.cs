@@ -6,10 +6,12 @@ public sealed class FinanceService : IFinanceService
     private const string ContraRevenueAccountCode = "4100";
     private const string ExpenseAccountCode = "5000";
     private const string CogsAccountCode = "5300";
+    private const string CashOverShortAccountCode = "5900";
     private const string InventoryAccountCode = "1300";
     private const string CashAccountCode = "1100";
     private const string TransactionSequenceType = "FT";
     private const string JournalSequenceType = "JE";
+    private const string TransferSequenceType = "TR";
     private readonly IUnitOfWork _unitOfWork;
     private readonly ICurrentUserService? _currentUserService;
 
@@ -1670,13 +1672,17 @@ public sealed class FinanceService : IFinanceService
         }
 
         var grossIncome = await tx
-            .Where(x => x.Direction == FinanceTransactionDirection.Debit && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund)
+            .Where(x => x.Direction == FinanceTransactionDirection.Debit
+                        && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund
+                        && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer)
             .SumAsync(x => x.Amount, cancellationToken);
         var refunds = await tx
             .Where(x => x.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund && x.Direction == FinanceTransactionDirection.Credit)
             .SumAsync(x => x.Amount, cancellationToken);
         var expense = await tx
-            .Where(x => x.Direction == FinanceTransactionDirection.Credit && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund)
+            .Where(x => x.Direction == FinanceTransactionDirection.Credit
+                        && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund
+                        && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer)
             .SumAsync(x => x.Amount, cancellationToken);
 
         var pending = _unitOfWork.Finance.FinancialTransactions.Where(x => x.TenantId == tenantId && x.Status == FinancialTransactionStatus.PendingApproval && !x.IsDeleted);
@@ -1764,9 +1770,13 @@ public sealed class FinanceService : IFinanceService
             .Select(g => new
             {
                 BranchId = g.Key,
-                GrossIncome = g.Where(x => x.Direction == FinanceTransactionDirection.Debit && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund).Sum(x => x.Amount),
+                GrossIncome = g.Where(x => x.Direction == FinanceTransactionDirection.Debit
+                                             && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund
+                                             && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer).Sum(x => x.Amount),
                 Refunds = g.Where(x => x.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund && x.Direction == FinanceTransactionDirection.Credit).Sum(x => x.Amount),
-                Expense = g.Where(x => x.Direction == FinanceTransactionDirection.Credit && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund).Sum(x => x.Amount)
+                Expense = g.Where(x => x.Direction == FinanceTransactionDirection.Credit
+                                         && x.SourceDocumentType != FinanceSourceDocumentType.CustomerRefund
+                                         && x.SourceDocumentType != FinanceSourceDocumentType.BankTransfer).Sum(x => x.Amount)
             })
             .ToListAsync(cancellationToken);
 
@@ -1784,6 +1794,36 @@ public sealed class FinanceService : IFinanceService
     }
 
     // Orders Integration
+    public async Task<OnlineStoreFinanceDefaultsDto> ResolveOnlineStoreDefaultsAsync(string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        await EnsureDefaultsForTenantAsync(normalizedTenantId, cancellationToken);
+
+        var onlineBranch = await _unitOfWork.Finance.FinanceBranches
+            .Where(b => b.TenantId == normalizedTenantId && b.Type == FinanceBranchType.OnlineStore && b.IsActive && !b.IsDeleted)
+            .OrderBy(b => b.Code)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new InvalidOperationException($"No active OnlineStore branch is configured for tenant '{normalizedTenantId}'.");
+
+        var gatewayAccount = await _unitOfWork.Finance.FinanceAccounts
+            .Where(a => a.TenantId == normalizedTenantId && a.BranchId == onlineBranch.Id && a.Type == FinanceAccountType.PaymentGateway && a.IsActive && !a.IsDeleted)
+            .OrderBy(a => a.Name)
+            .FirstOrDefaultAsync(cancellationToken)
+            ?? await _unitOfWork.Finance.FinanceAccounts
+                .Where(a => a.TenantId == normalizedTenantId && a.BranchId == onlineBranch.Id && a.IsActive && !a.IsDeleted)
+                .OrderBy(a => a.Name)
+                .FirstOrDefaultAsync(cancellationToken)
+            ?? throw new InvalidOperationException($"No active payment gateway finance account is configured for online branch '{onlineBranch.Name}'.");
+
+        return new OnlineStoreFinanceDefaultsDto
+        {
+            BranchId = onlineBranch.Id,
+            BranchName = onlineBranch.Name,
+            FinanceAccountId = gatewayAccount.Id,
+            FinanceAccountName = gatewayAccount.Name
+        };
+    }
+
     public async Task<FinancialTransactionDto> RecordOrderPaymentAsync(RecordOrderFinanceDto request, CancellationToken cancellationToken = default)
     {
         var results = await RecordOrderPaymentsAsync(new[] { request }, cancellationToken);
@@ -2134,6 +2174,899 @@ public sealed class FinanceService : IFinanceService
             NormalizeOptional(request.OrderId),
             explicitUserId: null,
             cancellationToken);
+    }
+
+    // Cash Registers & Cashier Shifts (POS)
+    public async Task<IReadOnlyList<CashRegisterDto>> GetRegistersAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var q = _unitOfWork.Finance.CashRegisters
+            .Where(r => r.TenantId == normalizedTenantId && !r.IsDeleted);
+        if (!string.IsNullOrWhiteSpace(branchId) && branchId != "all")
+        {
+            q = q.Where(r => r.BranchId == branchId);
+        }
+
+        return await q
+            .OrderBy(r => r.BranchId).ThenBy(r => r.Code)
+            .Select(r => new CashRegisterDto
+            {
+                Id = r.Id,
+                TenantId = r.TenantId,
+                BranchId = r.BranchId,
+                BranchName = r.Branch.Name,
+                Name = r.Name,
+                Code = r.Code,
+                FinanceAccountId = r.FinanceAccountId,
+                FinanceAccountName = r.FinanceAccount.Name,
+                IsActive = r.IsActive
+            })
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<CashRegisterDto> CreateRegisterAsync(CreateCashRegisterDto request, CancellationToken cancellationToken = default)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        if (string.IsNullOrWhiteSpace(request.BranchId)) throw new ArgumentException("Branch ID is required.");
+        if (string.IsNullOrWhiteSpace(request.Name)) throw new ArgumentException("Register name is required.");
+        if (string.IsNullOrWhiteSpace(request.Code)) throw new ArgumentException("Register code is required.");
+        if (string.IsNullOrWhiteSpace(request.FinanceAccountId)) throw new ArgumentException("Finance account ID is required.");
+
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var code = request.Code.Trim().ToUpperInvariant();
+        if (await _unitOfWork.Finance.CashRegisters.AnyAsync(r => r.TenantId == tenantId && r.Code == code && !r.IsDeleted, cancellationToken))
+        {
+            throw new InvalidOperationException($"Cash register with code '{code}' already exists.");
+        }
+
+        var branch = await _unitOfWork.Finance.FinanceBranches
+            .FirstOrDefaultAsync(b => b.Id == request.BranchId.Trim() && b.TenantId == tenantId && !b.IsDeleted, cancellationToken)
+            ?? throw new KeyNotFoundException($"Branch '{request.BranchId}' was not found.");
+        if (!branch.IsActive)
+        {
+            throw new InvalidOperationException($"Branch '{branch.Name}' is inactive and cannot own a cash register.");
+        }
+
+        var account = await _unitOfWork.Finance.FinanceAccounts
+            .FirstOrDefaultAsync(a => a.Id == request.FinanceAccountId.Trim() && a.TenantId == tenantId && !a.IsDeleted, cancellationToken)
+            ?? throw new KeyNotFoundException($"Finance account '{request.FinanceAccountId}' was not found.");
+        if (!account.IsActive)
+        {
+            throw new InvalidOperationException($"Finance account '{account.Name}' is inactive.");
+        }
+        if (!string.IsNullOrWhiteSpace(account.BranchId) && !string.Equals(account.BranchId, branch.Id, StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException($"Finance account '{account.Name}' does not belong to branch '{branch.Name}'.");
+        }
+
+        var now = DateTime.UtcNow;
+        var register = new CashRegister
+        {
+            Id = Guid.NewGuid().ToString(),
+            TenantId = tenantId,
+            BranchId = branch.Id,
+            Name = request.Name.Trim(),
+            Code = code,
+            FinanceAccountId = account.Id,
+            IsActive = request.IsActive,
+            CreatedTime = now,
+            ModifiedTime = now
+        };
+
+        await _unitOfWork.Finance.AddCashRegisterAsync(register, cancellationToken);
+        await _unitOfWork.SaveChangesAsync();
+
+        return new CashRegisterDto
+        {
+            Id = register.Id,
+            TenantId = register.TenantId,
+            BranchId = register.BranchId,
+            BranchName = branch.Name,
+            Name = register.Name,
+            Code = register.Code,
+            FinanceAccountId = register.FinanceAccountId,
+            FinanceAccountName = account.Name,
+            IsActive = register.IsActive
+        };
+    }
+
+    public async Task<CashRegisterDto?> UpdateRegisterAsync(string id, UpdateCashRegisterDto request, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var register = await _unitOfWork.Finance.GetCashRegisterForUpdateAsync(id, normalizedTenantId, cancellationToken);
+        if (register is null) return null;
+
+        if (!string.IsNullOrWhiteSpace(request.Name)) register.Name = request.Name.Trim();
+        if (!string.IsNullOrWhiteSpace(request.Code))
+        {
+            var newCode = request.Code.Trim().ToUpperInvariant();
+            var exists = await _unitOfWork.Finance.CashRegisters.AnyAsync(
+                r => r.TenantId == normalizedTenantId && r.Code == newCode && r.Id != register.Id && !r.IsDeleted,
+                cancellationToken);
+            if (exists) throw new InvalidOperationException($"Cash register with code '{newCode}' already exists.");
+            register.Code = newCode;
+        }
+        if (!string.IsNullOrWhiteSpace(request.FinanceAccountId))
+        {
+            var account = await _unitOfWork.Finance.FinanceAccounts
+                .FirstOrDefaultAsync(a => a.Id == request.FinanceAccountId.Trim() && a.TenantId == normalizedTenantId && !a.IsDeleted, cancellationToken)
+                ?? throw new KeyNotFoundException($"Finance account '{request.FinanceAccountId}' was not found.");
+            if (!account.IsActive) throw new InvalidOperationException($"Finance account '{account.Name}' is inactive.");
+            if (!string.IsNullOrWhiteSpace(account.BranchId) && !string.Equals(account.BranchId, register.BranchId, StringComparison.Ordinal))
+            {
+                throw new InvalidOperationException($"Finance account '{account.Name}' does not belong to the register's branch.");
+            }
+            register.FinanceAccountId = account.Id;
+        }
+        if (request.IsActive.HasValue) register.IsActive = request.IsActive.Value;
+
+        register.ModifiedTime = DateTime.UtcNow;
+        await _unitOfWork.SaveChangesAsync();
+
+        var branchName = await _unitOfWork.Finance.FinanceBranches.Where(b => b.Id == register.BranchId).Select(b => b.Name).FirstOrDefaultAsync(cancellationToken);
+        var accountName = await _unitOfWork.Finance.FinanceAccounts.Where(a => a.Id == register.FinanceAccountId).Select(a => a.Name).FirstOrDefaultAsync(cancellationToken);
+        return new CashRegisterDto
+        {
+            Id = register.Id,
+            TenantId = register.TenantId,
+            BranchId = register.BranchId,
+            BranchName = branchName,
+            Name = register.Name,
+            Code = register.Code,
+            FinanceAccountId = register.FinanceAccountId,
+            FinanceAccountName = accountName,
+            IsActive = register.IsActive
+        };
+    }
+
+    public async Task<IReadOnlyList<CashierShiftDto>> GetShiftsAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, string? registerId = null, CashierShiftStatus? status = null, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var q = _unitOfWork.Finance.CashierShifts
+            .Where(s => s.TenantId == normalizedTenantId && !s.IsDeleted);
+
+        if (!string.IsNullOrWhiteSpace(branchId) && branchId != "all") q = q.Where(s => s.BranchId == branchId);
+        if (!string.IsNullOrWhiteSpace(registerId) && registerId != "all") q = q.Where(s => s.RegisterId == registerId);
+        if (status.HasValue) q = q.Where(s => s.Status == status.Value);
+
+        return await q
+            .OrderByDescending(s => s.OpenedAt)
+            .Select(s => new CashierShiftDto
+            {
+                Id = s.Id,
+                TenantId = s.TenantId,
+                RegisterId = s.RegisterId,
+                RegisterName = s.Register.Name,
+                BranchId = s.BranchId,
+                BranchName = s.Branch.Name,
+                CashierUserId = s.CashierUserId,
+                OpenedAt = s.OpenedAt,
+                ClosedAt = s.ClosedAt,
+                OpeningFloat = s.OpeningFloat,
+                ExpectedCash = s.ExpectedCash,
+                CountedCash = s.CountedCash,
+                Variance = s.Variance,
+                Status = s.Status,
+                ClosingNotes = s.ClosingNotes,
+                VarianceJournalEntryId = s.VarianceJournalEntryId
+            })
+            .ToListAsync(cancellationToken);
+    }
+
+    public async Task<CashierShiftDto> OpenShiftAsync(OpenCashierShiftDto request, CancellationToken cancellationToken = default)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        if (string.IsNullOrWhiteSpace(request.RegisterId)) throw new ArgumentException("Register ID is required.");
+
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var normalizedFloat = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.OpeningFloat, request.Currency), request.Currency);
+        var cashierUserId = ResolveCurrentUserId(request.CashierUserId);
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var register = await _unitOfWork.Finance.CashRegisters
+                .FirstOrDefaultAsync(r => r.Id == request.RegisterId.Trim() && r.TenantId == tenantId && !r.IsDeleted, ct)
+                ?? throw new KeyNotFoundException($"Cash register '{request.RegisterId}' was not found.");
+            if (!register.IsActive)
+            {
+                throw new InvalidOperationException($"Cash register '{register.Name}' is inactive.");
+            }
+
+            var branch = await _unitOfWork.Finance.FinanceBranches
+                .FirstOrDefaultAsync(b => b.Id == register.BranchId && b.TenantId == tenantId && !b.IsDeleted, ct)
+                ?? throw new KeyNotFoundException($"Branch '{register.BranchId}' was not found.");
+            if (!branch.IsActive)
+            {
+                throw new InvalidOperationException($"Branch '{branch.Name}' is inactive.");
+            }
+
+            var hasOpenShift = await _unitOfWork.Finance.CashierShifts.AnyAsync(
+                s => s.RegisterId == register.Id && s.Status == CashierShiftStatus.Open && !s.IsDeleted,
+                ct);
+            if (hasOpenShift)
+            {
+                throw new InvalidOperationException($"Cash register '{register.Name}' already has an open shift.");
+            }
+
+            var now = DateTime.UtcNow;
+            var shift = new CashierShift
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = tenantId,
+                RegisterId = register.Id,
+                BranchId = branch.Id,
+                CashierUserId = cashierUserId,
+                OpenedAt = now,
+                OpeningFloat = normalizedFloat,
+                ExpectedCash = normalizedFloat,
+                Status = CashierShiftStatus.Open,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+
+            await _unitOfWork.Finance.AddCashierShiftAsync(shift, ct);
+            await _unitOfWork.SaveChangesAsync();
+
+            return new CashierShiftDto
+            {
+                Id = shift.Id,
+                TenantId = shift.TenantId,
+                RegisterId = shift.RegisterId,
+                RegisterName = register.Name,
+                BranchId = shift.BranchId,
+                BranchName = branch.Name,
+                CashierUserId = shift.CashierUserId,
+                OpenedAt = shift.OpenedAt,
+                OpeningFloat = shift.OpeningFloat,
+                ExpectedCash = shift.ExpectedCash,
+                Status = shift.Status
+            };
+        }, cancellationToken);
+    }
+
+    public async Task<CashShiftMovementDto> RecordShiftCashMovementAsync(string shiftId, CashShiftMovementRequestDto request, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(shiftId)) throw new ArgumentException("Shift ID is required.");
+        if (request is null) throw new ArgumentNullException(nameof(request));
+
+        var normalizedAmount = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.Amount, request.Currency), request.Currency);
+        if (normalizedAmount <= 0m) throw new ArgumentException("Cash movement amount must be greater than zero.");
+
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var actor = ResolveCurrentUserId(request.PerformedBy);
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var shift = await _unitOfWork.Finance.GetCashierShiftForUpdateAsync(shiftId.Trim(), tenantId, ct)
+                ?? throw new KeyNotFoundException($"Cashier shift '{shiftId}' was not found.");
+            if (shift.Status != CashierShiftStatus.Open)
+            {
+                throw new InvalidOperationException($"Cannot record cash movement on shift '{shift.Id}' in '{shift.Status}' status.");
+            }
+
+            var liveReport = await BuildShiftReportAsync(shift, isZReport: false, ct);
+            if (request.Type == CashShiftMovementType.CashDrop && normalizedAmount > liveReport.ExpectedCash)
+            {
+                throw new InvalidOperationException(
+                    $"Cash drop amount ({normalizedAmount}) exceeds expected drawer cash ({liveReport.ExpectedCash}).");
+            }
+
+            var now = DateTime.UtcNow;
+            string? journalEntryId = null;
+            string? counterpartyAccountId = NormalizeOptional(request.DestinationAccountId);
+
+            if (counterpartyAccountId is not null)
+            {
+                var sourceId = request.Type == CashShiftMovementType.CashDrop
+                    ? shift.Register.FinanceAccountId
+                    : counterpartyAccountId;
+                var destinationId = request.Type == CashShiftMovementType.CashDrop
+                    ? counterpartyAccountId
+                    : shift.Register.FinanceAccountId;
+
+                var transfer = await CreateInterBranchTransferCoreAsync(
+                    new CreateInterBranchTransferDto
+                    {
+                        TenantId = tenantId,
+                        SourceAccountId = sourceId,
+                        DestinationAccountId = destinationId,
+                        Amount = normalizedAmount,
+                        Currency = FinanceMoney.CanonicalCurrency,
+                        Description = string.IsNullOrWhiteSpace(request.Reason)
+                            ? $"Shift {shift.Id} {request.Type}"
+                            : request.Reason.Trim(),
+                        TransferDate = now
+                    },
+                    actor,
+                    ct);
+                journalEntryId = transfer.JournalEntryId;
+            }
+
+            var movement = new CashShiftMovement
+            {
+                Id = Guid.NewGuid().ToString(),
+                TenantId = tenantId,
+                ShiftId = shift.Id,
+                Type = request.Type,
+                Amount = normalizedAmount,
+                Currency = FinanceMoney.CanonicalCurrency,
+                CounterpartyAccountId = counterpartyAccountId,
+                JournalEntryId = journalEntryId,
+                Reason = NormalizeOptional(request.Reason),
+                PerformedBy = actor,
+                OccurredAt = now,
+                CreatedTime = now,
+                ModifiedTime = now
+            };
+
+            var expectedAfter = request.Type == CashShiftMovementType.CashIn
+                ? liveReport.ExpectedCash + normalizedAmount
+                : liveReport.ExpectedCash - normalizedAmount;
+
+            shift.ExpectedCash = FinanceMoney.NormalizeSigned(expectedAfter, FinanceMoney.CanonicalCurrency);
+            shift.ModifiedTime = now;
+
+            await _unitOfWork.Finance.AddCashShiftMovementAsync(movement, ct);
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+
+            return new CashShiftMovementDto
+            {
+                Id = movement.Id,
+                ShiftId = movement.ShiftId,
+                Type = movement.Type,
+                Amount = movement.Amount,
+                Currency = movement.Currency,
+                CounterpartyAccountId = movement.CounterpartyAccountId,
+                JournalEntryId = movement.JournalEntryId,
+                Reason = movement.Reason,
+                PerformedBy = movement.PerformedBy,
+                OccurredAt = movement.OccurredAt,
+                ExpectedCashAfter = shift.ExpectedCash
+            };
+        }, cancellationToken);
+    }
+
+    public async Task<ShiftReportDto?> GetShiftXReportAsync(string shiftId, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var shift = await _unitOfWork.Finance.CashierShifts
+            .Include(s => s.Register)
+            .Include(s => s.Branch)
+            .Include(s => s.Movements.Where(m => !m.IsDeleted))
+            .FirstOrDefaultAsync(s => s.Id == shiftId && s.TenantId == normalizedTenantId && !s.IsDeleted, cancellationToken);
+        if (shift is null) return null;
+
+        return await BuildShiftReportAsync(shift, isZReport: shift.Status != CashierShiftStatus.Open, cancellationToken);
+    }
+
+    public async Task<ShiftReportDto> CloseShiftAsync(string shiftId, CloseCashierShiftDto request, CancellationToken cancellationToken = default)
+    {
+        if (string.IsNullOrWhiteSpace(shiftId)) throw new ArgumentException("Shift ID is required.");
+        if (request is null) throw new ArgumentNullException(nameof(request));
+
+        var countedCash = FinanceMoney.ToCanonical(FinanceMoney.Normalize(request.CountedCash, request.Currency), request.Currency);
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        var actor = ResolveCurrentUserId(request.ClosedBy);
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        {
+            var shift = await _unitOfWork.Finance.GetCashierShiftForUpdateAsync(shiftId.Trim(), tenantId, ct)
+                ?? throw new KeyNotFoundException($"Cashier shift '{shiftId}' was not found.");
+            if (shift.Status != CashierShiftStatus.Open)
+            {
+                throw new InvalidOperationException($"Cashier shift '{shift.Id}' is already {shift.Status}.");
+            }
+
+            var report = await BuildShiftReportAsync(shift, isZReport: true, ct);
+            var now = DateTime.UtcNow;
+            var variance = FinanceMoney.NormalizeSigned(countedCash - report.ExpectedCash, FinanceMoney.CanonicalCurrency);
+
+            shift.ExpectedCash = report.ExpectedCash;
+            shift.CountedCash = countedCash;
+            shift.Variance = variance;
+            shift.ClosedAt = now;
+            shift.ClosingNotes = NormalizeOptional(request.ClosingNotes);
+            shift.Status = CashierShiftStatus.Closed;
+            shift.ModifiedTime = now;
+
+            if (variance != 0m)
+            {
+                var registerAccount = await _unitOfWork.Finance.FinanceAccounts
+                    .FirstOrDefaultAsync(a => a.Id == shift.Register.FinanceAccountId && a.TenantId == tenantId && !a.IsDeleted, ct)
+                    ?? throw new KeyNotFoundException($"Register finance account '{shift.Register.FinanceAccountId}' was not found.");
+
+                var cashOverShortAccount = await _unitOfWork.Finance.ChartOfAccounts
+                    .FirstOrDefaultAsync(a => a.TenantId == tenantId && a.Code == CashOverShortAccountCode && !a.IsDeleted, ct)
+                    ?? throw new InvalidOperationException($"Chart of account '{CashOverShortAccountCode}' (Cash Over/Short) was not found for tenant '{tenantId}'.");
+
+                var absVariance = Math.Abs(variance);
+                var varianceJournalRequest = new CreateJournalEntryDto
+                {
+                    TenantId = tenantId,
+                    BranchId = shift.BranchId,
+                    Date = now.ToString("o"),
+                    Description = variance > 0m
+                        ? $"Cash overage on Z-report close for shift {shift.Id} (register {shift.Register.Code})"
+                        : $"Cash shortage on Z-report close for shift {shift.Id} (register {shift.Register.Code})",
+                    Currency = FinanceMoney.CanonicalCurrency,
+                    Lines = variance > 0m
+                        ? new List<CreateJournalEntryLineDto>
+                        {
+                            new() { AccountId = registerAccount.LedgerAccountId, FinanceAccountId = registerAccount.Id, Debit = absVariance, Credit = 0m, Description = "Cash overage" },
+                            new() { AccountId = cashOverShortAccount.Id, Debit = 0m, Credit = absVariance, Description = "Cash Over/Short (over)" }
+                        }
+                        : new List<CreateJournalEntryLineDto>
+                        {
+                            new() { AccountId = cashOverShortAccount.Id, Debit = absVariance, Credit = 0m, Description = "Cash Over/Short (short)" },
+                            new() { AccountId = registerAccount.LedgerAccountId, FinanceAccountId = registerAccount.Id, Debit = 0m, Credit = absVariance, Description = "Cash shortage" }
+                        }
+                };
+
+                var varianceJournal = await CreateJournalEntryCoreAsync(
+                    varianceJournalRequest,
+                    FinanceSourceDocumentType.ManualJournal,
+                    shift.Id,
+                    actor,
+                    ct);
+                shift.VarianceJournalEntryId = varianceJournal.Id;
+            }
+
+            await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(ct);
+
+            report.Status = shift.Status;
+            report.ClosedAt = shift.ClosedAt;
+            report.CountedCash = shift.CountedCash;
+            report.Variance = shift.Variance;
+            report.VarianceJournalEntryId = shift.VarianceJournalEntryId;
+            report.ClosingNotes = shift.ClosingNotes;
+            report.IsZReport = true;
+            return report;
+        }, cancellationToken);
+    }
+
+    public async Task<CashierShiftDto?> ReconcileShiftAsync(string shiftId, string tenantId = FinanceDefaults.TenantId, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var shift = await _unitOfWork.Finance.GetCashierShiftForUpdateAsync(shiftId, normalizedTenantId, cancellationToken);
+        if (shift is null) return null;
+        if (shift.Status != CashierShiftStatus.Closed)
+        {
+            throw new InvalidOperationException("Only closed shifts can be marked as reconciled.");
+        }
+
+        shift.Status = CashierShiftStatus.Reconciled;
+        shift.ModifiedTime = DateTime.UtcNow;
+        await _unitOfWork.SaveChangesAsync();
+
+        return new CashierShiftDto
+        {
+            Id = shift.Id,
+            TenantId = shift.TenantId,
+            RegisterId = shift.RegisterId,
+            RegisterName = shift.Register?.Name,
+            BranchId = shift.BranchId,
+            BranchName = shift.Branch?.Name,
+            CashierUserId = shift.CashierUserId,
+            OpenedAt = shift.OpenedAt,
+            ClosedAt = shift.ClosedAt,
+            OpeningFloat = shift.OpeningFloat,
+            ExpectedCash = shift.ExpectedCash,
+            CountedCash = shift.CountedCash,
+            Variance = shift.Variance,
+            Status = shift.Status,
+            ClosingNotes = shift.ClosingNotes,
+            VarianceJournalEntryId = shift.VarianceJournalEntryId
+        };
+    }
+
+    private async Task<ShiftReportDto> BuildShiftReportAsync(CashierShift shift, bool isZReport, CancellationToken cancellationToken)
+    {
+        var orders = await _unitOfWork.Orders.GetAllAsync(q => q
+            .Where(o => o.CashierShiftId == shift.Id && !o.IsDeleted && o.Status != OrderStatus.Cancelled)
+            .Include(o => o.Payments));
+
+        var orderList = orders.ToList();
+        var orderIds = orderList.Select(o => o.Id).ToList();
+
+        decimal cashSales = 0m, cardPosSales = 0m, walletSales = 0m, bankTransferSales = 0m, creditSales = 0m;
+        foreach (var payment in orderList.SelectMany(o => o.Payments).Where(p => !p.IsDeleted))
+        {
+            if (payment.Method == PaymentMethod.Credit)
+            {
+                if (payment.Status != PaymentStatus.Failed) creditSales += payment.Amount;
+                continue;
+            }
+
+            if (payment.Status != PaymentStatus.Completed) continue;
+
+            switch (payment.Method)
+            {
+                case PaymentMethod.Cash:
+                    cashSales += payment.Amount;
+                    break;
+                case PaymentMethod.Card:
+                    cardPosSales += payment.Amount;
+                    break;
+                case PaymentMethod.Wallet:
+                case PaymentMethod.DigiPay:
+                case PaymentMethod.SnappPay:
+                    walletSales += payment.Amount;
+                    break;
+                case PaymentMethod.BankTransfer:
+                    bankTransferSales += payment.Amount;
+                    break;
+            }
+        }
+
+        decimal cashRefunds = 0m, totalRefunds = 0m;
+        if (orderIds.Count > 0)
+        {
+            var refundTxs = await _unitOfWork.Finance.FinancialTransactions
+                .Where(t => t.TenantId == shift.TenantId
+                            && t.SourceDocumentType == FinanceSourceDocumentType.CustomerRefund
+                            && t.Status == FinancialTransactionStatus.Completed
+                            && t.SourceDocumentId != null
+                            && orderIds.Contains(t.SourceDocumentId)
+                            && !t.IsDeleted)
+                .Select(t => new { t.PaymentMethod, t.Amount })
+                .ToListAsync(cancellationToken);
+
+            totalRefunds = refundTxs.Sum(r => r.Amount);
+            cashRefunds = refundTxs.Where(r => r.PaymentMethod == FinancePaymentMethod.Cash).Sum(r => r.Amount);
+        }
+
+        var movements = shift.Movements
+            .Where(m => !m.IsDeleted)
+            .OrderBy(m => m.OccurredAt)
+            .ToList();
+
+        var cashInTotal = movements.Where(m => m.Type == CashShiftMovementType.CashIn).Sum(m => m.Amount);
+        var cashDropTotal = movements.Where(m => m.Type == CashShiftMovementType.CashDrop).Sum(m => m.Amount);
+        var grossSales = cashSales + cardPosSales + walletSales + bankTransferSales + creditSales;
+        var expectedCash = FinanceMoney.NormalizeSigned(
+            shift.OpeningFloat + cashSales + cashInTotal - cashDropTotal - cashRefunds,
+            FinanceMoney.CanonicalCurrency);
+
+        return new ShiftReportDto
+        {
+            ShiftId = shift.Id,
+            RegisterId = shift.RegisterId,
+            RegisterName = shift.Register?.Name,
+            BranchId = shift.BranchId,
+            BranchName = shift.Branch?.Name,
+            CashierUserId = shift.CashierUserId,
+            Status = shift.Status,
+            IsZReport = isZReport,
+            OpenedAt = shift.OpenedAt,
+            ClosedAt = shift.ClosedAt,
+            GeneratedAt = DateTime.UtcNow,
+            OrderCount = orderList.Count,
+            OpeningFloat = shift.OpeningFloat,
+            CashSales = cashSales,
+            CardPosSales = cardPosSales,
+            WalletSales = walletSales,
+            BankTransferSales = bankTransferSales,
+            CreditSales = creditSales,
+            GrossSales = grossSales,
+            CashRefunds = cashRefunds,
+            TotalRefunds = totalRefunds,
+            NetSales = grossSales - totalRefunds,
+            CashInTotal = cashInTotal,
+            CashDropTotal = cashDropTotal,
+            ExpectedCash = expectedCash,
+            CountedCash = shift.CountedCash,
+            Variance = shift.Variance,
+            VarianceJournalEntryId = shift.VarianceJournalEntryId,
+            ClosingNotes = shift.ClosingNotes,
+            Currency = FinanceMoney.CanonicalCurrency,
+            Movements = movements.Select(m => new CashShiftMovementDto
+            {
+                Id = m.Id,
+                ShiftId = m.ShiftId,
+                Type = m.Type,
+                Amount = m.Amount,
+                Currency = m.Currency,
+                CounterpartyAccountId = m.CounterpartyAccountId,
+                JournalEntryId = m.JournalEntryId,
+                Reason = m.Reason,
+                PerformedBy = m.PerformedBy,
+                OccurredAt = m.OccurredAt,
+                ExpectedCashAfter = expectedCash
+            }).ToList()
+        };
+    }
+
+    // Inter-Branch Transfers
+    public async Task<IReadOnlyList<InterBranchTransferResultDto>> GetTransfersAsync(string tenantId = FinanceDefaults.TenantId, string? branchId = null, CancellationToken cancellationToken = default)
+    {
+        var normalizedTenantId = string.IsNullOrWhiteSpace(tenantId) ? FinanceDefaults.TenantId : tenantId.Trim();
+        var txs = await _unitOfWork.Finance.FinancialTransactions
+            .Where(t => t.TenantId == normalizedTenantId
+                        && t.SourceDocumentType == FinanceSourceDocumentType.BankTransfer
+                        && t.SourceDocumentId != null
+                        && !t.IsDeleted)
+            .OrderByDescending(t => t.TransactionDate)
+            .ToListAsync(cancellationToken);
+
+        var journalIds = txs.Where(t => t.JournalEntryId != null).Select(t => t.JournalEntryId!).Distinct().ToList();
+        var journals = await _unitOfWork.Finance.JournalEntries
+            .Where(j => journalIds.Contains(j.Id))
+            .ToDictionaryAsync(j => j.Id, j => j.JournalNumber, cancellationToken);
+
+        return txs
+            .GroupBy(t => t.SourceDocumentId!, StringComparer.Ordinal)
+            .Select(g =>
+            {
+                var outTx = g.FirstOrDefault(x => x.Direction == FinanceTransactionDirection.Credit);
+                var inTx = g.FirstOrDefault(x => x.Direction == FinanceTransactionDirection.Debit);
+                if (outTx is null || inTx is null) return null;
+                if (!string.IsNullOrWhiteSpace(branchId) && branchId != "all"
+                    && outTx.BranchId != branchId && inTx.BranchId != branchId)
+                {
+                    return null;
+                }
+
+                return new InterBranchTransferResultDto
+                {
+                    TransferReference = g.Key,
+                    JournalEntryId = outTx.JournalEntryId ?? inTx.JournalEntryId ?? string.Empty,
+                    JournalNumber = (outTx.JournalEntryId != null && journals.TryGetValue(outTx.JournalEntryId, out var jn)) ? jn : string.Empty,
+                    SourceTransactionId = outTx.Id,
+                    DestinationTransactionId = inTx.Id,
+                    SourceAccountId = outTx.FinanceAccountId,
+                    SourceBranchId = outTx.BranchId,
+                    DestinationAccountId = inTx.FinanceAccountId,
+                    DestinationBranchId = inTx.BranchId,
+                    Amount = outTx.Amount,
+                    Currency = outTx.Currency,
+                    TransferDate = outTx.TransactionDate,
+                    Description = outTx.Description
+                };
+            })
+            .Where(x => x is not null)
+            .Cast<InterBranchTransferResultDto>()
+            .OrderByDescending(x => x.TransferDate)
+            .ToList();
+    }
+
+    public async Task<InterBranchTransferResultDto> CreateInterBranchTransferAsync(CreateInterBranchTransferDto request, CancellationToken cancellationToken = default)
+    {
+        if (request is null) throw new ArgumentNullException(nameof(request));
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        await EnsureDefaultsForTenantAsync(tenantId, cancellationToken);
+
+        return await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+            await CreateInterBranchTransferCoreAsync(request, ResolveCurrentUserId(), ct), cancellationToken);
+    }
+
+    private async Task<InterBranchTransferResultDto> CreateInterBranchTransferCoreAsync(
+        CreateInterBranchTransferDto request,
+        string actor,
+        CancellationToken cancellationToken)
+    {
+        if (string.IsNullOrWhiteSpace(request.SourceAccountId)) throw new ArgumentException("Source account ID is required.");
+        if (string.IsNullOrWhiteSpace(request.DestinationAccountId)) throw new ArgumentException("Destination account ID is required.");
+        if (string.Equals(request.SourceAccountId.Trim(), request.DestinationAccountId.Trim(), StringComparison.Ordinal))
+        {
+            throw new InvalidOperationException("Source and destination accounts must be different.");
+        }
+
+        var normalizedAmount = FinanceMoney.Normalize(request.Amount, request.Currency);
+        if (normalizedAmount <= 0m) throw new ArgumentException("Transfer amount must be greater than zero.");
+        var canonicalAmount = FinanceMoney.ToCanonical(normalizedAmount, request.Currency);
+
+        var tenantId = string.IsNullOrWhiteSpace(request.TenantId) ? FinanceDefaults.TenantId : request.TenantId.Trim();
+        var transferDate = request.TransferDate ?? DateTime.UtcNow;
+        var baseIdemKey = NormalizeOptional(request.IdempotencyKey);
+
+        if (baseIdemKey is not null)
+        {
+            var existingOut = await _unitOfWork.Finance.FinancialTransactions
+                .FirstOrDefaultAsync(t => t.TenantId == tenantId && t.IdempotencyKey == $"{baseIdemKey}:out" && !t.IsDeleted, cancellationToken);
+            var existingIn = await _unitOfWork.Finance.FinancialTransactions
+                .FirstOrDefaultAsync(t => t.TenantId == tenantId && t.IdempotencyKey == $"{baseIdemKey}:in" && !t.IsDeleted, cancellationToken);
+            if (existingOut is not null && existingIn is not null)
+            {
+                var srcAcc = await _unitOfWork.Finance.FinanceAccounts.FirstAsync(a => a.Id == existingOut.FinanceAccountId, cancellationToken);
+                var dstAcc = await _unitOfWork.Finance.FinanceAccounts.FirstAsync(a => a.Id == existingIn.FinanceAccountId, cancellationToken);
+                var jn = existingOut.JournalEntryId is not null
+                    ? await _unitOfWork.Finance.JournalEntries.Where(j => j.Id == existingOut.JournalEntryId).Select(j => j.JournalNumber).FirstOrDefaultAsync(cancellationToken) ?? string.Empty
+                    : string.Empty;
+                return new InterBranchTransferResultDto
+                {
+                    TransferReference = existingOut.SourceDocumentId ?? string.Empty,
+                    JournalEntryId = existingOut.JournalEntryId ?? string.Empty,
+                    JournalNumber = jn,
+                    SourceTransactionId = existingOut.Id,
+                    DestinationTransactionId = existingIn.Id,
+                    SourceAccountId = existingOut.FinanceAccountId,
+                    SourceBranchId = existingOut.BranchId,
+                    SourceNewBalance = srcAcc.CurrentBalance,
+                    DestinationAccountId = existingIn.FinanceAccountId,
+                    DestinationBranchId = existingIn.BranchId,
+                    DestinationNewBalance = dstAcc.CurrentBalance,
+                    Amount = existingOut.Amount,
+                    Currency = existingOut.Currency,
+                    TransferDate = existingOut.TransactionDate,
+                    Description = existingOut.Description
+                };
+            }
+        }
+
+        await EnsureAccountingPeriodOpenAsync(tenantId, transferDate, cancellationToken);
+
+        var sourceAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.SourceAccountId.Trim(), tenantId, cancellationToken)
+            ?? throw new KeyNotFoundException($"Source finance account '{request.SourceAccountId}' was not found.");
+        var destinationAccount = await _unitOfWork.Finance.GetFinanceAccountForUpdateAsync(request.DestinationAccountId.Trim(), tenantId, cancellationToken)
+            ?? throw new KeyNotFoundException($"Destination finance account '{request.DestinationAccountId}' was not found.");
+
+        if (!sourceAccount.IsActive) throw new InvalidOperationException($"Source account '{sourceAccount.Name}' is inactive.");
+        if (!destinationAccount.IsActive) throw new InvalidOperationException($"Destination account '{destinationAccount.Name}' is inactive.");
+        if (sourceAccount.Currency is not (FinanceCurrency.IRR or FinanceCurrency.IRT))
+        {
+            throw new InvalidOperationException($"Source account '{sourceAccount.Name}' currency '{sourceAccount.Currency}' requires an explicit exchange rate.");
+        }
+        if (destinationAccount.Currency is not (FinanceCurrency.IRR or FinanceCurrency.IRT))
+        {
+            throw new InvalidOperationException($"Destination account '{destinationAccount.Name}' currency '{destinationAccount.Currency}' requires an explicit exchange rate.");
+        }
+
+        var ledgerIds = new[] { sourceAccount.LedgerAccountId, destinationAccount.LedgerAccountId }.Distinct(StringComparer.Ordinal).ToList();
+        var chartAccounts = await _unitOfWork.Finance.ChartOfAccounts
+            .Where(a => a.TenantId == tenantId && ledgerIds.Contains(a.Id) && !a.IsDeleted)
+            .ToDictionaryAsync(a => a.Id, StringComparer.Ordinal, cancellationToken);
+
+        if (!chartAccounts.TryGetValue(sourceAccount.LedgerAccountId, out var srcLedger) || !srcLedger.IsActive || !srcLedger.IsPostingAllowed)
+        {
+            throw new InvalidOperationException($"Source ledger account for '{sourceAccount.Name}' does not allow postings.");
+        }
+        if (!chartAccounts.TryGetValue(destinationAccount.LedgerAccountId, out var dstLedger) || !dstLedger.IsActive || !dstLedger.IsPostingAllowed)
+        {
+            throw new InvalidOperationException($"Destination ledger account for '{destinationAccount.Name}' does not allow postings.");
+        }
+
+        var utcNow = DateTime.UtcNow;
+        var transferRef = !string.IsNullOrWhiteSpace(request.TransferReference)
+            ? request.TransferReference.Trim()
+            : $"TR-{utcNow:yyyyMMdd}-{await _unitOfWork.Finance.GetNextSequenceValueAsync(tenantId, TransferSequenceType, utcNow, cancellationToken):000000}";
+
+        var description = string.IsNullOrWhiteSpace(request.Description)
+            ? $"Inter-branch transfer {transferRef}: {sourceAccount.Name} -> {destinationAccount.Name}"
+            : request.Description.Trim();
+
+        var journal = new JournalEntry
+        {
+            Id = Guid.NewGuid().ToString(),
+            TenantId = tenantId,
+            JournalNumber = await NextJournalNumberAsync(tenantId, cancellationToken),
+            AccountingDate = transferDate,
+            Status = JournalEntryStatus.Posted,
+            SourceDocumentType = FinanceSourceDocumentType.BankTransfer,
+            SourceDocumentId = transferRef,
+            BranchId = sourceAccount.BranchId,
+            Description = description,
+            PostedOn = utcNow,
+            PostedBy = actor,
+            CreatedTime = utcNow,
+            ModifiedTime = utcNow
+        };
+
+        journal.Lines.Add(new JournalEntryLine
+        {
+            Id = Guid.NewGuid().ToString(),
+            JournalEntryId = journal.Id,
+            LedgerAccountId = dstLedger.Id,
+            BranchId = destinationAccount.BranchId,
+            DebitAmount = canonicalAmount,
+            CreditAmount = 0m,
+            Currency = FinanceMoney.CanonicalCurrency,
+            ExchangeRateToBase = 1m,
+            Description = $"Transfer in ({transferRef}) to {destinationAccount.Name}",
+            CreatedTime = utcNow,
+            ModifiedTime = utcNow
+        });
+
+        journal.Lines.Add(new JournalEntryLine
+        {
+            Id = Guid.NewGuid().ToString(),
+            JournalEntryId = journal.Id,
+            LedgerAccountId = srcLedger.Id,
+            BranchId = sourceAccount.BranchId,
+            DebitAmount = 0m,
+            CreditAmount = canonicalAmount,
+            Currency = FinanceMoney.CanonicalCurrency,
+            ExchangeRateToBase = 1m,
+            Description = $"Transfer out ({transferRef}) from {sourceAccount.Name}",
+            CreatedTime = utcNow,
+            ModifiedTime = utcNow
+        });
+
+        var outTx = new FinancialTransaction
+        {
+            Id = Guid.NewGuid().ToString(),
+            TenantId = tenantId,
+            Code = await NextTransactionCodeAsync(tenantId, cancellationToken),
+            Status = FinancialTransactionStatus.Completed,
+            SourceDocumentType = FinanceSourceDocumentType.BankTransfer,
+            SourceDocumentId = transferRef,
+            PaymentId = "out",
+            IdempotencyKey = baseIdemKey is not null ? $"{baseIdemKey}:out" : null,
+            Direction = FinanceTransactionDirection.Credit,
+            Amount = canonicalAmount,
+            Currency = FinanceMoney.CanonicalCurrency,
+            PaymentMethod = FinancePaymentMethod.BankTransfer,
+            FinanceAccountId = sourceAccount.Id,
+            BranchId = sourceAccount.BranchId,
+            JournalEntryId = journal.Id,
+            Category = "Inter-Branch Transfer",
+            CounterpartyName = destinationAccount.Name,
+            Description = description,
+            TransactionDate = transferDate,
+            IsAutomated = false,
+            CreatedTime = utcNow,
+            ModifiedTime = utcNow
+        };
+
+        var inTx = new FinancialTransaction
+        {
+            Id = Guid.NewGuid().ToString(),
+            TenantId = tenantId,
+            Code = await NextTransactionCodeAsync(tenantId, cancellationToken),
+            Status = FinancialTransactionStatus.Completed,
+            SourceDocumentType = FinanceSourceDocumentType.BankTransfer,
+            SourceDocumentId = transferRef,
+            PaymentId = "in",
+            IdempotencyKey = baseIdemKey is not null ? $"{baseIdemKey}:in" : null,
+            Direction = FinanceTransactionDirection.Debit,
+            Amount = canonicalAmount,
+            Currency = FinanceMoney.CanonicalCurrency,
+            PaymentMethod = FinancePaymentMethod.BankTransfer,
+            FinanceAccountId = destinationAccount.Id,
+            BranchId = destinationAccount.BranchId,
+            JournalEntryId = journal.Id,
+            Category = "Inter-Branch Transfer",
+            CounterpartyName = sourceAccount.Name,
+            Description = description,
+            TransactionDate = transferDate,
+            IsAutomated = false,
+            CreatedTime = utcNow,
+            ModifiedTime = utcNow
+        };
+
+        ApplyAccountBalanceDelta(sourceAccount, -canonicalAmount, FinanceMoney.CanonicalCurrency);
+        ApplyAccountBalanceDelta(destinationAccount, canonicalAmount, FinanceMoney.CanonicalCurrency);
+
+        await _unitOfWork.Finance.AddJournalEntryAsync(journal, cancellationToken);
+        await _unitOfWork.Finance.AddTransactionAsync(outTx, cancellationToken);
+        await _unitOfWork.Finance.AddTransactionAsync(inTx, cancellationToken);
+        await _unitOfWork.Finance.SaveChangesWithAccountBalanceRetryAsync(cancellationToken);
+
+        return new InterBranchTransferResultDto
+        {
+            TransferReference = transferRef,
+            JournalEntryId = journal.Id,
+            JournalNumber = journal.JournalNumber,
+            SourceTransactionId = outTx.Id,
+            DestinationTransactionId = inTx.Id,
+            SourceAccountId = sourceAccount.Id,
+            SourceBranchId = sourceAccount.BranchId,
+            SourceNewBalance = sourceAccount.CurrentBalance,
+            DestinationAccountId = destinationAccount.Id,
+            DestinationBranchId = destinationAccount.BranchId,
+            DestinationNewBalance = destinationAccount.CurrentBalance,
+            Amount = canonicalAmount,
+            Currency = FinanceMoney.CanonicalCurrency,
+            TransferDate = transferDate,
+            Description = description
+        };
     }
 
     private IQueryable<FinancialTransaction> FilterCompletedTransactions(string tenantId, DateTime? from, DateTime? to)
