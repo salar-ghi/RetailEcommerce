@@ -66,11 +66,11 @@ public class OrderController : ControllerBase
     // The storefront posts the checkout payload directly to /api/Order/orders.
     // Admin-created orders use /api/Order/admin/orders and the separate manual contract.
     [HttpPost("orders")]
-    public async Task<ActionResult<OrderDto>> CreateOrder([FromBody] CreateStorefrontOrderRequest request)
+    public async Task<ActionResult<StorefrontOrderResponseDto>> CreateOrder([FromBody] CreateStorefrontOrderRequest request, CancellationToken cancellationToken)
     {
-        var order = await _orderService.CreateStorefrontOrderAsync(request);
+        var checkout = await _orderService.CreateStorefrontOrderCheckoutAsync(request, cancellationToken);
         _homeCacheService.Invalidate();
-        return CreatedAtAction(nameof(GetOrder), new { userId = request.UserId, orderId = order.Id }, order);
+        return CreatedAtAction(nameof(GetOrder), new { userId = request.UserId, orderId = checkout.Order.Id }, checkout);
     }
 
     [HttpGet("orders/{orderId}")]

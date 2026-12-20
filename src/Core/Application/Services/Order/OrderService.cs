@@ -1,4 +1,6 @@
+using Application.Configuration;
 using Domain.ValueObjects;
+using Microsoft.Extensions.Options;
 
 namespace Application.Services;
 
@@ -9,21 +11,35 @@ public class OrderService : IOrderService
     private readonly IBasketService _basketService;
     private readonly IMapper _mapper;
     private readonly IFinanceService _financeService;
+    private readonly IPaymentService? _paymentService;
+    private readonly PaymentGatewaysOptions _gatewayOptions;
 
     public OrderService(IUnitOfWork unitOfWork,
         IBasketService basketService,
         IMapper mapper,
         IRedisCacheService cacheService,
-        IFinanceService financeService)
+        IFinanceService financeService,
+        IPaymentService? paymentService = null,
+        IOptions<PaymentGatewaysOptions>? gatewayOptions = null)
     {
         _unitOfWork = unitOfWork;
         _basketService = basketService;
         _cacheService = cacheService;
         _mapper = mapper;
         _financeService = financeService;
+        _paymentService = paymentService;
+        _gatewayOptions = gatewayOptions?.Value ?? new PaymentGatewaysOptions();
     }
 
     public async Task<OrderDto> CreateStorefrontOrderAsync(CreateStorefrontOrderRequest request)
+    {
+        var checkout = await CreateStorefrontOrderCheckoutAsync(request);
+        return checkout.Order;
+    }
+
+    public async Task<StorefrontOrderResponseDto> CreateStorefrontOrderCheckoutAsync(
+        CreateStorefrontOrderRequest request,
+        CancellationToken cancellationToken = default)
     {
         ValidateStorefrontOrderRequest(request);
 
@@ -45,12 +61,16 @@ public class OrderService : IOrderService
             coordinates: coordinates);
 
         var method = ParsePaymentMethod(request.PaymentMethod);
+        var isOnlineGateway = method == PaymentMethod.OnlineGateway;
+        var reservationMinutes = _gatewayOptions.ReservationMinutes > 0 ? _gatewayOptions.ReservationMinutes : 15;
+        var expiresAt = isOnlineGateway ? DateTime.UtcNow.AddMinutes(reservationMinutes) : (DateTime?)null;
+
         if (request.Items.Count > 0)
         {
             await _financeService.EnsureDefaultsAsync();
         }
 
-        var order = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+        var (order, createdPaymentId) = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
             var resolved = await ResolveOrderContextAsync(OrderChannel.Online, request.BranchId, registerId: null, cashierShiftId: null, ct);
             var subtotal = request.Items.Sum(item => item.Quantity * item.Price);
@@ -59,7 +79,7 @@ public class OrderService : IOrderService
                 Id = Guid.NewGuid().ToString(),
                 CustomerId = request.UserId.Trim(),
                 CreatedTime = DateTime.UtcNow,
-                Status = OrderStatus.Pending,
+                Status = isOnlineGateway ? OrderStatus.PendingPayment : OrderStatus.Pending,
                 Source = OrderSource.Storefront,
                 Channel = resolved.Channel,
                 BranchId = resolved.BranchId,
@@ -82,15 +102,26 @@ public class OrderService : IOrderService
             await ComputeOrderTaxAndShippingAsync(orderEntity, request.TaxRate, request.ShippingAmount, ct);
 
             var finalTotal = Math.Max(0m, orderEntity.FinalAmount);
+            var paymentId = Guid.NewGuid().ToString();
+            var isZeroTotalGatewayOrder = isOnlineGateway && finalTotal == 0m;
+            if (isZeroTotalGatewayOrder)
+            {
+                orderEntity.Status = OrderStatus.Processing;
+                orderEntity.PaymentDate = DateTime.UtcNow;
+            }
+
             orderEntity.Payments = new List<Payment>
             {
                 new()
                 {
-                    Id = Guid.NewGuid().ToString(),
+                    Id = paymentId,
                     Amount = FinanceMoney.Normalize(finalTotal, FinanceMoney.CanonicalCurrency),
                     Method = method,
-                    Status = PaymentStatus.Pending,
+                    Provider = isOnlineGateway ? ResolvePaymentProvider(request.Provider) : PaymentProvider.None,
+                    Status = isZeroTotalGatewayOrder ? PaymentStatus.Completed : PaymentStatus.Pending,
                     PaymentDate = DateTime.UtcNow,
+                    ExpiresAt = isZeroTotalGatewayOrder ? null : expiresAt,
+                    VerifiedAt = isZeroTotalGatewayOrder ? DateTime.UtcNow : null,
                     TransactionId = string.Empty,
                     FinanceAccountId = resolved.DefaultFinanceAccountId ?? string.Empty,
                     BranchId = resolved.BranchId ?? string.Empty,
@@ -115,13 +146,43 @@ public class OrderService : IOrderService
                 }, ct);
             }
 
-            return orderEntity;
-        });
+            return (orderEntity, paymentId);
+        }, cancellationToken);
+
+        string? paymentUrl = null;
+        string? authority = null;
+        var finalOrderAmount = Math.Max(0m, order.FinalAmount);
+        if (isOnlineGateway && finalOrderAmount > 0m && _paymentService is not null)
+        {
+            var customer = await _unitOfWork.Users.GetByIdAsync(request.UserId.Trim());
+            var session = await _paymentService.InitiateExistingPaymentAsync(
+                order.Id,
+                createdPaymentId,
+                request.Provider,
+                customer?.Email,
+                customer?.PhoneNumber,
+                cancellationToken);
+            paymentUrl = session.PaymentUrl;
+            authority = session.Authority;
+            expiresAt = session.ExpiresAt;
+        }
 
         var orderDto = _mapper.Map<OrderDto>(order);
         await _cacheService.SetCachedDataAsync(order.Id, orderDto, TimeSpan.FromHours(3));
-        await _basketService.ClearBasketAsync(request.UserId);
-        return orderDto;
+
+        // For online gateway orders with a positive balance, keep the basket intact until callback verification succeeds.
+        if (!isOnlineGateway || finalOrderAmount == 0m)
+        {
+            await _basketService.ClearBasketAsync(request.UserId);
+        }
+
+        return new StorefrontOrderResponseDto
+        {
+            Order = orderDto,
+            PaymentUrl = paymentUrl,
+            Authority = authority,
+            ExpiresAt = expiresAt
+        };
     }
 
     public async Task<OrderDto> CreateManualOrderAsync(CreateManualOrderRequest request)
@@ -363,6 +424,7 @@ public class OrderService : IOrderService
             order.ModifiedTime = DateTime.UtcNow;
 
             var restoredCogs = await RestoreInventoryForOrderAsync(order.Items);
+            await _unitOfWork.Promotions.ReleaseOrderPromotionsAsync(order.Id, ct);
             await _unitOfWork.SaveChangesAsync();
 
             if (restoredCogs > 0m)
@@ -382,6 +444,93 @@ public class OrderService : IOrderService
         });
 
         await _cacheService.RemoveCachedDataAsync(orderId);
+    }
+
+    public async Task<int> ReleaseExpiredReservationsAsync(CancellationToken cancellationToken = default)
+    {
+        var now = DateTime.UtcNow;
+        var candidateOrders = await _unitOfWork.Orders.GetAllAsync(q => q
+            .AsNoTracking()
+            .Where(o => o.Status == OrderStatus.PendingPayment
+                        && !o.IsDeleted
+                        && o.Payments.Any(p => !p.IsDeleted && p.ExpiresAt != null && p.ExpiresAt <= now)
+                        && !o.Payments.Any(p => !p.IsDeleted && p.Status == PaymentStatus.Completed)
+                        && !o.Payments.Any(p => !p.IsDeleted && p.ExpiresAt != null && p.ExpiresAt > now))
+            .Select(o => o));
+
+        var expiredOrderIds = candidateOrders.Select(o => o.Id).ToList();
+        if (expiredOrderIds.Count == 0)
+        {
+            return 0;
+        }
+
+        await _financeService.EnsureDefaultsAsync(cancellationToken);
+
+        var releasedCount = 0;
+        foreach (var orderId in expiredOrderIds)
+        {
+            var wasReleased = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
+            {
+                var order = await LoadOrderForUpdateAsync(orderId);
+                if (order.Status != OrderStatus.PendingPayment)
+                {
+                    return false;
+                }
+
+                if (order.Payments.Any(p => !p.IsDeleted && p.Status == PaymentStatus.Completed))
+                {
+                    return false;
+                }
+
+                var latestExpiry = order.Payments
+                    .Where(p => !p.IsDeleted && p.ExpiresAt.HasValue)
+                    .Select(p => p.ExpiresAt!.Value)
+                    .DefaultIfEmpty(DateTime.MaxValue)
+                    .Max();
+
+                if (latestExpiry > DateTime.UtcNow)
+                {
+                    return false;
+                }
+
+                var releaseTime = DateTime.UtcNow;
+                order.Status = OrderStatus.Cancelled;
+                order.ModifiedTime = releaseTime;
+
+                foreach (var pendingPayment in order.Payments.Where(p => !p.IsDeleted && p.Status == PaymentStatus.Pending))
+                {
+                    pendingPayment.Status = PaymentStatus.Failed;
+                    pendingPayment.ModifiedTime = releaseTime;
+                }
+
+                var restoredCogs = await RestoreInventoryForOrderAsync(order.Items);
+                await _unitOfWork.Promotions.ReleaseOrderPromotionsAsync(order.Id, ct);
+                await _unitOfWork.SaveChangesAsync();
+
+                if (restoredCogs > 0m)
+                {
+                    await _financeService.RecordInventoryCogsReversalAsync(new RecordInventoryCogsDto
+                    {
+                        OrderId = order.Id,
+                        Amount = restoredCogs,
+                        Currency = FinanceMoney.CanonicalCurrency,
+                        BranchId = ResolveOrderBranchId(order),
+                        Description = $"Inventory/COGS reversal for expired order {order.Id}",
+                        AccountingDate = releaseTime
+                    }, ct);
+                }
+
+                return true;
+            }, cancellationToken);
+
+            if (wasReleased)
+            {
+                releasedCount++;
+                await _cacheService.RemoveCachedDataAsync(orderId);
+            }
+        }
+
+        return releasedCount;
     }
 
     public async Task CreateReturnAsync(CreateReturnRequest request)
@@ -943,6 +1092,15 @@ public class OrderService : IOrderService
         !string.IsNullOrWhiteSpace(requestedAccountId) ? requestedAccountId.Trim() : (fallbackAccountId ?? string.Empty);
 
     private static PaymentMethod ParsePaymentMethod(string method) => Enum.TryParse<PaymentMethod>(method, true, out var parsed) ? parsed : PaymentMethod.OnlineGateway;
+
+    private PaymentProvider ResolvePaymentProvider(string? providerKey)
+    {
+        var key = string.IsNullOrWhiteSpace(providerKey)
+            ? (_gatewayOptions.DefaultProvider ?? "zarinpal")
+            : providerKey;
+        var normalized = key.Trim().Replace("_", string.Empty).Replace("-", string.Empty);
+        return Enum.TryParse<PaymentProvider>(normalized, true, out var parsed) ? parsed : PaymentProvider.Zarinpal;
+    }
     private static bool IsCredit(string? method) => NormalizePaymentMethod(method) == "credit";
 
     private static PaymentMethod MapPaymentMethod(string? method) => NormalizePaymentMethod(method) switch

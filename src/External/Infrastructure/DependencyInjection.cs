@@ -190,7 +190,21 @@ public static class DependencyInjection
         services.AddSingleton<IActivityRollupService, ActivityRollupService>();
         services.AddSingleton<IActivityAnalyticsReadService, ActivityAnalyticsReadService>();
         services.AddSingleton<IBehaviorGoalService, BehaviorGoalService>();
+        services.Configure<PaymentGatewaysOptions>(configuration.GetSection(PaymentGatewaysOptions.SectionName));
+        services.AddHttpClient(ZarinpalGatewayProvider.HttpClientName, (sp, client) =>
+        {
+            var options = sp.GetRequiredService<IOptions<PaymentGatewaysOptions>>().Value;
+            var timeoutSeconds = options.Zarinpal?.TimeoutSeconds ?? 15;
+            client.Timeout = TimeSpan.FromSeconds(timeoutSeconds > 0 ? Math.Clamp(timeoutSeconds, 5, 120) : 15);
+            client.DefaultRequestHeaders.TryAddWithoutValidation("Accept", "application/json");
+        });
+        services.AddScoped<IPaymentGatewayProvider>(sp =>
+            new ZarinpalGatewayProvider(
+                sp.GetRequiredService<System.Net.Http.IHttpClientFactory>().CreateClient(ZarinpalGatewayProvider.HttpClientName),
+                sp.GetRequiredService<IOptions<PaymentGatewaysOptions>>(),
+                sp.GetService<ILogger<ZarinpalGatewayProvider>>()));
         services.AddHostedService<DatabaseSeederHostedService>();
+        services.AddHostedService<ExpiredOrderReservationWorker>();
         services.AddHostedService<ActivityIngestionWorker>();
         services.AddHostedService<ActivityRollupWorker>();
         return services;

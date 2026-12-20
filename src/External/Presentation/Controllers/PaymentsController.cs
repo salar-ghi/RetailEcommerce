@@ -1,14 +1,18 @@
-﻿namespace Presentation.Controllers;
+using Microsoft.AspNetCore.Authorization;
+
+namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
 public class PaymentsController : ControllerBase
 {
     private readonly IPaymentService _paymentService;
+    private readonly ICurrentUserService _currentUserService;
 
-    public PaymentsController(IPaymentService paymentService)
+    public PaymentsController(IPaymentService paymentService, ICurrentUserService currentUserService)
     {
         _paymentService = paymentService;
+        _currentUserService = currentUserService;
     }
 
     [HttpPost]
@@ -32,5 +36,59 @@ public class PaymentsController : ControllerBase
     {
         var payments = await _paymentService.GetPaymentsByOrderIdAsync(orderId);
         return Ok(payments);
+    }
+
+    [AllowAnonymous]
+    [HttpGet("callback/{provider}")]
+    public async Task<IActionResult> Callback(
+        string provider,
+        [FromQuery(Name = "Authority")] string? authority,
+        [FromQuery(Name = "Status")] string? status,
+        CancellationToken cancellationToken)
+    {
+        var result = await _paymentService.HandleGatewayCallbackAsync(provider, authority, status, cancellationToken);
+        return Redirect(result.RedirectUrl);
+    }
+
+    [Authorize]
+    [HttpPost("orders/{orderId}/retry")]
+    public async Task<IActionResult> RetryOrderPayment(
+        string orderId,
+        [FromBody] RetryPaymentRequestDto? request,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await _paymentService.RetryOrderPaymentAsync(
+                orderId,
+                _currentUserService.UserId,
+                request?.Provider,
+                cancellationToken);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
+    }
+
+    [Authorize]
+    [HttpGet("orders/{orderId}/status")]
+    public async Task<IActionResult> GetOrderPaymentStatus(
+        string orderId,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var result = await _paymentService.GetOrderPaymentStatusAsync(
+                orderId,
+                _currentUserService.UserId,
+                cancellationToken);
+            return Ok(result);
+        }
+        catch (UnauthorizedAccessException)
+        {
+            return Forbid();
+        }
     }
 }

@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261220074500_ReceivablesPayablesVatAndStatements";
+    public override string LastMigrationId => "20261220083000_PaymentGatewayAndPendingOrderStatus";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2879,10 +2879,18 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<decimal>("Amount")
                     .HasColumnType("decimal(18,2)");
 
+                b.Property<string>("Authority")
+                    .HasMaxLength(128)
+                    .HasColumnType("nvarchar(128)");
+
                 b.Property<string>("BranchId")
                     .IsRequired()
                     .HasMaxLength(100)
                     .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("CardPanMasked")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
 
                 b.Property<string>("CreatedBy")
                     .HasColumnType("nvarchar(max)");
@@ -2893,10 +2901,16 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime?>("DueDate")
                     .HasColumnType("datetime2");
 
+                b.Property<DateTime?>("ExpiresAt")
+                    .HasColumnType("datetime2");
+
                 b.Property<string>("FinanceAccountId")
                     .IsRequired()
                     .HasMaxLength(100)
                     .HasColumnType("nvarchar(100)");
+
+                b.Property<decimal?>("GatewayFee")
+                    .HasColumnType("decimal(18,2)");
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
@@ -2918,6 +2932,15 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<DateTime>("PaymentDate")
                     .HasColumnType("datetime2");
 
+                b.Property<int>("Provider")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("int")
+                    .HasDefaultValue(0);
+
+                b.Property<string>("RefId")
+                    .HasMaxLength(128)
+                    .HasColumnType("nvarchar(128)");
+
                 b.Property<byte[]>("RowVersion")
                     .IsConcurrencyToken()
                     .IsRequired()
@@ -2935,9 +2958,18 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(100)
                     .HasColumnType("nvarchar(100)");
 
+                b.Property<DateTime?>("VerifiedAt")
+                    .HasColumnType("datetime2");
+
                 b.HasKey("Id");
 
+                b.HasIndex("Authority")
+                    .IsUnique()
+                    .HasFilter("[Authority] IS NOT NULL");
+
                 b.HasIndex("OrderId");
+
+                b.HasIndex("Status", "ExpiresAt");
 
                 b.HasIndex("SupplierId");
 

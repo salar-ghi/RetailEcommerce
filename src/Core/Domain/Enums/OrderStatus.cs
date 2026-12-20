@@ -1,4 +1,4 @@
-﻿namespace Domain.Enums;
+namespace Domain.Enums;
 
 public enum OrderStatus
 {
@@ -10,5 +10,7 @@ public enum OrderStatus
     Cancelled,
     Rejected,
     Returned,
-    PartiallyReturned
+    PartiallyReturned,
+    PendingPayment,
+    PaymentFailed
 }
