@@ -43,6 +43,7 @@ public class UnitOfWork : IUnitOfWork
         Shelves = new ShelfRepository(context);
         Orders = new OrderRepository(context);
         OrderItems = new OrderItemRepository(context);
+        Baskets = new BasketRepository(context);
         Promotions = new PromotionRepository(context);
         Payments = new PaymentRepository(context);
         Finance = new FinanceRepository(context);
@@ -79,6 +80,7 @@ public class UnitOfWork : IUnitOfWork
     public IShelfRepository Shelves { get; }
     public IOrderRepository Orders { get; }
     public IOrderItemRepository OrderItems { get; }
+    public IBasketRepository Baskets { get; }
 
     public IPromotionRepository Promotions { get; }
     public IPaymentRepository Payments { get; }

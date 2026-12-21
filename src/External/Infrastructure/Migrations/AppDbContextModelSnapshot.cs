@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261221092000_AddProductHasExpirationDate";
+    public override string LastMigrationId => "20261221101500_AddDurableBaskets";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -449,6 +449,93 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasDatabaseName("IX_BehaviorGoals_UserId_CreatedAt");
 
                 b.ToTable("BehaviorGoals");
+            });
+
+        modelBuilder.Entity("Domain.Entities.Basket", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<string>("CreatedBy")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("CreatedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<DateTime>("ExpiresAt")
+                    .HasColumnType("datetime2");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("bit");
+
+                b.Property<string>("ModifiedBy")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("ModifiedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("OwnerId")
+                    .IsRequired()
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("OwnerId")
+                    .IsUnique();
+
+                b.ToTable("Baskets");
+            });
+
+        modelBuilder.Entity("Domain.Entities.BasketItem", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<long>("BasketId")
+                    .HasColumnType("bigint");
+
+                b.Property<string>("CreatedBy")
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("CreatedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<bool>("IsDeleted")
+                    .HasColumnType("bit");
+
+                b.Property<string>("ModifiedBy")
+                    .IsRequired()
+                    .HasColumnType("nvarchar(max)");
+
+                b.Property<DateTime>("ModifiedTime")
+                    .HasColumnType("datetime2");
+
+                b.Property<long>("ProductId")
+                    .HasColumnType("bigint");
+
+                b.Property<int>("Quantity")
+                    .HasColumnType("int");
+
+                b.Property<decimal>("UnitPriceSnapshot")
+                    .HasPrecision(18, 2)
+                    .HasColumnType("decimal(18,2)");
+
+                b.HasKey("Id");
+
+                b.HasIndex("BasketId", "ProductId")
+                    .IsUnique();
+
+                b.HasIndex("ProductId");
+
+                b.ToTable("BasketItems");
             });
 
         modelBuilder.Entity("Domain.Entities.Brand", b =>
@@ -5317,6 +5404,25 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Navigation("Placement");
             });
 
+        modelBuilder.Entity("Domain.Entities.BasketItem", b =>
+            {
+                b.HasOne("Domain.Entities.Basket", "Basket")
+                    .WithMany("Items")
+                    .HasForeignKey("BasketId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.HasOne("Domain.Entities.Product", "Product")
+                    .WithMany()
+                    .HasForeignKey("ProductId")
+                    .OnDelete(DeleteBehavior.Cascade)
+                    .IsRequired();
+
+                b.Navigation("Basket");
+
+                b.Navigation("Product");
+            });
+
         modelBuilder.Entity("Domain.Entities.BrandCategory", b =>
             {
                 b.HasOne("Domain.Entities.Brand", "Brand")
@@ -6404,6 +6510,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
         modelBuilder.Entity("Domain.Entities.BannerPlacement", b =>
             {
                 b.Navigation("BannerPlacementMaps");
+            });
+
+        modelBuilder.Entity("Domain.Entities.Basket", b =>
+            {
+                b.Navigation("Items");
             });
 
         modelBuilder.Entity("Domain.Entities.Brand", b =>

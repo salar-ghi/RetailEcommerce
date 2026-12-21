@@ -1,6 +1,7 @@
 namespace Presentation.Controllers;
 
 using Application.Interfaces;
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
 
 [ApiController]
@@ -60,6 +61,29 @@ public class BasketController : ControllerBase
         return Ok();
     }
 
+    [Authorize]
+    [HttpPost("merge")]
+    public async Task<ActionResult<BasketDto>> MergeBasket([FromBody] MergeBasketRequest request)
+    {
+        if (request is null ||
+            string.IsNullOrWhiteSpace(request.GuestId) ||
+            string.IsNullOrWhiteSpace(request.UserId))
+        {
+            return BadRequest(new { message = "guestId and userId are required." });
+        }
+
+        var currentUserId = _currentUserService.UserId;
+        if (string.IsNullOrWhiteSpace(currentUserId) ||
+            !string.Equals(request.UserId.Trim(), currentUserId.Trim(), StringComparison.Ordinal))
+        {
+            return Forbid();
+        }
+
+        var merged = await _basketService.MergeGuestBasketAsync(request.GuestId.Trim(), currentUserId.Trim());
+        NormalizeBasketImages(merged);
+        return Ok(merged);
+    }
+
     // Logged-in clients must always use the identity in their validated token,
     // rather than a stale guest id supplied in the URL. Guests continue to use
     // the route value as their anonymous basket key.
@@ -101,4 +125,10 @@ public class UpdateQuantityRequest
 {
     public long ProductId { get; set; }
     public int Quantity { get; set; }
+}
+
+public class MergeBasketRequest
+{
+    public string GuestId { get; set; } = string.Empty;
+    public string UserId { get; set; } = string.Empty;
 }

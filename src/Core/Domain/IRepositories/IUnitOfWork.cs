@@ -35,6 +35,7 @@ public interface IUnitOfWork : IDisposable
 
     IOrderRepository Orders { get; }
     IOrderItemRepository OrderItems { get; }
+    IBasketRepository Baskets { get; }
 
     IPromotionRepository Promotions { get; }
     IPaymentRepository Payments { get; }

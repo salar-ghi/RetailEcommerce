@@ -129,7 +129,7 @@ public class ProductIntroAndPricingStrategyTests : IDisposable
         _productService = new ProductService(_unitOfWork, _mapper, _mockImageHelper.Object);
         _categoryService = new CategoryService(_unitOfWork, mockCurrentUser.Object, _mapper, _mockImageHelper.Object, null, categoryAttributeService);
         _inventoryService = new InventoryService(_unitOfWork);
-        _basketService = new BasketService(_unitOfWork.Products, mockRedisCache.Object);
+        _basketService = new BasketService(_unitOfWork, mockRedisCache.Object);
         _orderService = new OrderService(_unitOfWork, _basketService, _mapper, mockRedisCache.Object, mockFinanceService.Object);
     }
 

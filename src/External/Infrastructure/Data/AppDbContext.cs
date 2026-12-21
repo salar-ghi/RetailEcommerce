@@ -58,6 +58,8 @@ public class AppDbContext : DbContext
     public DbSet<ProductVariant> ProductVariants { get; set; }
     public DbSet<Order> Orders { get; set; }
     public DbSet<OrderItem> OrderItems { get; set; }
+    public DbSet<Basket> Baskets { get; set; }
+    public DbSet<BasketItem> BasketItems { get; set; }
     public DbSet<ShippingAddress> ShippingAddressess { get; set; }
 
     
@@ -177,6 +179,8 @@ public class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new RolePromotionConfiguration());
         modelBuilder.ApplyConfiguration(new BranchPromotionConfiguration());
         modelBuilder.ApplyConfiguration(new PromotionRedemptionConfiguration());
+        modelBuilder.ApplyConfiguration(new BasketConfiguration());
+        modelBuilder.ApplyConfiguration(new BasketItemConfiguration());
     }
 
     private static void ConfigureEavAttributes(ModelBuilder modelBuilder)
