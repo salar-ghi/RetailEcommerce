@@ -1,4 +1,5 @@
 
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Presentation.Helpers;
 
@@ -6,6 +7,7 @@ namespace Presentation.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize]
 public class ProductController : ControllerBase
 {
     private const string ProductImageSubFolder = "images/products";
@@ -54,6 +56,7 @@ public class ProductController : ControllerBase
 
     // Product CRUD Operations
     [Authorize]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     [EnableRateLimiting("ProductUrlImportPolicy")]
     [HttpPost("import-from-url")]
     [HttpPost("/api/products/import-from-url")]
@@ -181,6 +184,7 @@ public class ProductController : ControllerBase
         };
     }
 
+    [AllowAnonymous]
     [HttpGet("products")]
     public async Task<IActionResult> GetAllProducts([FromQuery] ProductCatalogQueryParams? query = null)
     {
@@ -194,6 +198,7 @@ public class ProductController : ControllerBase
         return Ok(products);
     }
 
+    [AllowAnonymous]
     [HttpGet("products/{id}")]
     public async Task<IActionResult> GetProductById(int id)
     {
@@ -201,6 +206,7 @@ public class ProductController : ControllerBase
         return Ok(product);
     }
 
+    [AllowAnonymous]
     [HttpGet("products/{id}/detail")]
     public async Task<IActionResult> GetProductDetailById(int id)
     {
@@ -209,6 +215,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("products")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> CreateProduct(CreateProductRequest dto)
     {
         var product = await _productService.AddProductAsync(dto);
@@ -218,6 +225,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("products/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateProduct(int id, UpdateProductRequest productDto)
     {
         var updated = await _productService.UpdateProductAsync(id, productDto);
@@ -226,6 +234,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("products/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteProduct(int id)
     {
         await _productService.DeleteProductAsync(id);
@@ -234,6 +243,7 @@ public class ProductController : ControllerBase
     }
 
 
+    [AllowAnonymous]
     [HttpGet("products/{id:int}/attribute-values")]
     public async Task<IActionResult> GetProductAttributeValues(long id)
     {
@@ -242,6 +252,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("products/{id:int}/attribute-values")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> SaveProductAttributeValues(long id, List<ProductAttributeValueDto> values)
     {
         await _productService.SaveProductAttributeValuesAsync(id, values);
@@ -249,6 +260,7 @@ public class ProductController : ControllerBase
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("products/{id:long}/content-blocks")]
     public async Task<IActionResult> GetProductContentBlocks(long id)
     {
@@ -257,6 +269,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("products/{id:long}/content-blocks")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> SaveProductContentBlocks(long id, [FromBody] List<ProductContentBlockDto> contentBlocks)
     {
         var saved = await _productService.SaveProductContentBlocksAsync(id, contentBlocks);
@@ -265,6 +278,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPatch("products/{id:long}/pricing-strategy")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdatePricingStrategy(long id, [FromBody] UpdateProductPricingStrategyRequest request)
     {
         var updated = await _productService.UpdatePricingStrategyAsync(id, request.PricingStrategy);
@@ -273,6 +287,7 @@ public class ProductController : ControllerBase
     }
 
     // Product Search Operations
+    [AllowAnonymous]
     [HttpGet("products/search")]
     public async Task<ActionResult<PagedResultDto<ProductCardDto>>> SearchProducts([FromQuery] ProductCatalogQueryParams query)
     {
@@ -280,6 +295,7 @@ public class ProductController : ControllerBase
         return Ok(result);
     }
 
+    [AllowAnonymous]
     [HttpGet("products/search/name")]
     public async Task<IActionResult> SearchProductsByName(string name, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
@@ -287,6 +303,7 @@ public class ProductController : ControllerBase
         return Ok(products);
     }
 
+    [AllowAnonymous]
     [HttpGet("products/search/price")]
     public async Task<IActionResult> SearchProductsByPriceRange(decimal minPrice, decimal maxPrice, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
@@ -294,6 +311,7 @@ public class ProductController : ControllerBase
         return Ok(products);
     }
 
+    [AllowAnonymous]
     [HttpGet("products/search/category")]
     public async Task<IActionResult> SearchProductsByCategory(int categoryId, [FromQuery] int page = 1, [FromQuery] int pageSize = 24)
     {
@@ -302,6 +320,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductAttribute CRUD Operations
+    [AllowAnonymous]
     [HttpGet("attributes")]
     public async Task<IActionResult> GetAllAttributes()
     {
@@ -309,6 +328,7 @@ public class ProductController : ControllerBase
         return Ok(attributes);
     }
 
+    [AllowAnonymous]
     [HttpGet("attributes/{id}")]
     public async Task<IActionResult> GetAttributeById(int id)
     {
@@ -317,6 +337,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("attributes")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddAttribute(ProductAttributeDto attributeDto)
     {
         await _attributeService.AddAttributeAsync(attributeDto);
@@ -325,6 +346,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("attributes/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateAttribute(int id, ProductAttributeDto attributeDto)
     {
         if (id != attributeDto.Id) return BadRequest();
@@ -334,6 +356,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("attributes/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteAttribute(int id)
     {
         await _attributeService.DeleteAttributeAsync(id);
@@ -342,6 +365,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductAttribute Search Operations
+    [AllowAnonymous]
     [HttpGet("attributes/search/product")]
     public async Task<IActionResult> SearchAttributesByProductId(int productId)
     {
@@ -349,6 +373,7 @@ public class ProductController : ControllerBase
         return Ok(attributes);
     }
 
+    [AllowAnonymous]
     [HttpGet("attributes/search/key")]
     public async Task<IActionResult> SearchAttributesByKey(string key)
     {
@@ -357,6 +382,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductDimensions CRUD Operations
+    [AllowAnonymous]
     [HttpGet("dimensions/{id}")]
     public async Task<IActionResult> GetDimensionsById(int id)
     {
@@ -365,6 +391,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("dimensions")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddDimensions(ProductDimensionsDto dimensionsDto)
     {
         await _dimensionsService.AddDimensionsAsync(dimensionsDto);
@@ -373,6 +400,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("dimensions/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateDimensions(int id, ProductDimensionsDto dimensionsDto)
     {
         if (id != dimensionsDto.Id) return BadRequest();
@@ -382,6 +410,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("dimensions/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteDimensions(int id)
     {
         await _dimensionsService.DeleteDimensionsAsync(id);
@@ -390,6 +419,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductDimensions Search Operation
+    [AllowAnonymous]
     [HttpGet("dimensions/search/product")]
     public async Task<IActionResult> SearchDimensionsByProductId(int productId)
     {
@@ -398,6 +428,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductReview CRUD Operations
+    [AllowAnonymous]
     [HttpGet("reviews")]
     public async Task<IActionResult> GetAllReviews()
     {
@@ -405,6 +436,7 @@ public class ProductController : ControllerBase
         return Ok(reviews);
     }
 
+    [AllowAnonymous]
     [HttpGet("reviews/{id}")]
     public async Task<IActionResult> GetReviewById(int id)
     {
@@ -413,6 +445,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("reviews")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddReview(ProductReviewDto reviewDto)
     {
         await _reviewService.AddReviewAsync(reviewDto);
@@ -421,6 +454,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("reviews/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateReview(int id, ProductReviewDto reviewDto)
     {
         if (id != reviewDto.Id) return BadRequest();
@@ -430,6 +464,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("reviews/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteReview(int id)
     {
         await _reviewService.DeleteReviewAsync(id);
@@ -438,6 +473,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductReview Search Operations
+    [AllowAnonymous]
     [HttpGet("reviews/search/product")]
     public async Task<IActionResult> SearchReviewsByProductId(int productId)
     {
@@ -445,6 +481,7 @@ public class ProductController : ControllerBase
         return Ok(reviews);
     }
 
+    [AllowAnonymous]
     [HttpGet("reviews/search/rating")]
     public async Task<IActionResult> SearchReviewsByRating(int minRating, int maxRating)
     {
@@ -453,6 +490,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductStock CRUD Operations
+    [AllowAnonymous]
     [HttpGet("stocks/{id}")]
     public async Task<IActionResult> GetStockById(int id)
     {
@@ -461,6 +499,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("stocks")]
+    [RequirePermission(PermissionCatalog.InventoryStockWrite, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddStock(ProductStockDto stockDto)
     {
         await _stockService.AddStockAsync(stockDto);
@@ -469,6 +508,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("stocks/{id}")]
+    [RequirePermission(PermissionCatalog.InventoryStockUpdate, PermissionCatalog.InventoryStockWrite, PermissionCatalog.CatalogProductsUpdate)]
     public async Task<IActionResult> UpdateStock(int id, ProductStockDto stockDto)
     {
         if (id != stockDto.Id) return BadRequest();
@@ -478,6 +518,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("stocks/{id}")]
+    [RequirePermission(PermissionCatalog.InventoryStockDelete, PermissionCatalog.InventoryStockWrite, PermissionCatalog.CatalogProductsDelete)]
     public async Task<IActionResult> DeleteStock(int id)
     {
         await _stockService.DeleteStockAsync(id);
@@ -486,6 +527,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductStock Search Operations
+    [AllowAnonymous]
     [HttpGet("stocks/search/product")]
     public async Task<IActionResult> SearchStockByProductId(int productId)
     {
@@ -493,6 +535,7 @@ public class ProductController : ControllerBase
         return Ok(stock);
     }
 
+    [AllowAnonymous]
     [HttpGet("stocks/search/low")]
     public async Task<IActionResult> SearchLowStock(int threshold)
     {
@@ -501,6 +544,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductVariant CRUD Operations
+    [AllowAnonymous]
     [HttpGet("variants")]
     public async Task<IActionResult> GetAllVariants()
     {
@@ -508,6 +552,7 @@ public class ProductController : ControllerBase
         return Ok(variants);
     }
 
+    [AllowAnonymous]
     [HttpGet("variants/{id}")]
     public async Task<IActionResult> GetVariantById(int id)
     {
@@ -516,6 +561,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("variants")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddVariant(ProductVariantDto variantDto)
     {
         await _variantService.AddVariantAsync(variantDto);
@@ -524,6 +570,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("variants/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateVariant(int id, ProductVariantDto variantDto)
     {
         if (id != variantDto.Id) return BadRequest();
@@ -533,6 +580,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("variants/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteVariant(int id)
     {
         await _variantService.DeleteVariantAsync(id);
@@ -541,6 +589,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductVariant Search Operations
+    [AllowAnonymous]
     [HttpGet("variants/search/product")]
     public async Task<IActionResult> SearchVariantsByProductId(int productId)
     {
@@ -548,6 +597,7 @@ public class ProductController : ControllerBase
         return Ok(variants);
     }
 
+    [AllowAnonymous]
     [HttpGet("variants/search/name")]
     public async Task<IActionResult> SearchVariantsByName(string variantName)
     {
@@ -557,6 +607,7 @@ public class ProductController : ControllerBase
 
 
     //**************//
+    [AllowAnonymous]
     [HttpGet("images")]
     public async Task<IActionResult> GetAllImages()
     {
@@ -564,6 +615,7 @@ public class ProductController : ControllerBase
         return Ok(images);
     }
 
+    [AllowAnonymous]
     [HttpGet("images/{id}")]
     public async Task<IActionResult> GetImageById(int id)
     {
@@ -573,6 +625,7 @@ public class ProductController : ControllerBase
 
 
     [HttpPost("images")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddImage(ProductImageDto imageDto)
     {
         await _imageService.AddImageAsync(imageDto);
@@ -581,6 +634,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("images/upload")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxUploadSizeBytes)]
     public async Task<IActionResult> UploadImage(
@@ -624,6 +678,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("images/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateImage(int id, ProductImageDto imageDto)
     {
         if (id != imageDto.Id) return BadRequest();
@@ -633,6 +688,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("images/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteImage(int id)
     {
         await _imageService.DeleteImageAsync(id);
@@ -640,6 +696,7 @@ public class ProductController : ControllerBase
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("images/search/product")]
     public async Task<IActionResult> SearchImagesByProductId(int productId)
     {
@@ -647,6 +704,7 @@ public class ProductController : ControllerBase
         return Ok(images);
     }
 
+    [AllowAnonymous]
     [HttpGet("images/search/primary")]
     public async Task<IActionResult> SearchImagesByPrimary(bool isPrimary)
     {
@@ -655,6 +713,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductSupplier CRUD Operations
+    [AllowAnonymous]
     [HttpGet("product-suppliers")]
     public async Task<IActionResult> GetAllProductSuppliers()
     {
@@ -662,6 +721,7 @@ public class ProductController : ControllerBase
         return Ok(productSuppliers);
     }
 
+    [AllowAnonymous]
     [HttpGet("product-suppliers/{productId}/{supplierId}")]
     public async Task<IActionResult> GetProductSupplierById(int productId, int supplierId)
     {
@@ -670,6 +730,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("product-suppliers")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddProductSupplier(ProductSupplierDto productSupplierDto)
     {
         await _supplierService.AddProductSupplierAsync(productSupplierDto);
@@ -678,6 +739,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("product-suppliers/{productId}/{supplierId}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateProductSupplier(int productId, int supplierId, ProductSupplierDto productSupplierDto)
     {
         if (productId != productSupplierDto.ProductId || supplierId != productSupplierDto.SupplierId) return BadRequest();
@@ -687,6 +749,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("product-suppliers/{productId}/{supplierId}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteProductSupplier(int productId, int supplierId)
     {
         await _supplierService.DeleteProductSupplierAsync(productId, supplierId);
@@ -694,6 +757,7 @@ public class ProductController : ControllerBase
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("product-suppliers/search/product")]
     public async Task<IActionResult> SearchProductSuppliersByProductId(int productId)
     {
@@ -701,6 +765,7 @@ public class ProductController : ControllerBase
         return Ok(productSuppliers);
     }
 
+    [AllowAnonymous]
     [HttpGet("product-suppliers/search/supplier")]
     public async Task<IActionResult> SearchProductSuppliersBySupplierId(int supplierId)
     {
@@ -709,6 +774,7 @@ public class ProductController : ControllerBase
     }
 
 
+    [AllowAnonymous]
     [HttpGet("product-tags")]
     public async Task<IActionResult> GetAllProductTags()
     {
@@ -716,6 +782,7 @@ public class ProductController : ControllerBase
         return Ok(productTags);
     }
 
+    [AllowAnonymous]
     [HttpGet("product-tags/{productId}/{tagId}")]
     public async Task<IActionResult> GetProductTagById(int productId, int tagId)
     {
@@ -724,6 +791,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("product-tags")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddProductTag(ProductTagDto productTagDto)
     {
         await _tagService.AddProductTagAsync(productTagDto);
@@ -732,6 +800,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("product-tags/{productId}/{tagId}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateProductTag(int productId, int tagId, ProductTagDto productTagDto)
     {
         if (productId != productTagDto.ProductId || tagId != productTagDto.TagId) return BadRequest();
@@ -741,6 +810,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("product-tags/{productId}/{tagId}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteProductTag(int productId, int tagId)
     {
         await _tagService.DeleteProductTagAsync(productId, tagId);
@@ -749,6 +819,7 @@ public class ProductController : ControllerBase
     }
 
 
+    [AllowAnonymous]
     [HttpGet("product-tags/search/product")]
     public async Task<IActionResult> SearchProductTagsByProductId(int productId)
     {
@@ -756,6 +827,7 @@ public class ProductController : ControllerBase
         return Ok(productTags);
     }
 
+    [AllowAnonymous]
     [HttpGet("product-tags/search/tag")]
     public async Task<IActionResult> SearchProductTagsByTagId(int tagId)
     {
@@ -764,6 +836,7 @@ public class ProductController : ControllerBase
     }
 
     // ProductUnitPrice CRUD Operations
+    [AllowAnonymous]
     [HttpGet("unit-prices")]
     public async Task<IActionResult> GetAllUnitPrices()
     {
@@ -771,6 +844,7 @@ public class ProductController : ControllerBase
         return Ok(unitPrices);
     }
 
+    [AllowAnonymous]
     [HttpGet("unit-prices/{id}")]
     public async Task<IActionResult> GetUnitPriceById(int id)
     {
@@ -779,6 +853,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPost("unit-prices")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> AddUnitPrice(ProductUnitPriceDto unitPriceDto)
     {
         await _unitPriceService.AddUnitPriceAsync(unitPriceDto);
@@ -787,6 +862,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpPut("unit-prices/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> UpdateUnitPrice(int id, ProductUnitPriceDto unitPriceDto)
     {
         if (id != unitPriceDto.Id) return BadRequest();
@@ -796,6 +872,7 @@ public class ProductController : ControllerBase
     }
 
     [HttpDelete("unit-prices/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> DeleteUnitPrice(int id)
     {
         await _unitPriceService.DeleteUnitPriceAsync(id);
@@ -803,6 +880,7 @@ public class ProductController : ControllerBase
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("unit-prices/search/product")]
     public async Task<IActionResult> SearchUnitPricesByProductId(int productId)
     {
@@ -810,6 +888,7 @@ public class ProductController : ControllerBase
         return Ok(unitPrices);
     }
 
+    [AllowAnonymous]
     [HttpGet("unit-prices/search/price")]
     public async Task<IActionResult> SearchUnitPricesByPriceRange(decimal minPrice, decimal maxPrice)
     {

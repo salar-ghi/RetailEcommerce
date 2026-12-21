@@ -1,7 +1,11 @@
-﻿namespace Presentation.Controllers;
+using Microsoft.AspNetCore.Authorization;
+using Presentation.Helpers;
+
+namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class TagController : ControllerBase
 {
     private readonly TagService _tagService;
@@ -12,6 +16,7 @@ public class TagController : ControllerBase
     }
 
     // Tag CRUD Operations
+    [AllowAnonymous]
     [HttpGet("tags")]
     public async Task<IActionResult> GetAllTags()
     {
@@ -19,6 +24,7 @@ public class TagController : ControllerBase
         return Ok(tags);
     }
 
+    [AllowAnonymous]
     [HttpGet("tags/{id:int}")]
     public async Task<IActionResult> GetTagById(int id)
     {
@@ -27,6 +33,7 @@ public class TagController : ControllerBase
     }
 
     [HttpPost("tags")]
+    [RequirePermission(PermissionCatalog.CatalogTagsWrite)]
     public async Task<IActionResult> AddTag([FromBody] CreateTagDto tagDto)
     {
         var createdTag = await _tagService.AddTagAsync(tagDto);
@@ -34,6 +41,7 @@ public class TagController : ControllerBase
     }
 
     [HttpPut("tags/{id:int}")]
+    [RequirePermission(PermissionCatalog.CatalogTagsUpdate, PermissionCatalog.CatalogTagsWrite)]
     public async Task<IActionResult> UpdateTag(int id, [FromBody] UpdateTagDto tagDto)
     {
         var updatedTag = await _tagService.UpdateTagAsync(id, tagDto);
@@ -41,12 +49,14 @@ public class TagController : ControllerBase
     }
 
     [HttpDelete("tags/{id:int}")]
+    [RequirePermission(PermissionCatalog.CatalogTagsDelete, PermissionCatalog.CatalogTagsWrite)]
     public async Task<IActionResult> DeleteTag(int id)
     {
         await _tagService.DeleteTagAsync(id);
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("tags/search/name")]
     public async Task<IActionResult> SearchTagsByName([FromQuery] string name)
     {

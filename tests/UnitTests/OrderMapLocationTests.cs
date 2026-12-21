@@ -116,6 +116,8 @@ public class OrderMapLocationTests : IDisposable
             IsActive = true
         });
         await SeedProductWithStockAsync(1, 20);
+        _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = 1, Price = 125000m, Currency = "IRR" });
+        await _dbContext.SaveChangesAsync();
         _dbContext.ChangeTracker.Clear();
 
         var request = new CreateStorefrontOrderRequest
@@ -176,6 +178,8 @@ public class OrderMapLocationTests : IDisposable
     {
         var userId = Guid.NewGuid().ToString();
         await SeedProductWithStockAsync(2, 10);
+        _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = 2, Price = 50000m, Currency = "IRR" });
+        await _dbContext.SaveChangesAsync();
         _dbContext.ChangeTracker.Clear();
 
         var validRequest = new CreateStorefrontOrderRequest
@@ -213,6 +217,7 @@ public class OrderMapLocationTests : IDisposable
     {
         // Arrange
         await SeedProductWithStockAsync(3, 15);
+        _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = 3, Price = 1000000m, Currency = "IRR" });
         _dbContext.Roles.Add(new Role { Id = 1, Name = "Customer" });
         await _dbContext.SaveChangesAsync();
         _dbContext.ChangeTracker.Clear();
@@ -298,6 +303,8 @@ public class OrderMapLocationTests : IDisposable
             IsActive = true
         });
         await SeedProductWithStockAsync(4, 10);
+        _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = 4, Price = 100000m, Currency = "IRR" });
+        await _dbContext.SaveChangesAsync();
         _dbContext.ChangeTracker.Clear();
 
         var created = await _orderService.CreateManualOrderAsync(new CreateManualOrderRequest

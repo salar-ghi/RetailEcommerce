@@ -1,7 +1,11 @@
+using Microsoft.AspNetCore.Authorization;
+using Presentation.Helpers;
+
 namespace Presentation.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize]
 public class BrandController : ControllerBase
 {
     private const string BrandImageSubFolder = "images/brands";
@@ -21,6 +25,7 @@ public class BrandController : ControllerBase
         _homeCacheService = homeCacheService;
     }
 
+    [AllowAnonymous]
     [HttpGet("brands")]
     public async Task<IActionResult> GetAllBrands()
     {
@@ -28,6 +33,7 @@ public class BrandController : ControllerBase
         return Ok(brands);
     }
 
+    [AllowAnonymous]
     [HttpGet("brands/{id}")]
     public async Task<IActionResult> GetBrandById(int id)
     {
@@ -36,6 +42,7 @@ public class BrandController : ControllerBase
     }
 
     [HttpPost("brands")]
+    [RequirePermission(PermissionCatalog.CatalogBrandsWrite)]
     public async Task<IActionResult> AddBrand(BrandDto brandDto)
     {
         await _brandService.AddBrandAsync(brandDto);
@@ -44,6 +51,7 @@ public class BrandController : ControllerBase
     }
 
     [HttpPost("brands/upload")]
+    [RequirePermission(PermissionCatalog.CatalogBrandsWrite)]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxUploadSizeBytes)]
     public async Task<IActionResult> AddBrandWithUpload(
@@ -75,6 +83,7 @@ public class BrandController : ControllerBase
     }
 
     [HttpPut("brands/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogBrandsUpdate, PermissionCatalog.CatalogBrandsWrite)]
     public async Task<IActionResult> UpdateBrand(int? id, BrandUpdateDto brandDto)
     {
         if (id == null || id is 0) return BadRequest();
@@ -85,6 +94,7 @@ public class BrandController : ControllerBase
     }
 
     [HttpPut("brands/{id}/upload")]
+    [RequirePermission(PermissionCatalog.CatalogBrandsUpdate, PermissionCatalog.CatalogBrandsWrite)]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxUploadSizeBytes)]
     public async Task<IActionResult> UpdateBrandWithUpload(
@@ -120,6 +130,7 @@ public class BrandController : ControllerBase
     }
 
     [HttpDelete("brands/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogBrandsDelete, PermissionCatalog.CatalogBrandsWrite)]
     public async Task<IActionResult> DeleteBrand(int id)
     {
         await _brandService.DeleteBrandAsync(id);
@@ -127,6 +138,7 @@ public class BrandController : ControllerBase
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("brands/search/name")]
     public async Task<IActionResult> SearchBrandsByName(string name)
     {
@@ -134,6 +146,7 @@ public class BrandController : ControllerBase
         return Ok(brands);
     }
 
+    [AllowAnonymous]
     [HttpGet("brands/search/description")]
     public async Task<IActionResult> SearchBrandsByDescription(string description)
     {

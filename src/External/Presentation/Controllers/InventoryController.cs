@@ -1,7 +1,11 @@
+using Microsoft.AspNetCore.Authorization;
+using Presentation.Helpers;
+
 namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class InventoryController : ControllerBase
 {
     private readonly IInventoryService _inventoryService;
@@ -15,18 +19,21 @@ public class InventoryController : ControllerBase
         _homeCacheService = homeCacheService;
     }
 
+    [AllowAnonymous]
     [HttpGet("summary")]
     public async Task<IActionResult> GetSummary()
     {
         return Ok(await _inventoryService.GetSummaryAsync());
     }
 
+    [AllowAnonymous]
     [HttpGet("spaces")]
     public async Task<IActionResult> GetSpaces()
     {
         return Ok(await _inventoryService.GetSpacesAsync());
     }
 
+    [AllowAnonymous]
     [HttpGet("spaces/{id:int}")]
     public async Task<IActionResult> GetSpaceById(int id)
     {
@@ -34,6 +41,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPost("spaces")]
+    [RequirePermission(PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> CreateSpace(CreateStorageSpaceDto dto)
     {
         var created = await _inventoryService.CreateSpaceAsync(dto);
@@ -41,6 +49,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPut("spaces/{id:int}")]
+    [RequirePermission(PermissionCatalog.InventoryStorageUpdate, PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> UpdateSpace(int id, CreateStorageSpaceDto dto)
     {
         await _inventoryService.UpdateSpaceAsync(id, dto);
@@ -48,12 +57,14 @@ public class InventoryController : ControllerBase
     }
 
     [HttpDelete("spaces/{id:int}")]
+    [RequirePermission(PermissionCatalog.InventoryStorageDelete, PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> DeleteSpace(int id)
     {
         await _inventoryService.DeleteSpaceAsync(id);
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("zones")]
     public async Task<IActionResult> GetZones([FromQuery] int? spaceId)
     {
@@ -61,6 +72,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPost("zones")]
+    [RequirePermission(PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> CreateZone(CreateStorageZoneDto dto)
     {
         var created = await _inventoryService.CreateZoneAsync(dto);
@@ -68,6 +80,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPut("zones/{id:int}")]
+    [RequirePermission(PermissionCatalog.InventoryStorageUpdate, PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> UpdateZone(int id, CreateStorageZoneDto dto)
     {
         await _inventoryService.UpdateZoneAsync(id, dto);
@@ -75,12 +88,14 @@ public class InventoryController : ControllerBase
     }
 
     [HttpDelete("zones/{id:int}")]
+    [RequirePermission(PermissionCatalog.InventoryStorageDelete, PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> DeleteZone(int id)
     {
         await _inventoryService.DeleteZoneAsync(id);
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("shelves")]
     public async Task<IActionResult> GetShelves([FromQuery] int? spaceId, [FromQuery] int? zoneId)
     {
@@ -88,6 +103,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPost("shelves")]
+    [RequirePermission(PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> CreateShelf(CreateShelfDto dto)
     {
         var created = await _inventoryService.CreateShelfAsync(dto);
@@ -95,6 +111,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPut("shelves/{id:int}")]
+    [RequirePermission(PermissionCatalog.InventoryStorageUpdate, PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> UpdateShelf(int id, CreateShelfDto dto)
     {
         await _inventoryService.UpdateShelfAsync(id, dto);
@@ -102,12 +119,14 @@ public class InventoryController : ControllerBase
     }
 
     [HttpDelete("shelves/{id:int}")]
+    [RequirePermission(PermissionCatalog.InventoryStorageDelete, PermissionCatalog.InventoryStorageWrite)]
     public async Task<IActionResult> DeleteShelf(int id)
     {
         await _inventoryService.DeleteShelfAsync(id);
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("stock")]
     public async Task<IActionResult> GetStock(
         [FromQuery] long? productId,
@@ -119,6 +138,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpGet("inputs")]
+    [RequirePermission(PermissionCatalog.InventoryInputsRead, PermissionCatalog.InventoryStockRead)]
     public async Task<IActionResult> GetInputs([FromQuery] long? productId, [FromQuery] int? supplierId,
         [FromQuery] DateTime? from, [FromQuery] DateTime? to)
     {
@@ -126,18 +146,21 @@ public class InventoryController : ControllerBase
     }
 
     [HttpGet("inputs/recent")]
+    [RequirePermission(PermissionCatalog.InventoryInputsRead, PermissionCatalog.InventoryStockRead)]
     public async Task<IActionResult> GetRecentInputs([FromQuery] int limit = 10)
     {
         return Ok(await _inventoryService.GetRecentInputsAsync(limit));
     }
 
     [HttpGet("inputs/expiring")]
+    [RequirePermission(PermissionCatalog.InventoryInputsRead, PermissionCatalog.InventoryStockRead)]
     public async Task<IActionResult> GetExpiringInputs([FromQuery] int days = 30)
     {
         return Ok(await _inventoryService.GetExpiringInputsAsync(days));
     }
 
     [HttpPost("inputs")]
+    [RequirePermission(PermissionCatalog.InventoryInputsWrite, PermissionCatalog.InventoryStockWrite)]
     public async Task<IActionResult> RegisterInput(InventoryInputDto dto)
     {
         var created = await _inventoryService.RegisterInputAsync(dto);
@@ -146,6 +169,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPost("stock/{stockId:long}/reserve")]
+    [RequirePermission(PermissionCatalog.InventoryStockUpdate, PermissionCatalog.InventoryStockWrite)]
     public async Task<IActionResult> Reserve(long stockId, [FromQuery] int quantity)
     {
         await _inventoryService.ReserveAsync(stockId, quantity);
@@ -154,6 +178,7 @@ public class InventoryController : ControllerBase
     }
 
     [HttpPost("stock/{stockId:long}/release-reservation")]
+    [RequirePermission(PermissionCatalog.InventoryStockUpdate, PermissionCatalog.InventoryStockWrite)]
     public async Task<IActionResult> ReleaseReservation(long stockId, [FromQuery] int quantity)
     {
         await _inventoryService.ReleaseReservationAsync(stockId, quantity);

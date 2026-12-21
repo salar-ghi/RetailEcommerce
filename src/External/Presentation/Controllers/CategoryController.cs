@@ -1,3 +1,4 @@
+using Microsoft.AspNetCore.Authorization;
 using Presentation.Helpers;
 using Presentation.Services;
 
@@ -5,6 +6,7 @@ namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class CategoryController : ControllerBase
 {
     private const string CategoryImageSubFolder = "images/categories";
@@ -27,6 +29,7 @@ public class CategoryController : ControllerBase
         _homeCacheService = homeCacheService;
     }
 
+    [AllowAnonymous]
     [HttpGet("/api/{categorySlug}/Index", Order = 100)]
     [HttpGet("{categorySlug}/Index")]
     public async Task<ActionResult<CategoryPageDataDto>> GetCategoryIndex(
@@ -40,6 +43,7 @@ public class CategoryController : ControllerBase
         return Ok(result);
     }
 
+    [AllowAnonymous]
     [HttpGet("categories")]
     public async Task<IActionResult> GetAllCategories()
     {
@@ -47,6 +51,7 @@ public class CategoryController : ControllerBase
         return Ok(categories);
     }
 
+    [AllowAnonymous]
     [HttpGet("categories/{id}")]
     public async Task<IActionResult> GetCategoryById(int id)
     {
@@ -55,6 +60,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpPost("categories")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> AddCategory(CategoryDto categoryDto)
     {
         await _categoryService.AddCategoryAsync(categoryDto);
@@ -63,6 +69,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpPost("categories/upload")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesWrite)]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxUploadSizeBytes)]
     public async Task<IActionResult> AddCategoryWithUpload(
@@ -94,6 +101,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpPut("categories/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesUpdate, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> UpdateCategory(int? id, CategoryDto categoryDto)
     {
         if (!ModelState.IsValid)
@@ -108,6 +116,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpPut("categories/{id}/upload")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesUpdate, PermissionCatalog.CatalogCategoriesWrite)]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxUploadSizeBytes)]
     public async Task<IActionResult> UpdateCategoryWithUpload(
@@ -143,6 +152,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpDelete("categories/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesDelete, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> DeleteCategory(int id)
     {
         await _categoryService.DeleteCategoryAsync(id);
@@ -150,6 +160,7 @@ public class CategoryController : ControllerBase
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("categories/search/name")]
     public async Task<IActionResult> SearchCategoriesByName(string name)
     {
@@ -157,6 +168,7 @@ public class CategoryController : ControllerBase
         return Ok(categories);
     }
 
+    [AllowAnonymous]
     [HttpGet("categories/search/description")]
     public async Task<IActionResult> SearchCategoriesByDescription(string description)
     {
@@ -164,6 +176,7 @@ public class CategoryController : ControllerBase
         return Ok(categories);
     }
 
+    [AllowAnonymous]
     [HttpGet("categories/{categoryId:int}/attributes")]
     public async Task<IActionResult> GetCategoryAttributeDefinitions(int categoryId)
     {
@@ -172,6 +185,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpPost("categories/{categoryId:int}/attributes")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> AssignCategoryAttribute(int categoryId, AssignCategoryAttributeDefinitionDto request)
     {
         var categoryAttribute = await _categoryAttributeService.AssignCategoryAttributeDefinitionAsync(categoryId, request);
@@ -180,6 +194,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpPut("categories/{categoryId:int}/attributes/{id:int}")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesUpdate, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> UpdateCategoryAttributeDefinition(int categoryId, int id, UpdateCategoryAttributeDefinitionDto request)
     {
         var categoryAttribute = await _categoryAttributeService.UpdateCategoryAttributeDefinitionAsync(categoryId, id, request);
@@ -188,6 +203,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpDelete("categories/{categoryId:int}/attributes/{id:int}")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesDelete, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> RemoveCategoryAttributeDefinition(int categoryId, int id)
     {
         await _categoryAttributeService.RemoveCategoryAttributeDefinitionAsync(categoryId, id);
@@ -196,6 +212,7 @@ public class CategoryController : ControllerBase
     }
 
     [Authorize]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesWrite)]
     [HttpPost("categories/{categoryId:int}/attributes/bulk-sync")]
     public async Task<IActionResult> BulkSyncCategoryAttributes(
         int categoryId,
@@ -257,6 +274,7 @@ public class CategoryController : ControllerBase
         }
     }
 
+    [AllowAnonymous]
     [HttpGet("category-attributes")]
     public async Task<IActionResult> GetAllCategoryAttributes()
     {
@@ -264,6 +282,7 @@ public class CategoryController : ControllerBase
         return Ok(attributes);
     }
 
+    [AllowAnonymous]
     [HttpGet("category-attributes/{id}")]
     public async Task<IActionResult> GetCategoryAttributeById(int id)
     {
@@ -272,6 +291,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpPost("category-attributes")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> AddCategoryAttribute(CategoryAttributeDto attributeDto)
     {
         var createdAttribute = await _categoryAttributeService.AddAttributeAsync(attributeDto);
@@ -280,6 +300,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpPut("category-attributes/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesUpdate, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> UpdateCategoryAttribute(int id, CategoryAttributeDto attributeDto)
     {
         if (id != attributeDto.Id) return BadRequest();
@@ -289,6 +310,7 @@ public class CategoryController : ControllerBase
     }
 
     [HttpDelete("category-attributes/{id}")]
+    [RequirePermission(PermissionCatalog.CatalogCategoriesDelete, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> DeleteCategoryAttribute(int id)
     {
         await _categoryAttributeService.DeleteAttributeAsync(id);
@@ -296,6 +318,7 @@ public class CategoryController : ControllerBase
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet("category-attributes/search/category")]
     public async Task<IActionResult> SearchCategoryAttributesByCategoryId(int categoryId)
     {
@@ -303,6 +326,7 @@ public class CategoryController : ControllerBase
         return Ok(attributes);
     }
 
+    [AllowAnonymous]
     [HttpGet("category-attributes/search/key")]
     public async Task<IActionResult> SearchCategoryAttributesByKey(string key)
     {

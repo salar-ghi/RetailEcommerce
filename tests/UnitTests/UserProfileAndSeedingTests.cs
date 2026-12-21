@@ -118,7 +118,7 @@ public class UserProfileAndSeedingTests : IDisposable
         Assert.NotNull(seededUser);
         Assert.True(seededUser.IsAdmin);
         var effectivePermissions = PermissionCatalog.ResolveEffectivePermissions(seededUser);
-        Assert.Equal(128, effectivePermissions.Count);
+        Assert.Equal(129, effectivePermissions.Count);
 
         var customerRole = await _dbContext.Roles
             .Include(r => r.RolePermissions)
@@ -203,7 +203,7 @@ public class UserProfileAndSeedingTests : IDisposable
         Assert.True(reloaded.IsAdmin);
         Assert.Contains(reloaded.UserRoles, ur => !ur.IsDeleted && ur.Role.Name == "Admin");
         Assert.Contains(reloaded.UserRoles, ur => !ur.IsDeleted && ur.Role.Name == "Manager");
-        Assert.Equal(128, PermissionCatalog.ResolveEffectivePermissions(reloaded).Count);
+        Assert.Equal(129, PermissionCatalog.ResolveEffectivePermissions(reloaded).Count);
     }
 
     [Fact]

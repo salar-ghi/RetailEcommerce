@@ -1,24 +1,48 @@
 using Microsoft.AspNetCore.Authorization;
+using Presentation.Helpers;
 
 namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class PaymentsController : ControllerBase
 {
     private readonly IPaymentService _paymentService;
+    private readonly IOrderService _orderService;
     private readonly ICurrentUserService _currentUserService;
+    private readonly IUserService _userService;
 
-    public PaymentsController(IPaymentService paymentService, ICurrentUserService currentUserService)
+    public PaymentsController(
+        IPaymentService paymentService,
+        IOrderService orderService,
+        ICurrentUserService currentUserService,
+        IUserService userService)
     {
         _paymentService = paymentService;
+        _orderService = orderService;
         _currentUserService = currentUserService;
+        _userService = userService;
     }
 
     [HttpPost]
+    [RequirePermission(PermissionCatalog.OrdersWrite, PermissionCatalog.FinanceTransactionsWrite)]
     public async Task<IActionResult> CreatePayment([FromBody] PaymentDto paymentDto)
     {
         if (!ModelState.IsValid) return BadRequest(ModelState);
+        var rawMethod = (paymentDto.PaymentMethod ?? paymentDto.Method ?? string.Empty).Trim().Replace("-", "_").ToLowerInvariant();
+        if (rawMethod is "online_gateway" or "onlinegateway" or "online" or "zarinpal" or "idpay" or "saman" or "mellat")
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = "Online gateway payments cannot be created or finalized manually; they must be verified through the gateway callback.",
+                TraceId = HttpContext?.TraceIdentifier ?? string.Empty,
+                Path = HttpContext?.Request.Path.ToString() ?? string.Empty
+            });
+        }
+
         var result = await _paymentService.CreatePaymentAsync(paymentDto);
         return CreatedAtAction(nameof(GetPaymentById), new { id = result.Id }, result);
     }
@@ -28,12 +52,41 @@ public class PaymentsController : ControllerBase
     {
         var payment = await _paymentService.GetPaymentByIdAsync(id);
         if (payment == null) return NotFound();
+
+        if (!string.IsNullOrWhiteSpace(payment.OrderId))
+        {
+            var order = await _orderService.GetOrderByIdAsync(payment.OrderId);
+            if (!string.Equals(order.CustomerId, _currentUserService.UserId, StringComparison.Ordinal))
+            {
+                var denied = await PermissionAuthorizationHelper.RequireAnyPermissionAsync(
+                    this, _userService, _currentUserService,
+                    PermissionCatalog.OrdersRead, PermissionCatalog.FinanceTransactionsRead);
+                if (denied != null) return denied;
+            }
+        }
+        else
+        {
+            var denied = await PermissionAuthorizationHelper.RequireAnyPermissionAsync(
+                this, _userService, _currentUserService,
+                PermissionCatalog.OrdersRead, PermissionCatalog.FinanceTransactionsRead);
+            if (denied != null) return denied;
+        }
+
         return Ok(payment);
     }
 
     [HttpGet("order/{orderId}")]
     public async Task<IActionResult> GetPaymentsByOrderId(string orderId)
     {
+        var order = await _orderService.GetOrderByIdAsync(orderId);
+        if (!string.Equals(order.CustomerId, _currentUserService.UserId, StringComparison.Ordinal))
+        {
+            var denied = await PermissionAuthorizationHelper.RequireAnyPermissionAsync(
+                this, _userService, _currentUserService,
+                PermissionCatalog.OrdersRead, PermissionCatalog.FinanceTransactionsRead);
+            if (denied != null) return denied;
+        }
+
         var payments = await _paymentService.GetPaymentsByOrderIdAsync(orderId);
         return Ok(payments);
     }

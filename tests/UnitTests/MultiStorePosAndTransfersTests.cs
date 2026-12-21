@@ -80,6 +80,7 @@ public class MultiStorePosAndTransfersTests
         db.Categories.Add(new Category { Id = 1, Name = "Grocery", Description = "Grocery" });
         db.Brands.Add(new Brand { Id = 1, Name = "BrandX", Description = "BrandX" });
         db.Products.Add(new Product { Id = productId, Name = "Milk", Description = "Fresh", CategoryId = 1, BrandId = 1, StorageLocationNote = "", IsActive = true });
+        db.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = productId, Price = 100_000m, Currency = "IRR" });
         db.ProductStocks.Add(new ProductStock { Id = productId, ProductId = productId, Quantity = quantity, RowVersion = new byte[] { 1 } });
         await db.SaveChangesAsync();
         db.ChangeTracker.Clear();
@@ -180,6 +181,10 @@ public class MultiStorePosAndTransfersTests
         using var _ = db;
         await finance.EnsureDefaultsAsync();
         await SeedCatalogAsync(db);
+        var priceRow = await db.ProductUnitPrices.AsTracking().FirstAsync(p => p.ProductId == 1L);
+        priceRow.Price = 650_000m;
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
 
         var branch = await finance.CreateBranchAsync(new CreateFinanceBranchDto { Name = "Vanak Store", Code = "VNK", Type = "supermarket" });
         var tillAccount = await finance.CreateAccountAsync(new CreateFinanceAccountDto { Name = "Vanak Till 1", Type = "cash", BranchId = branch.Id, Currency = "IRR", Balance = 500_000m });

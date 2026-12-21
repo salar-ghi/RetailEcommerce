@@ -1,9 +1,13 @@
+using Microsoft.AspNetCore.Authorization;
+using Presentation.Helpers;
+
 namespace Presentation.Controllers;
 
 /// <summary>Admin dashboard analytics. Every endpoint accepts range, categoryId, and brandId.</summary>
 [Route("api/[controller]")]
 [ApiController]
-//[Authorize(Roles = "Admin,Manager,Analytics,Developer")]
+[Authorize]
+[RequirePermission(PermissionCatalog.DashboardAnalyticsRead, PermissionCatalog.DashboardOverviewRead)]
 public sealed class AnalyticsController : ControllerBase
 {
     private readonly IAnalyticsService _analyticsService;

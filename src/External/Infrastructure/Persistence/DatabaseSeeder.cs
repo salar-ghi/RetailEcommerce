@@ -65,7 +65,7 @@ public class DatabaseSeeder
             cancellationToken);
 
     /// <summary>
-    /// Idempotently seeds default roles, grants all 128 catalog permissions to initial
+    /// Idempotently seeds default roles, grants all 129 catalog permissions to initial
     /// Admin/Manager roles (when lacking catalog permissions), and ensures the default
     /// seeded admin user exists, is linked to Admin/Manager, and holds explicit catalog grants.
     /// Safe to execute against both fresh and existing databases.

@@ -1,3 +1,5 @@
+using System.Text.Json;
+using Application.Common;
 using Application.Configuration;
 using Domain.ValueObjects;
 using Microsoft.Extensions.Options;
@@ -14,6 +16,7 @@ public class OrderService : IOrderService
     private readonly IPaymentService? _paymentService;
     private readonly PaymentGatewaysOptions _gatewayOptions;
     private readonly IPromotionService? _promotionService;
+    private readonly ICurrentUserService? _currentUserService;
 
     public OrderService(IUnitOfWork unitOfWork,
         IBasketService basketService,
@@ -22,7 +25,8 @@ public class OrderService : IOrderService
         IFinanceService financeService,
         IPaymentService? paymentService = null,
         IOptions<PaymentGatewaysOptions>? gatewayOptions = null,
-        IPromotionService? promotionService = null)
+        IPromotionService? promotionService = null,
+        ICurrentUserService? currentUserService = null)
     {
         _unitOfWork = unitOfWork;
         _basketService = basketService;
@@ -32,6 +36,7 @@ public class OrderService : IOrderService
         _paymentService = paymentService;
         _gatewayOptions = gatewayOptions?.Value ?? new PaymentGatewaysOptions();
         _promotionService = promotionService;
+        _currentUserService = currentUserService;
     }
 
     public async Task<OrderDto> CreateStorefrontOrderAsync(CreateStorefrontOrderRequest request)
@@ -76,7 +81,29 @@ public class OrderService : IOrderService
         var (order, createdPaymentId) = await _unitOfWork.ExecuteInTransactionAsync(async ct =>
         {
             var resolved = await ResolveOrderContextAsync(OrderChannel.Online, request.BranchId, registerId: null, cashierShiftId: null, ct);
-            var subtotal = request.Items.Sum(item => item.Quantity * item.Price);
+            var catalogPrices = await LoadCatalogPricesAsync(request.Items.Select(i => i.ProductId), ct);
+
+            // Always ignore client-supplied item.Price on storefront orders; resolve strictly from DB.
+            var resolvedItems = new List<OrderItem>(request.Items.Count);
+            foreach (var item in request.Items)
+            {
+                if (!catalogPrices.TryGetValue(item.ProductId, out var entry) || !entry.Product.IsActive)
+                {
+                    throw new InvalidOperationException($"Product ID {item.ProductId} is unavailable.");
+                }
+                if (entry.UnitPrice <= 0m)
+                {
+                    throw new InvalidOperationException($"Product ID {item.ProductId} has no valid catalog price.");
+                }
+
+                resolvedItems.Add(new OrderItem
+                {
+                    ProductId = item.ProductId,
+                    Quantity = item.Quantity,
+                    UnitPrice = entry.UnitPrice
+                });
+            }
+
             var orderEntity = new Order
             {
                 Id = Guid.NewGuid().ToString(),
@@ -93,7 +120,7 @@ public class OrderService : IOrderService
                 ShippingAddress = shippingAddress,
                 ShippingLatitude = coordinates?.Latitude,
                 ShippingLongitude = coordinates?.Longitude,
-                Items = request.Items.Select(item => new OrderItem { ProductId = item.ProductId, Quantity = item.Quantity, UnitPrice = item.Price }).ToList()
+                Items = resolvedItems
             };
 
             var storefrontPromoCode = !string.IsNullOrWhiteSpace(request.DiscountCode)
@@ -216,9 +243,79 @@ public class OrderService : IOrderService
                 fallbackAddressLine1: request.CustomerAddress,
                 coordinates: coordinates);
 
+            var catalogPrices = await LoadCatalogPricesAsync(request.Items.Select(i => i.ProductId), ct);
+            var orderId = Guid.NewGuid().ToString();
+            var priceOverrideAudits = new List<FinancialAuditLog>();
+            var manualOrderItems = new List<OrderItem>(request.Items.Count);
+            bool? canOverridePrice = null;
+
+            foreach (var i in request.Items)
+            {
+                if (!catalogPrices.TryGetValue(i.ProductId, out var entry))
+                {
+                    throw new InvalidOperationException($"Product ID {i.ProductId} was not found.");
+                }
+
+                var catalogPrice = entry.UnitPrice;
+                var requestedPrice = i.UnitPrice > 0m
+                    ? FinanceMoney.Normalize(i.UnitPrice, FinanceMoney.CanonicalCurrency)
+                    : catalogPrice;
+
+                decimal effectiveUnitPrice;
+                if (catalogPrice <= 0m)
+                {
+                    if (requestedPrice <= 0m)
+                    {
+                        throw new InvalidOperationException($"Product ID {i.ProductId} has no valid catalog price.");
+                    }
+
+                    canOverridePrice ??= await HasOverridePricePermissionAsync(ct);
+                    if (!canOverridePrice.Value)
+                    {
+                        throw new UnauthorizedAccessException($"Setting a manual price for product ID {i.ProductId} requires '{PermissionCatalog.OrdersOverridePrice}' permission.");
+                    }
+
+                    effectiveUnitPrice = requestedPrice;
+                    priceOverrideAudits.Add(BuildPriceOverrideAuditLog(orderId, i.ProductId, i.Quantity, 0m, effectiveUnitPrice));
+                }
+                else if (requestedPrice != catalogPrice)
+                {
+                    canOverridePrice ??= await HasOverridePricePermissionAsync(ct);
+                    if (!canOverridePrice.Value)
+                    {
+                        throw new UnauthorizedAccessException($"Overriding catalog price for product ID {i.ProductId} requires '{PermissionCatalog.OrdersOverridePrice}' permission.");
+                    }
+
+                    effectiveUnitPrice = requestedPrice;
+                    priceOverrideAudits.Add(BuildPriceOverrideAuditLog(orderId, i.ProductId, i.Quantity, catalogPrice, effectiveUnitPrice));
+                }
+                else
+                {
+                    effectiveUnitPrice = catalogPrice;
+                }
+
+                manualOrderItems.Add(new OrderItem
+                {
+                    ProductId = i.ProductId,
+                    Quantity = i.Quantity,
+                    UnitPrice = effectiveUnitPrice,
+                    DiscountedPrice = 0,
+                    SaleUnit = i.SaleUnit,
+                    WeightUnit = i.WeightUnit,
+                    SpaceId = i.SpaceId,
+                    SpaceName = i.SpaceName,
+                    ZoneId = i.ZoneId,
+                    ZoneName = i.ZoneName,
+                    ShelfId = i.ShelfId,
+                    ShelfCode = i.ShelfCode,
+                    SerialNumber = NormalizeOptionalText(i.SerialNumber),
+                    BatchCode = NormalizeOptionalText(i.BatchCode)
+                });
+            }
+
             var orderEntity = new Order
             {
-                Id = Guid.NewGuid().ToString(),
+                Id = orderId,
                 CustomerId = customerId,
                 CreatedTime = DateTime.UtcNow,
                 Source = ResolveOrderSource(request.Channel),
@@ -232,23 +329,7 @@ public class OrderService : IOrderService
                 ShippingAddress = shippingAddress,
                 ShippingLatitude = coordinates?.Latitude,
                 ShippingLongitude = coordinates?.Longitude,
-                Items = request.Items.Select(i => new OrderItem
-                {
-                    ProductId = i.ProductId,
-                    Quantity = i.Quantity,
-                    UnitPrice = i.UnitPrice,
-                    DiscountedPrice = 0,
-                    SaleUnit = i.SaleUnit,
-                    WeightUnit = i.WeightUnit,
-                    SpaceId = i.SpaceId,
-                    SpaceName = i.SpaceName,
-                    ZoneId = i.ZoneId,
-                    ZoneName = i.ZoneName,
-                    ShelfId = i.ShelfId,
-                    ShelfCode = i.ShelfCode,
-                    SerialNumber = NormalizeOptionalText(i.SerialNumber),
-                    BatchCode = NormalizeOptionalText(i.BatchCode)
-                }).ToList(),
+                Items = manualOrderItems,
                 Payments = request.Payments.Select(p => new Payment
                 {
                     Id = Guid.NewGuid().ToString(),
@@ -274,11 +355,15 @@ public class OrderService : IOrderService
 
             await ComputeOrderTaxAndShippingAsync(orderEntity, request.TaxRate, request.ShippingAmount, ct);
 
-            var finalTotal = request.FinalTotal > 0 ? request.FinalTotal : orderEntity.FinalAmount;
+            var finalTotal = orderEntity.FinalAmount;
             orderEntity.Status = paid >= finalTotal ? OrderStatus.Processing : OrderStatus.Pending;
 
             var cogsAmount = await DeductInventoryForOrderAsync(orderEntity.Items);
             await _unitOfWork.Orders.AddAsync(orderEntity);
+            foreach (var auditLog in priceOverrideAudits)
+            {
+                await _unitOfWork.Finance.AddAuditLogAsync(auditLog, ct);
+            }
             await _unitOfWork.SaveChangesAsync();
             await SyncPaymentsToFinanceAsync(orderEntity, resolved, ct);
 
@@ -997,6 +1082,103 @@ public class OrderService : IOrderService
             null,
             null,
             onlineDefaults?.FinanceAccountId);
+    }
+
+    private async Task<Dictionary<long, (Product Product, decimal UnitPrice)>> LoadCatalogPricesAsync(
+        IEnumerable<long> productIds,
+        CancellationToken cancellationToken)
+    {
+        var ids = productIds.Distinct().ToList();
+        if (ids.Count == 0)
+        {
+            return new Dictionary<long, (Product, decimal)>();
+        }
+
+        var products = await _unitOfWork.Products.GetAllAsync(q => q
+            .AsNoTracking()
+            .Where(p => ids.Contains(p.Id) && !p.IsDeleted)
+            .Include(p => p.Batches));
+
+        Dictionary<long, decimal>? fallbackUnitPrices = null;
+        var map = new Dictionary<long, (Product, decimal)>(products.Count());
+
+        foreach (var product in products)
+        {
+            var price = ProductPricingCalculator.ResolveDisplayPrice(product);
+            if (price <= 0m)
+            {
+                if (fallbackUnitPrices == null)
+                {
+                    var prices = await _unitOfWork.ProductUnitPrices.GetAllAsync(q => q
+                        .AsNoTracking()
+                        .Where(u => ids.Contains(u.ProductId) && !u.IsDeleted && u.Price > 0m));
+                    fallbackUnitPrices = prices
+                        .GroupBy(u => u.ProductId)
+                        .ToDictionary(
+                            g => g.Key,
+                            g => g.OrderByDescending(u => u.CreatedTime).ThenByDescending(u => u.Id).First().Price);
+                }
+
+                fallbackUnitPrices.TryGetValue(product.Id, out price);
+            }
+
+            var normalized = price > 0m ? FinanceMoney.Normalize(price, FinanceMoney.CanonicalCurrency) : 0m;
+            map[product.Id] = (product, normalized);
+        }
+
+        return map;
+    }
+
+    private async Task<bool> HasOverridePricePermissionAsync(CancellationToken cancellationToken)
+    {
+        var userId = _currentUserService?.UserId;
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return false;
+        }
+
+        var users = await _unitOfWork.Users.GetAllAsync(q => q
+            .AsNoTracking()
+            .Where(u => u.Id == userId.Trim() && !u.IsDeleted)
+            .Include(u => u.UserPermissions)
+            .Include(u => u.UserRoles)
+                .ThenInclude(ur => ur.Role)
+                    .ThenInclude(r => r.RolePermissions));
+
+        var user = users.FirstOrDefault();
+        IEnumerable<string> permissions = user != null
+            ? PermissionCatalog.ResolveEffectivePermissions(user)
+            : (_currentUserService?.Claims ?? Enumerable.Empty<System.Security.Claims.Claim>())
+                .Where(c => string.Equals(c.Type, "permission", StringComparison.Ordinal))
+                .Select(c => c.Value);
+
+        return PermissionCatalog.HasPermission(permissions, PermissionCatalog.OrdersOverridePrice)
+               || PermissionCatalog.HasPermission(permissions, "Orders.OverridePrice");
+    }
+
+    private FinancialAuditLog BuildPriceOverrideAuditLog(
+        string orderId,
+        long productId,
+        decimal quantity,
+        decimal catalogPrice,
+        decimal overridePrice)
+    {
+        var actor = _currentUserService?.UserId ?? "unknown";
+        var now = DateTime.UtcNow;
+        return new FinancialAuditLog
+        {
+            Id = Guid.NewGuid().ToString(),
+            TenantId = FinanceDefaults.TenantId,
+            EntityName = "OrderPriceOverride",
+            EntityId = orderId,
+            Action = "OverridePrice",
+            BeforeJson = JsonSerializer.Serialize(new { productId, catalogUnitPrice = catalogPrice, quantity }),
+            AfterJson = JsonSerializer.Serialize(new { productId, overrideUnitPrice = overridePrice, quantity }),
+            CreatedBy = actor,
+            CreatedTime = now,
+            ModifiedBy = actor,
+            ModifiedTime = now
+        };
     }
 
     private async Task ApplyPromotionCodeAsync(Order order, string promotionCode, CancellationToken cancellationToken)

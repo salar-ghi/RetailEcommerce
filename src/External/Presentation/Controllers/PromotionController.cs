@@ -1,10 +1,13 @@
 using Application.Interfaces;
+using Microsoft.AspNetCore.Authorization;
+using Microsoft.AspNetCore.RateLimiting;
+using Presentation.Helpers;
 
 namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
-//[Authorize(Roles = "Admin,Manager,Marketing,Developer")]
+[Authorize]
 public class PromotionController : ControllerBase
 {
     private readonly IPromotionService _promotionService;
@@ -15,12 +18,15 @@ public class PromotionController : ControllerBase
     }
 
     [HttpGet("{promotionId:int}")]
+    [RequirePermission(PermissionCatalog.MarketingPromotionsRead)]
     public async Task<ActionResult<PromotionDto>> GetPromotion(int promotionId)
     {
         var promotion = await _promotionService.GetPromotionAsync(promotionId);
         return Ok(promotion);
     }
 
+    [AllowAnonymous]
+    [EnableRateLimiting("DiscountCalculatePolicy")]
     [HttpGet("active")]
     public async Task<ActionResult<IEnumerable<PromotionDto>>> GetActivePromotions()
     {
@@ -29,6 +35,7 @@ public class PromotionController : ControllerBase
     }
 
     [HttpGet("discounts")]
+    [RequirePermission(PermissionCatalog.MarketingPromotionsRead)]
     public async Task<ActionResult<IEnumerable<PromotionDiscountDto>>> GetDiscounts()
     {
         var discounts = await _promotionService.GetAllDiscountsAsync();
@@ -36,6 +43,7 @@ public class PromotionController : ControllerBase
     }
 
     [HttpGet("discounts/{discountId:int}")]
+    [RequirePermission(PermissionCatalog.MarketingPromotionsRead)]
     public async Task<ActionResult<PromotionDiscountDto>> GetDiscount(int discountId)
     {
         var discount = await _promotionService.GetDiscountAsync(discountId);
@@ -43,6 +51,7 @@ public class PromotionController : ControllerBase
     }
 
     [HttpPost("discounts")]
+    [RequirePermission(PermissionCatalog.MarketingPromotionsWrite)]
     public async Task<ActionResult<PromotionDiscountDto>> CreateDiscount([FromBody] CreateDiscountRequestDto request)
     {
         var discount = await _promotionService.CreateDiscountAsync(request);
@@ -50,6 +59,7 @@ public class PromotionController : ControllerBase
     }
 
     [HttpPut("discounts/{discountId:int}")]
+    [RequirePermission(PermissionCatalog.MarketingPromotionsUpdate, PermissionCatalog.MarketingPromotionsWrite)]
     public async Task<ActionResult<PromotionDiscountDto>> UpdateDiscount(int discountId, [FromBody] UpdateDiscountRequestDto request)
     {
         var discount = await _promotionService.UpdateDiscountAsync(discountId, request);
@@ -57,12 +67,15 @@ public class PromotionController : ControllerBase
     }
 
     [HttpDelete("discounts/{discountId:int}")]
+    [RequirePermission(PermissionCatalog.MarketingPromotionsDelete, PermissionCatalog.MarketingPromotionsWrite)]
     public async Task<IActionResult> DeleteDiscount(int discountId)
     {
         await _promotionService.DeleteDiscountAsync(discountId);
         return NoContent();
     }
 
+    [AllowAnonymous]
+    [EnableRateLimiting("DiscountCalculatePolicy")]
     [HttpPost("discounts/calculate")]
     public async Task<ActionResult<DiscountCalculationResultDto>> CalculateDiscount([FromBody] DiscountCalculationRequestDto request)
     {

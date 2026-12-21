@@ -115,6 +115,7 @@ public class OrderFinanceServiceTests : IDisposable
             IsActive = true
         };
         _dbContext.Products.Add(product);
+        _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = 1L, Price = 100m, Currency = "IRR" });
 
         _dbContext.ProductStocks.Add(new ProductStock
         {
@@ -414,6 +415,7 @@ public class OrderFinanceServiceTests : IDisposable
             IsActive = true
         };
         _dbContext.Products.Add(product);
+        _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = product.Id, Price = 100_000m, Currency = "IRR" });
         _dbContext.ProductStocks.Add(new ProductStock
         {
             ProductId = product.Id,
@@ -534,6 +536,11 @@ public class OrderFinanceServiceTests : IDisposable
             IsActive = true
         };
         _dbContext.Products.AddRange(taxableProduct, productExempt, categoryExemptProduct);
+        _dbContext.ProductUnitPrices.AddRange(
+            new ProductUnitPrice { ProductId = taxableProduct.Id, Price = 600_000m, Currency = "IRR" },
+            new ProductUnitPrice { ProductId = productExempt.Id, Price = 200_000m, Currency = "IRR" },
+            new ProductUnitPrice { ProductId = categoryExemptProduct.Id, Price = 200_000m, Currency = "IRR" }
+        );
         _dbContext.ProductStocks.AddRange(
             new ProductStock { ProductId = taxableProduct.Id, Quantity = 10, RowVersion = new byte[] { 0, 0, 0, 1 }, CreatedTime = DateTime.UtcNow },
             new ProductStock { ProductId = productExempt.Id, Quantity = 10, RowVersion = new byte[] { 0, 0, 0, 2 }, CreatedTime = DateTime.UtcNow },

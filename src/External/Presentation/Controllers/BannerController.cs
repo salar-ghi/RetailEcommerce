@@ -1,9 +1,12 @@
-﻿using Domain.Enums;
+using Domain.Enums;
+using Microsoft.AspNetCore.Authorization;
+using Presentation.Helpers;
 
 namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class BannerController : ControllerBase
 {
     private const string BannerImageSubFolder = "images/banners";
@@ -26,6 +29,7 @@ public class BannerController : ControllerBase
         _homeCacheService = homeCacheService;
     }
 
+    [AllowAnonymous]
     [HttpGet("placements")]
     public async Task<ActionResult<IEnumerable<BannerPlacementDto>>> GetPlacements()
     {
@@ -33,6 +37,7 @@ public class BannerController : ControllerBase
     }
 
     [HttpPost("placements")]
+    [RequirePermission(PermissionCatalog.MarketingBannersWrite)]
     public async Task<ActionResult<BannerPlacementDto>> CreatePlacement(CreateBannerPlacementDto dto)
     {
         var placement = await _placementService.CreateAsync(dto);
@@ -40,6 +45,7 @@ public class BannerController : ControllerBase
         return CreatedAtAction(nameof(GetPlacementById), new { id = placement.Id }, placement);
     }
 
+    [AllowAnonymous]
     [HttpGet("placements/{id}")]
     public async Task<ActionResult<BannerPlacementDto>> GetPlacementById(int id)
     {
@@ -49,6 +55,7 @@ public class BannerController : ControllerBase
     }
 
     [HttpDelete("placements/{id}")]
+    [RequirePermission(PermissionCatalog.MarketingBannersDelete, PermissionCatalog.MarketingBannersWrite)]
     public async Task<IActionResult> DeletePlacement(int id)
     {
         await _placementService.DeleteAsync(id);
@@ -56,24 +63,28 @@ public class BannerController : ControllerBase
         return NoContent();
     }
 
+    [AllowAnonymous]
     [HttpGet]
     public async Task<ActionResult<IEnumerable<BannerDto>>> GetAll()
     {
         return Ok(await _bannerService.GetAllAsync());
     }
 
+    [AllowAnonymous]
     [HttpGet("{id}")]
     public async Task<ActionResult<BannerDto>> GetById(int id)
     {
         return Ok(await _bannerService.GetByIdAsync(id));
     }
 
+    [AllowAnonymous]
     [HttpGet("active")]
     public async Task<ActionResult<IEnumerable<BannerDto>>> GetActive()
     {
         return Ok(await _bannerService.GetActiveAsync());
     }
 
+    [AllowAnonymous]
     [HttpGet("placement/{placementKey}")]
     public async Task<ActionResult<IEnumerable<BannerDto>>> GetByPlacement(string placementKey)
     {
@@ -89,6 +100,7 @@ public class BannerController : ControllerBase
     }
 
     [HttpPost("banner")]
+    [RequirePermission(PermissionCatalog.MarketingBannersWrite)]
     public async Task<ActionResult<int>> Create(CreateBannerDto dto)
     {
         var id = await _bannerService.CreateAsync(dto);
@@ -97,6 +109,7 @@ public class BannerController : ControllerBase
     }
 
     [HttpPost("banner/upload")]
+    [RequirePermission(PermissionCatalog.MarketingBannersWrite)]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxUploadSizeBytes * 2)]
     public async Task<ActionResult<int>> CreateWithUpload(
@@ -151,6 +164,7 @@ public class BannerController : ControllerBase
     }
 
     [HttpPatch("{id}/status")]
+    [RequirePermission(PermissionCatalog.MarketingBannersUpdate, PermissionCatalog.MarketingBannersWrite)]
     public async Task<ActionResult<BannerDto>> UpdateStatus(int id, [FromBody] UpdateBannerStatusDto dto)
     {
         if (id == 0) return BadRequest();
@@ -161,6 +175,7 @@ public class BannerController : ControllerBase
     }
 
     [HttpPut("{id}")]
+    [RequirePermission(PermissionCatalog.MarketingBannersUpdate, PermissionCatalog.MarketingBannersWrite)]
     public async Task<IActionResult> Update(int id, [FromBody] UpdateBannerDto dto)
     {
         if (id <= 0) return BadRequest();
@@ -171,6 +186,7 @@ public class BannerController : ControllerBase
     }
 
     [HttpPut("{id}/upload")]
+    [RequirePermission(PermissionCatalog.MarketingBannersUpdate, PermissionCatalog.MarketingBannersWrite)]
     [Consumes("multipart/form-data")]
     [RequestSizeLimit(MaxUploadSizeBytes * 2)]
     public async Task<IActionResult> UpdateWithUpload(
@@ -229,6 +245,7 @@ public class BannerController : ControllerBase
     }
 
     [HttpDelete("{id}")]
+    [RequirePermission(PermissionCatalog.MarketingBannersDelete, PermissionCatalog.MarketingBannersWrite)]
     public async Task<IActionResult> Delete(int id)
     {
         await _bannerService.DeleteAsync(id);

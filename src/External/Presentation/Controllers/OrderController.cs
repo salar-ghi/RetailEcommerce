@@ -1,23 +1,33 @@
+using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Presentation.Helpers;
 
 namespace Presentation.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize]
 public class OrderController : ControllerBase
 {
     private readonly IOrderService _orderService;
     private readonly IHomeCacheService _homeCacheService;
+    private readonly ICurrentUserService _currentUserService;
+    private readonly IUserService _userService;
 
     public OrderController(
         IOrderService orderService,
-        IHomeCacheService homeCacheService)
+        IHomeCacheService homeCacheService,
+        ICurrentUserService currentUserService,
+        IUserService userService)
     {
         _orderService = orderService;
         _homeCacheService = homeCacheService;
+        _currentUserService = currentUserService;
+        _userService = userService;
     }
 
     [HttpGet("admin/orders")]
+    [RequirePermission(PermissionCatalog.OrdersRead)]
     public async Task<ActionResult<IEnumerable<OrderDto>>> ListOrders()
     {
         var orders = await _orderService.ListOrdersAsync();
@@ -25,6 +35,7 @@ public class OrderController : ControllerBase
     }
 
     [HttpPost("admin/orders")]
+    [RequirePermission(PermissionCatalog.OrdersWrite)]
     public async Task<ActionResult<OrderDto>> CreateManualOrder([FromBody] CreateManualOrderRequest request)
     {
         var order = await _orderService.CreateManualOrderAsync(request);
@@ -32,8 +43,8 @@ public class OrderController : ControllerBase
         return CreatedAtAction(nameof(GetOrderById), new { orderId = order.Id }, order);
     }
 
-
     [HttpPut("admin/orders/{orderId}")]
+    [RequirePermission(PermissionCatalog.OrdersUpdate, PermissionCatalog.OrdersWrite)]
     public async Task<ActionResult<OrderDto>> UpdateManualOrder(string orderId, [FromBody] UpdateManualOrderRequest request)
     {
         var order = await _orderService.UpdateManualOrderAsync(orderId, request);
@@ -41,6 +52,7 @@ public class OrderController : ControllerBase
     }
 
     [HttpPost("admin/orders/{orderId}/returns")]
+    [RequirePermission(PermissionCatalog.OrdersReturnsWrite)]
     public async Task<IActionResult> CreateReturn(string orderId, [FromBody] CreateReturnRequest request)
     {
         request.OrderId = orderId;
@@ -50,6 +62,7 @@ public class OrderController : ControllerBase
     }
 
     [HttpGet("admin/returns")]
+    [RequirePermission(PermissionCatalog.OrdersReturnsRead, PermissionCatalog.OrdersRead)]
     public async Task<ActionResult<IEnumerable<OrderDto>>> ListReturns()
     {
         var returns = await _orderService.ListReturnsAsync();
@@ -57,44 +70,83 @@ public class OrderController : ControllerBase
     }
 
     [HttpGet("admin/orders/{orderId}")]
+    [RequirePermission(PermissionCatalog.OrdersRead)]
     public async Task<ActionResult<OrderDto>> GetOrderById(string orderId)
     {
         var order = await _orderService.GetOrderByIdAsync(orderId);
         return Ok(order);
     }
 
-    // The storefront posts the checkout payload directly to /api/Order/orders.
-    // Admin-created orders use /api/Order/admin/orders and the separate manual contract.
+    // Storefront checkout always binds the order owner to the authenticated token identity.
     [HttpPost("orders")]
     public async Task<ActionResult<StorefrontOrderResponseDto>> CreateOrder([FromBody] CreateStorefrontOrderRequest request, CancellationToken cancellationToken)
     {
+        var actorId = _currentUserService.UserId;
+        if (string.IsNullOrWhiteSpace(actorId))
+        {
+            return Unauthorized();
+        }
+
+        request.UserId = actorId;
         var checkout = await _orderService.CreateStorefrontOrderCheckoutAsync(request, cancellationToken);
         _homeCacheService.Invalidate();
-        return CreatedAtAction(nameof(GetOrder), new { userId = request.UserId, orderId = checkout.Order.Id }, checkout);
+        return CreatedAtAction(nameof(GetOrder), new { userId = actorId, orderId = checkout.Order.Id }, checkout);
     }
 
     [HttpGet("orders/{orderId}")]
     public async Task<ActionResult<OrderDto>> GetStorefrontOrderById(string orderId)
     {
         var order = await _orderService.GetOrderByIdAsync(orderId);
+        if (!string.Equals(order.CustomerId, _currentUserService.UserId, StringComparison.Ordinal))
+        {
+            var denied = await PermissionAuthorizationHelper.RequirePermissionAsync(
+                this, _userService, _currentUserService, PermissionCatalog.OrdersRead);
+            if (denied != null)
+            {
+                return (ActionResult)denied;
+            }
+        }
+
         return Ok(order);
     }
 
     [HttpGet("{userId}/{orderId}")]
     public async Task<ActionResult<OrderDto>> GetOrder(string userId, string orderId)
     {
-        var order = await _orderService.GetOrderAsync(userId, orderId);
+        var targetUserId = userId;
+        if (!string.Equals(userId, _currentUserService.UserId, StringComparison.Ordinal))
+        {
+            var denied = await PermissionAuthorizationHelper.RequirePermissionAsync(
+                this, _userService, _currentUserService, PermissionCatalog.OrdersRead);
+            if (denied != null)
+            {
+                return (ActionResult)denied;
+            }
+        }
+
+        var order = await _orderService.GetOrderAsync(targetUserId, orderId);
         return Ok(order);
     }
 
     [HttpGet("{userId}")]
     public async Task<ActionResult<IEnumerable<OrderDto>>> GetUserOrders(string userId)
     {
+        if (!string.Equals(userId, _currentUserService.UserId, StringComparison.Ordinal))
+        {
+            var denied = await PermissionAuthorizationHelper.RequirePermissionAsync(
+                this, _userService, _currentUserService, PermissionCatalog.OrdersRead);
+            if (denied != null)
+            {
+                return (ActionResult)denied;
+            }
+        }
+
         var orders = await _orderService.GetUserOrdersAsync(userId);
         return Ok(orders);
     }
 
     [HttpPut("{orderId}/status")]
+    [RequirePermission(PermissionCatalog.OrdersUpdate, PermissionCatalog.OrdersWrite)]
     public async Task<IActionResult> UpdateOrderStatus(string orderId, [FromBody] UpdateOrderStatusRequest request)
     {
         await _orderService.UpdateOrderStatusAsync(orderId, request.Status);
@@ -105,6 +157,17 @@ public class OrderController : ControllerBase
     [HttpDelete("{orderId}")]
     public async Task<IActionResult> CancelOrder(string orderId)
     {
+        var order = await _orderService.GetOrderByIdAsync(orderId);
+        if (!string.Equals(order.CustomerId, _currentUserService.UserId, StringComparison.Ordinal))
+        {
+            var denied = await PermissionAuthorizationHelper.RequireAnyPermissionAsync(
+                this, _userService, _currentUserService, PermissionCatalog.OrdersDelete, PermissionCatalog.OrdersUpdate);
+            if (denied != null)
+            {
+                return denied;
+            }
+        }
+
         await _orderService.CancelOrderAsync(orderId);
         _homeCacheService.Invalidate();
         return NoContent();

@@ -151,6 +151,27 @@ builder.Services.AddRateLimiter(options =>
                 AutoReplenishment = true
             });
     });
+
+    options.AddPolicy("DiscountCalculatePolicy", httpContext =>
+    {
+        var userId = httpContext.User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                     ?? httpContext.User?.FindFirst("sub")?.Value;
+        var partitionKey = !string.IsNullOrWhiteSpace(userId)
+            ? $"user:{userId.Trim()}"
+            : $"ip:{httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown"}";
+
+        return System.Threading.RateLimiting.RateLimitPartition.GetSlidingWindowLimiter(
+            partitionKey,
+            _ => new System.Threading.RateLimiting.SlidingWindowRateLimiterOptions
+            {
+                PermitLimit = builder.Configuration.GetValue<int?>("Promotions:CalculateRateLimitPerMinute") ?? 30,
+                Window = TimeSpan.FromMinutes(1),
+                SegmentsPerWindow = 6,
+                QueueProcessingOrder = System.Threading.RateLimiting.QueueProcessingOrder.OldestFirst,
+                QueueLimit = 0,
+                AutoReplenishment = true
+            });
+    });
 });
 
 // Add CORS configuration supporting both bazarazad.shop and bzarazad.shop domains
@@ -181,6 +202,19 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
 
     options.KnownProxies.Add(IPAddress.Loopback);
 });
+
+var jwtKey = builder.Configuration["Jwt:Key"];
+var jwtKeyBytes = string.IsNullOrEmpty(jwtKey) ? Array.Empty<byte>() : Encoding.UTF8.GetBytes(jwtKey);
+if (builder.Environment.IsProduction() && jwtKeyBytes.Length < 32)
+{
+    throw new InvalidOperationException(
+        "CRITICAL SECURITY CONFIGURATION ERROR: Jwt__Key must be configured and at least 32 UTF-8 bytes long in Production.");
+}
+if (jwtKeyBytes.Length == 0)
+{
+    throw new InvalidOperationException(
+        "Jwt:Key is not configured. Set the Jwt__Key environment variable (or dotnet user-secrets for local development).");
+}
 
 builder.Services.Configure<JwtSettings>(builder.Configuration.GetSection("Jwt"));
 builder.Services.AddScoped<JwtHelper>();
@@ -233,7 +267,7 @@ builder.Services.AddAuthentication(JwtBearerDefaults.AuthenticationScheme)
             ValidateIssuerSigningKey = true,
             ValidIssuer = builder.Configuration["Jwt:Issuer"],
             ValidAudience = builder.Configuration["Jwt:Audience"],
-            IssuerSigningKey = new SymmetricSecurityKey(Encoding.UTF8.GetBytes(builder.Configuration["Jwt:Key"]))
+            IssuerSigningKey = new SymmetricSecurityKey(jwtKeyBytes)
         };
     });
 

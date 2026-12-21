@@ -105,8 +105,8 @@ public class AuthCookiesAndPermissionsTests : IDisposable
     [Fact]
     public void PermissionCatalog_ValidatesStorePanelKeys_RejectsInvalidAndLegacyStrings_AndNeverExpandsIsAdmin()
     {
-        // 32 features across 10 modules x 4 actions = 128 canonical keys matching store-panel/src/lib/access.ts
-        Assert.Equal(128, PermissionCatalog.AllKeys.Count);
+        // 32 features across 10 modules x 4 actions + orders.orders.override_price = 129 canonical keys
+        Assert.Equal(129, PermissionCatalog.AllKeys.Count);
 
         var normalized = PermissionCatalog.ValidateAndNormalize(new[]
         {

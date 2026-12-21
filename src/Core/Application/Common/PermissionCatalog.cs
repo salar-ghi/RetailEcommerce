@@ -18,9 +18,64 @@ public static class PermissionCatalog
     public const string CatalogProductsRead = "catalog.products.read";
     public const string CatalogProductsWrite = "catalog.products.write";
     public const string CatalogProductsUpdate = "catalog.products.update";
+    public const string CatalogProductsDelete = "catalog.products.delete";
     public const string CatalogBrandsWrite = "catalog.brands.write";
+    public const string CatalogBrandsUpdate = "catalog.brands.update";
+    public const string CatalogBrandsDelete = "catalog.brands.delete";
     public const string CatalogCategoriesWrite = "catalog.categories.write";
+    public const string CatalogCategoriesUpdate = "catalog.categories.update";
+    public const string CatalogCategoriesDelete = "catalog.categories.delete";
+    public const string CatalogTagsWrite = "catalog.tags.write";
+    public const string CatalogTagsUpdate = "catalog.tags.update";
+    public const string CatalogTagsDelete = "catalog.tags.delete";
+
     public const string MarketingBannersWrite = "marketing.banners.write";
+    public const string MarketingBannersUpdate = "marketing.banners.update";
+    public const string MarketingBannersDelete = "marketing.banners.delete";
+    public const string MarketingPromotionsRead = "marketing.promotions.read";
+    public const string MarketingPromotionsWrite = "marketing.promotions.write";
+    public const string MarketingPromotionsUpdate = "marketing.promotions.update";
+    public const string MarketingPromotionsDelete = "marketing.promotions.delete";
+
+    public const string DashboardOverviewRead = "dashboard.overview.read";
+    public const string DashboardAnalyticsRead = "dashboard.analytics.read";
+
+    public const string OrdersRead = "orders.orders.read";
+    public const string OrdersWrite = "orders.orders.write";
+    public const string OrdersUpdate = "orders.orders.update";
+    public const string OrdersDelete = "orders.orders.delete";
+    public const string OrdersReturnsRead = "orders.returns.read";
+    public const string OrdersReturnsWrite = "orders.returns.write";
+    public const string OrdersOverridePrice = "orders.orders.override_price";
+
+    public const string InventoryStockRead = "inventory.stock.read";
+    public const string InventoryStockWrite = "inventory.stock.write";
+    public const string InventoryStockUpdate = "inventory.stock.update";
+    public const string InventoryStockDelete = "inventory.stock.delete";
+    public const string InventoryStorageRead = "inventory.storage.read";
+    public const string InventoryStorageWrite = "inventory.storage.write";
+    public const string InventoryStorageUpdate = "inventory.storage.update";
+    public const string InventoryStorageDelete = "inventory.storage.delete";
+    public const string InventoryInputsRead = "inventory.inputs.read";
+    public const string InventoryInputsWrite = "inventory.inputs.write";
+
+    public const string FinanceOverviewRead = "finance.overview.read";
+    public const string FinanceOverviewWrite = "finance.overview.write";
+    public const string FinanceTransactionsRead = "finance.transactions.read";
+    public const string FinanceTransactionsWrite = "finance.transactions.write";
+    public const string FinanceTransactionsUpdate = "finance.transactions.update";
+    public const string FinanceApprovalsRead = "finance.approvals.read";
+    public const string FinanceApprovalsWrite = "finance.approvals.write";
+    public const string FinanceApprovalsUpdate = "finance.approvals.update";
+    public const string FinanceBillsRead = "finance.bills.read";
+    public const string FinanceBillsWrite = "finance.bills.write";
+    public const string FinanceBillsUpdate = "finance.bills.update";
+    public const string FinancePayrollRead = "finance.payroll.read";
+    public const string FinancePayrollWrite = "finance.payroll.write";
+    public const string FinanceBranchesRead = "finance.branches.read";
+    public const string FinanceBranchesWrite = "finance.branches.write";
+    public const string FinanceBranchesUpdate = "finance.branches.update";
+    public const string FinanceReportsRead = "finance.reports.read";
 
     //public const string CatalogProductsRead = "catalog.products.read";
     //public const string CatalogProductsWrite = "catalog.products.write";
@@ -63,6 +118,7 @@ public static class PermissionCatalog
                 }
             }
         }
+        keys.Add(OrdersOverridePrice);
         return keys;
     }
 

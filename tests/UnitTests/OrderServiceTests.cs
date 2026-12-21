@@ -64,7 +64,7 @@ public class OrderServiceTests : IDisposable
         var space2 = new StorageSpace { Id = 2, Name = "Space 2", Code = "SPC2", Address = "Addr 2", Description = "Desc 2", Used = 100, Capacity = 1000 };
         var shelf1 = new Shelf { Id = 1, SpaceId = 1, Name = "Shelf 1", Code = "A1", Used = 100, Capacity = 1000 };
         var shelf2 = new Shelf { Id = 2, SpaceId = 2, Name = "Shelf 2", Code = "A2", Used = 100, Capacity = 1000 };
-        var batch = new ProductInventoryBatch { Id = 1, BatchNumber = "BATCH1", Quantity = 500, SoldQuantity = 0, Currency = "USD", PricingTier = "Standard", Notes = "" };
+        var batch = new ProductInventoryBatch { Id = 1, ProductId = 1, BatchNumber = "BATCH1", Quantity = 500, SoldQuantity = 0, SellingPrice = 10m, Currency = "USD", PricingTier = "Standard", Notes = "" };
 
         _dbContext.StorageSpaces.AddRange(space1, space2);
         _dbContext.Shelves.AddRange(shelf1, shelf2);
@@ -142,6 +142,7 @@ public class OrderServiceTests : IDisposable
         // Arrange
         var product = new Product { Id = 1, Name = "Scarce Product", Description = "Desc", IsActive = true, StorageLocationNote = "" };
         _dbContext.Products.Add(product);
+        _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = 1, Price = 10m, Currency = "IRR" });
 
         var stock = new ProductStock
         {
@@ -180,6 +181,7 @@ public class OrderServiceTests : IDisposable
         {
             var p = new Product { Id = i, Name = $"Scarce Product {i}", Description = "Desc", IsActive = true, StorageLocationNote = "" };
             _dbContext.Products.Add(p);
+            _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = i, Price = 5.0m, Currency = "IRR" });
 
             _dbContext.ProductStocks.Add(new ProductStock
             {
@@ -218,6 +220,7 @@ public class OrderServiceTests : IDisposable
         // Arrange: Product 1 has stock 10. Order has two items for Product 1 (qty 7 and qty 5, total 12).
         var product = new Product { Id = 100, Name = "Shared Stock Product", Description = "Desc", IsActive = true, StorageLocationNote = "" };
         _dbContext.Products.Add(product);
+        _dbContext.ProductUnitPrices.Add(new ProductUnitPrice { ProductId = 100, Price = 5.0m, Currency = "IRR" });
 
         _dbContext.ProductStocks.Add(new ProductStock
         {
@@ -263,7 +266,7 @@ public class OrderServiceTests : IDisposable
                 int spaceId = (i - 1) * 3 + s;
                 var space = new StorageSpace { Id = spaceId, Name = $"Space {spaceId}", Code = $"SPC_{spaceId}", Address = $"Addr {spaceId}", Description = "Desc", Used = 500, Capacity = 2000 };
                 var shelf = new Shelf { Id = spaceId, SpaceId = spaceId, Name = $"Shelf {spaceId}", Code = $"Shelf_{spaceId}", Used = 500, Capacity = 2000 };
-                var batch = new ProductInventoryBatch { Id = (long)spaceId, BatchNumber = $"BATCH_{spaceId}", Quantity = 1000, SoldQuantity = 0, Currency = "USD", PricingTier = "Standard", Notes = "" };
+                var batch = new ProductInventoryBatch { Id = (long)spaceId, ProductId = i, BatchNumber = $"BATCH_{spaceId}", Quantity = 1000, SoldQuantity = 0, SellingPrice = 5.0m, Currency = "USD", PricingTier = "Standard", Notes = "" };
 
                 _dbContext.StorageSpaces.Add(space);
                 _dbContext.Shelves.Add(shelf);

@@ -40,6 +40,10 @@ public class PaymentService : IPaymentService
     public async Task<PaymentDto> CreatePaymentAsync(PaymentDto paymentDto)
     {
         var payment = _mapper.Map<Payment>(paymentDto);
+        if (payment.Method == PaymentMethod.OnlineGateway && payment.Status == PaymentStatus.Completed)
+        {
+            throw new InvalidOperationException("Online gateway payments can only be completed via server-side gateway callback verification.");
+        }
         payment.Id = Guid.NewGuid().ToString();
         payment.TransactionId = NormalizeTransactionId(payment.TransactionId);
         if (payment.PaymentDate == default) payment.PaymentDate = DateTime.UtcNow;

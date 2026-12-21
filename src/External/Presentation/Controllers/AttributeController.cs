@@ -1,7 +1,11 @@
+using Microsoft.AspNetCore.Authorization;
+using Presentation.Helpers;
+
 namespace Presentation.Controllers;
 
 [ApiController]
 [Route("api/[controller]")]
+[Authorize]
 public class AttributeController : ControllerBase
 {
     private readonly AttributeDefinitionService _attributeDefinitionService;
@@ -11,6 +15,7 @@ public class AttributeController : ControllerBase
         _attributeDefinitionService = attributeDefinitionService;
     }
 
+    [AllowAnonymous]
     [HttpGet("attributes")]
     public async Task<IActionResult> GetAll()
     {
@@ -18,6 +23,7 @@ public class AttributeController : ControllerBase
         return Ok(attributes);
     }
 
+    [AllowAnonymous]
     [HttpGet("attributes/{id:int}")]
     public async Task<IActionResult> GetById(int id)
     {
@@ -26,6 +32,7 @@ public class AttributeController : ControllerBase
     }
 
     [HttpPost("attributes")]
+    [RequirePermission(PermissionCatalog.CatalogProductsWrite, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> Create(UpsertAttributeDefinitionDto request)
     {
         var attribute = await _attributeDefinitionService.CreateAsync(request);
@@ -33,6 +40,7 @@ public class AttributeController : ControllerBase
     }
 
     [HttpPut("attributes/{id:int}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogCategoriesUpdate, PermissionCatalog.CatalogProductsWrite, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> Update(int id, UpsertAttributeDefinitionDto request)
     {
         var attribute = await _attributeDefinitionService.UpdateAsync(id, request);
@@ -40,6 +48,7 @@ public class AttributeController : ControllerBase
     }
 
     [HttpDelete("attributes/{id:int}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogCategoriesDelete, PermissionCatalog.CatalogProductsWrite, PermissionCatalog.CatalogCategoriesWrite)]
     public async Task<IActionResult> Delete(int id)
     {
         await _attributeDefinitionService.DeleteAsync(id);
