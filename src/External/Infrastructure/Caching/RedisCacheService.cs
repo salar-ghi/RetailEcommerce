@@ -4,6 +4,7 @@ using System;
 using System.Net.Sockets;
 using System.Text.Json;
 using System.Text.Json.Serialization;
+using System.Threading;
 using System.Threading.Tasks;
 using Application.Configuration;
 using Microsoft.Extensions.Caching.Distributed;
@@ -12,6 +13,8 @@ using StackExchange.Redis;
 
 public class RedisCacheService : IRedisCacheService
 {
+    public static readonly TimeSpan CircuitBreakDuration = TimeSpan.FromSeconds(30);
+
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web)
     {
         ReferenceHandler = ReferenceHandler.IgnoreCycles
@@ -19,12 +22,20 @@ public class RedisCacheService : IRedisCacheService
 
     private readonly IDistributedCache _cache;
     private readonly ILogger<RedisCacheService> _logger;
+    private readonly TimeProvider _timeProvider;
+    private long _circuitOpenUntilUtcTicks;
 
-    public RedisCacheService(IDistributedCache cache, ILogger<RedisCacheService> logger)
+    public RedisCacheService(
+        IDistributedCache cache,
+        ILogger<RedisCacheService> logger,
+        TimeProvider? timeProvider = null)
     {
         _cache = cache;
         _logger = logger;
+        _timeProvider = timeProvider ?? TimeProvider.System;
     }
+
+    public bool IsCircuitOpen => _timeProvider.GetUtcNow().UtcTicks < Interlocked.Read(ref _circuitOpenUntilUtcTicks);
 
     public async Task<T?> GetCachedDataAsync<T>(string key)
     {
@@ -34,9 +45,15 @@ public class RedisCacheService : IRedisCacheService
             return default;
         }
 
+        if (IsCircuitOpen)
+        {
+            return default;
+        }
+
         try
         {
             var data = await _cache.GetStringAsync(key);
+            ResetCircuit();
             return string.IsNullOrWhiteSpace(data) ? default : JsonSerializer.Deserialize<T>(data, JsonOptions);
         }
         catch (JsonException exception)
@@ -48,9 +65,7 @@ public class RedisCacheService : IRedisCacheService
         }
         catch (Exception exception) when (exception is RedisException or TimeoutException or SocketException)
         {
-            _logger.LogWarning(exception,
-                "Cache read failed for key '{CacheKey}'. The application will continue without cached data.",
-                key);
+            TripCircuit(exception, "read", key);
             return default;
         }
     }
@@ -69,10 +84,16 @@ public class RedisCacheService : IRedisCacheService
             return;
         }
 
+        if (IsCircuitOpen)
+        {
+            return;
+        }
+
         try
         {
             var options = new DistributedCacheEntryOptions { AbsoluteExpirationRelativeToNow = expiration };
             await _cache.SetStringAsync(key, JsonSerializer.Serialize(data, JsonOptions), options);
+            ResetCircuit();
         }
         catch (JsonException exception)
         {
@@ -82,9 +103,7 @@ public class RedisCacheService : IRedisCacheService
         }
         catch (Exception exception) when (exception is RedisException or TimeoutException or SocketException)
         {
-            _logger.LogWarning(exception,
-                "Cache write failed for key '{CacheKey}'. The application will continue without updating the cache.",
-                key);
+            TripCircuit(exception, "write", key);
         }
     }
 
@@ -96,15 +115,38 @@ public class RedisCacheService : IRedisCacheService
             return;
         }
 
+        if (IsCircuitOpen)
+        {
+            return;
+        }
+
         try
         {
             await _cache.RemoveAsync(Key);
+            ResetCircuit();
         }
         catch (Exception exception) when (exception is RedisException or TimeoutException or SocketException)
         {
-            _logger.LogWarning(exception,
-                "Cache removal failed for key '{CacheKey}'. The application will continue.",
-                Key);
+            TripCircuit(exception, "removal", Key);
+        }
+    }
+
+    private void TripCircuit(Exception exception, string operation, string key)
+    {
+        var openUntil = _timeProvider.GetUtcNow().Add(CircuitBreakDuration).UtcTicks;
+        Interlocked.Exchange(ref _circuitOpenUntilUtcTicks, openUntil);
+        _logger.LogWarning(exception,
+            "Cache {Operation} failed for key '{CacheKey}'. Opening Redis circuit breaker for {DurationSeconds}s.",
+            operation,
+            key,
+            CircuitBreakDuration.TotalSeconds);
+    }
+
+    private void ResetCircuit()
+    {
+        if (Interlocked.Read(ref _circuitOpenUntilUtcTicks) != 0)
+        {
+            Interlocked.Exchange(ref _circuitOpenUntilUtcTicks, 0);
         }
     }
 }

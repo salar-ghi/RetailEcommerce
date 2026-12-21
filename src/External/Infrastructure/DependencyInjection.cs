@@ -41,10 +41,25 @@ public static class DependencyInjection
         });
 
         // Redis Distributed Cache - Singleton (shared across app lifetime)
-        services.AddStackExchangeRedisCache(options =>
+        // Fall back to in-memory distributed cache when unconfigured; enforce fast timeouts when configured.
+        var redisConnection = configuration.GetConnectionString("RedisConnection");
+        if (string.IsNullOrWhiteSpace(redisConnection))
         {
-            options.Configuration = configuration.GetConnectionString("RedisConnection");
-        });
+            services.AddDistributedMemoryCache();
+        }
+        else
+        {
+            var redisOptions = StackExchange.Redis.ConfigurationOptions.Parse(redisConnection);
+            redisOptions.AbortOnConnectFail = false;
+            redisOptions.ConnectTimeout = 1500;
+            redisOptions.SyncTimeout = 1500;
+            redisOptions.AsyncTimeout = 1500;
+
+            services.AddStackExchangeRedisCache(options =>
+            {
+                options.ConfigurationOptions = redisOptions;
+            });
+        }
 
 
         services.AddMemoryCache();

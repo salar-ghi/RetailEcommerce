@@ -21,7 +21,11 @@ public class ProductDto
     public int StockQuantity { get; set; }
     public bool IsInStock { get; set; }
     public string CategoryName { get; set; }
+    public string? CategorySlug { get; set; }
     public string BrandName { get; set; }
+    public string? BrandLogo { get; set; }
+    public decimal Rating { get; set; }
+    public int ReviewCount { get; set; }
     public string SupplierName { get; set; }
     public List<string> Images { get; set; }
     public string CoverImage { get; set; }

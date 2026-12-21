@@ -1,3 +1,6 @@
+using Domain.Models;
+using Microsoft.Extensions.Caching.Memory;
+
 namespace Application.Services;
 
 public class ProductService : IProductService
@@ -7,19 +10,22 @@ public class ProductService : IProductService
     private readonly IImageHelper _imageHelper;
     private readonly IHomeCacheService? _homeCacheService;
     private readonly IRedisCacheService? _cacheService;
+    private readonly IMemoryCache? _memoryCache;
 
     public ProductService(
         IUnitOfWork unitOfWork,
         IMapper mapper,
         IImageHelper imageHelper,
         IHomeCacheService? homeCacheService = null,
-        IRedisCacheService? cacheService = null)
+        IRedisCacheService? cacheService = null,
+        IMemoryCache? memoryCache = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
         _imageHelper = imageHelper;
         _homeCacheService = homeCacheService;
         _cacheService = cacheService;
+        _memoryCache = memoryCache;
     }
 
     public async Task<IEnumerable<ProductDto>> GetAllProductsAsync()
@@ -125,14 +131,35 @@ public class ProductService : IProductService
 
     public async Task<ProductDto> GetProductDetailByIdAsync(int id)
     {
-        var product = await _unitOfWork.Products.GetProductDetailsByIdAsync(id);
-        if (product == null)
+        var cacheKey = ProductStockHelper.GetProductDetailCacheKey(id);
+
+        if (_memoryCache != null && _memoryCache.TryGetValue<ProductDto>(cacheKey, out var memoryCached) && memoryCached != null)
+        {
+            return memoryCached;
+        }
+
+        if (_cacheService != null)
+        {
+            var redisCached = await _cacheService.GetCachedDataAsync<ProductDto>(cacheKey);
+            if (redisCached != null)
+            {
+                _memoryCache?.Set(cacheKey, redisCached, ProductStockHelper.ProductDetailCacheTtl);
+                return redisCached;
+            }
+        }
+
+        var detail = await _unitOfWork.Products.GetStorefrontProductDetailByIdAsync(id);
+        if (detail == null)
             throw new KeyNotFoundException($"Product with ID {id} not found.");
 
-        var productDto = _mapper.Map<ProductDto>(product);
-        productDto.Attributes = BuildDisplayAttributes(product.AttributeValues);
-        productDto.AttributeValues = new List<ProductAttributeValueDto>();
+        var productDto = MapStorefrontDetailToDto(detail);
         NormalizeProductMediaPaths(productDto);
+
+        _memoryCache?.Set(cacheKey, productDto, ProductStockHelper.ProductDetailCacheTtl);
+        if (_cacheService != null)
+        {
+            await _cacheService.SetCachedDataAsync(cacheKey, productDto, ProductStockHelper.ProductDetailCacheTtl);
+        }
 
         return productDto;
     }
@@ -372,7 +399,7 @@ public class ProductService : IProductService
         await ApplyStorageUsageAsync(effectiveQuantity, resolvedLocation);
         await _unitOfWork.Products.AddAsync(product);
         await _unitOfWork.SaveChangesAsync();
-        await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService);
+        await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
 
         var productDto = _mapper.Map<ProductDto>(product);
         NormalizeProductMediaPaths(productDto);
@@ -423,7 +450,7 @@ public class ProductService : IProductService
             : (dto.Stock?.Quantity ?? 0);
         await ApplyStorageUsageAsync(newStockQuantity - oldStockQuantity, resolvedLocation);
         await _unitOfWork.SaveChangesAsync();
-        await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService);
+        await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
 
         var productDto = _mapper.Map<ProductDto>(product);
         NormalizeProductMediaPaths(productDto);
@@ -437,7 +464,7 @@ public class ProductService : IProductService
         {
             await _unitOfWork.Products.DeleteAsync(product);
             await _unitOfWork.SaveChangesAsync();
-            await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService);
+            await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
         }
     }
 
@@ -532,6 +559,7 @@ public class ProductService : IProductService
         ReplaceAttributeValues(product, values);
         await _unitOfWork.Products.UpdateAsync(product);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(productId, _homeCacheService, _cacheService, _memoryCache);
     }
 
     public async Task<IReadOnlyList<ProductContentBlockDto>> GetProductContentBlocksAsync(long productId)
@@ -571,6 +599,7 @@ public class ProductService : IProductService
         await ReplaceContentBlocksAsync(product, contentBlocks);
         product.ModifiedTime = DateTime.UtcNow;
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(productId, _homeCacheService, _cacheService, _memoryCache);
 
         var saved = _mapper.Map<List<ProductContentBlockDto>>(
             product.ContentBlocks
@@ -598,6 +627,7 @@ public class ProductService : IProductService
         product.PricingStrategy = ProductPricingCalculator.NormalizeStrategy(pricingStrategy);
         product.ModifiedTime = DateTime.UtcNow;
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(productId, _homeCacheService, _cacheService, _memoryCache);
 
         var refreshed = await _unitOfWork.Products.GetProductDetailsByIdAsync(productId) ?? product;
         var dto = _mapper.Map<ProductDto>(refreshed);
@@ -632,6 +662,172 @@ public class ProductService : IProductService
     }
 
 
+
+    private ProductDto MapStorefrontDetailToDto(StorefrontProductDetail detail)
+    {
+        var normalizedStrategy = ProductPricingCalculator.NormalizeStrategy(detail.PricingStrategy);
+        var priceSnapshots = detail.PriceBatches
+            .Select(b => new ProductBatchPriceSnapshot(
+                b.Id,
+                b.SellingPrice,
+                0m,
+                b.EffectiveDate,
+                b.CreatedTime,
+                b.Quantity,
+                b.SoldQuantity,
+                IsDeleted: false))
+            .ToList();
+
+        var resolvedPrice = Math.Round(
+            ProductPricingCalculator.ResolveDisplayPrice(normalizedStrategy, priceSnapshots),
+            2,
+            MidpointRounding.AwayFromZero);
+
+        var contentBlocks = detail.ContentBlocks
+            .Select(block => new ProductContentBlockDto
+            {
+                Id = string.IsNullOrWhiteSpace(block.ClientId) ? block.Id.ToString() : block.ClientId,
+                Type = block.Type,
+                Text = block.Text,
+                Image = block.ImageUrl,
+                Caption = block.Caption,
+                SortOrder = block.SortOrder
+            })
+            .ToList();
+
+        var introSummary = ProductContentBlockHelper.BuildIntroSummaryFromTexts(
+            contentBlocks.Select(block => block.Text),
+            detail.Description);
+
+        return new ProductDto
+        {
+            Id = (int)detail.Id,
+            Name = detail.Name,
+            Description = detail.Description ?? string.Empty,
+            Status = detail.Status?.ToString().ToLowerInvariant() ?? string.Empty,
+            Availability = detail.Availability.ToString().ToLowerInvariant(),
+            LegacyStatus = detail.Availability == ProductAvailability.Discontinued ? "discontinued" : detail.IsActive ? "active" : null,
+            CategoryId = detail.CategoryId,
+            CategoryName = detail.CategoryName,
+            CategorySlug = CategorySlugResolver.ToSlug(detail.CategoryName),
+            BrandId = detail.BrandId,
+            BrandName = detail.BrandName,
+            BrandLogo = detail.BrandLogo,
+            Price = resolvedPrice,
+            StockQuantity = detail.StockQuantity,
+            IsInStock = ProductStockHelper.ComputeIsInStock(detail.Availability, detail.StockQuantity, detail.HasStockTrackedBatches),
+            Rating = Math.Round(detail.Rating, 2, MidpointRounding.AwayFromZero),
+            ReviewCount = detail.ReviewCount,
+            Images = detail.Images.ToList(),
+            CoverImage = detail.Images.FirstOrDefault() ?? string.Empty,
+            Dimensions = detail.Dimensions == null
+                ? null!
+                : new DimensionDto
+                {
+                    Length = detail.Dimensions.Length,
+                    Width = detail.Dimensions.Width,
+                    Height = detail.Dimensions.Height,
+                    Weight = detail.Dimensions.Weight,
+                    DimensionUnit = detail.Dimensions.DimensionUnit ?? string.Empty,
+                    WeightUnit = detail.Dimensions.WeightUnit ?? string.Empty
+                },
+            Prices = new List<BatchDto>(),
+            Attributes = BuildDisplayAttributes(detail.AttributeValues),
+            AttributeValues = new List<ProductAttributeValueDto>(),
+            Variants = detail.VariantDefinitions
+                .Select(variant => new VariantDto
+                {
+                    Name = variant.Name,
+                    Type = variant.Type,
+                    Required = variant.Required,
+                    DisplayOrder = variant.DisplayOrder,
+                    Options = variant.Options
+                        .Select(option => new VariantOptionDto
+                        {
+                            Name = option.DisplayValue,
+                            Value = option.ActualValue,
+                            PriceAdjustment = option.PriceAdjustment,
+                            StockQuantity = option.StockQuantity,
+                            Sku = option.Sku,
+                            IsAvailable = option.IsAvailable
+                        })
+                        .ToList()
+                })
+                .ToList(),
+            Tags = detail.Tags.ToList(),
+            PricingStrategy = normalizedStrategy,
+            HasExpirationDate = detail.HasExpirationDate,
+            SalesUnit = string.IsNullOrWhiteSpace(detail.SalesUnitMode)
+                ? null
+                : new SalesUnitConfigDto
+                {
+                    Mode = detail.SalesUnitMode,
+                    WeightUnit = detail.SalesUnitWeightUnit,
+                    PricePerWeightUnit = detail.SalesUnitPricePerWeightUnit,
+                    PackWeight = detail.SalesUnitPackWeight,
+                    PackLabel = detail.SalesUnitPackLabel
+                },
+            IntroSummary = introSummary,
+            ContentBlocks = contentBlocks
+        };
+    }
+
+    private static List<AttributeDto> BuildDisplayAttributes(IEnumerable<StorefrontProductAttributeValue>? attributeValues)
+    {
+        return (attributeValues ?? Enumerable.Empty<StorefrontProductAttributeValue>())
+            .Select(value => new AttributeDto
+            {
+                Key = string.IsNullOrWhiteSpace(value.Code)
+                    ? value.AttributeDefinitionId.ToString()
+                    : value.Code,
+                Name = value.Name,
+                Value = value.DataType switch
+                {
+                    AttributeDataType.Integer => value.IntValue?.ToString(),
+                    AttributeDataType.Decimal => value.DecimalValue?.ToString(),
+                    AttributeDataType.Boolean => value.BoolValue?.ToString().ToLowerInvariant(),
+                    AttributeDataType.Date => value.DateValue?.ToString("yyyy-MM-dd"),
+                    AttributeDataType.Select => ResolveStorefrontSingleOptionValue(value),
+                    AttributeDataType.MultiSelect => ResolveStorefrontMultipleOptionValues(value),
+                    _ => value.StringValue
+                }
+            })
+            .Where(attribute => !string.IsNullOrWhiteSpace(attribute.Value))
+            .OrderBy(attribute => attribute.Name ?? attribute.Key)
+            .ThenBy(attribute => attribute.Key)
+            .ToList();
+    }
+
+    private static string? ResolveStorefrontSingleOptionValue(StorefrontProductAttributeValue value)
+    {
+        var label = value.SelectedOptionLabel ?? value.SelectedOptionValue;
+        if (!string.IsNullOrWhiteSpace(label))
+        {
+            return label;
+        }
+
+        var option = value.DefinitionOptions.FirstOrDefault(o => o.Id == value.AttributeOptionId);
+        return option?.Label ?? option?.Value ?? value.StringValue ?? value.AttributeOptionId?.ToString();
+    }
+
+    private static string? ResolveStorefrontMultipleOptionValues(StorefrontProductAttributeValue value)
+    {
+        var optionIds = DeserializeAttributeOptionIds(value.AttributeOptionIds);
+        if (!optionIds.Any())
+        {
+            return value.StringValue;
+        }
+
+        var labels = value.DefinitionOptions
+            .Where(option => optionIds.Contains(option.Id))
+            .OrderBy(option => option.SortOrder)
+            .ThenBy(option => option.Label ?? option.Value)
+            .Select(option => option.Label ?? option.Value)
+            .Where(label => !string.IsNullOrWhiteSpace(label))
+            .ToList();
+
+        return labels.Any() ? string.Join(", ", labels) : string.Join(", ", optionIds);
+    }
 
     private static List<AttributeDto> BuildDisplayAttributes(IEnumerable<ProductAttributeValue>? attributeValues)
     {
@@ -734,6 +930,8 @@ public class ProductService : IProductService
         product.ThumbnailUrl = string.IsNullOrWhiteSpace(normalizedCover)
             ? null
             : _imageHelper.GetThumbnailUrl(normalizedCover) ?? normalizedCover;
+
+        product.BrandLogo = NormalizeStoredPath(product.BrandLogo);
 
         if (product.ContentBlocks != null)
         {

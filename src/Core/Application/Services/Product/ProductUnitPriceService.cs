@@ -1,13 +1,26 @@
-﻿namespace Application.Services;
+using Microsoft.Extensions.Caching.Memory;
+
+namespace Application.Services;
 public class ProductUnitPriceService
 {
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
+    private readonly IHomeCacheService? _homeCacheService;
+    private readonly IRedisCacheService? _cacheService;
+    private readonly IMemoryCache? _memoryCache;
 
-    public ProductUnitPriceService(IUnitOfWork unitOfWork, IMapper mapper)
+    public ProductUnitPriceService(
+        IUnitOfWork unitOfWork,
+        IMapper mapper,
+        IHomeCacheService? homeCacheService = null,
+        IRedisCacheService? cacheService = null,
+        IMemoryCache? memoryCache = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
+        _homeCacheService = homeCacheService;
+        _cacheService = cacheService;
+        _memoryCache = memoryCache;
     }
 
     public async Task<IEnumerable<ProductUnitPriceDto>> GetAllUnitPricesAsync()
@@ -26,8 +39,13 @@ public class ProductUnitPriceService
     public async Task AddUnitPriceAsync(ProductUnitPriceDto unitPriceDto)
     {
         var unitPrice = _mapper.Map<ProductUnitPrice>(unitPriceDto);
+        if (string.IsNullOrWhiteSpace(unitPrice.Currency))
+        {
+            unitPrice.Currency = "IRR";
+        }
         await _unitOfWork.ProductUnitPrices.AddAsync(unitPrice);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(unitPrice.ProductId, _homeCacheService, _cacheService, _memoryCache);
     }
 
     public async Task UpdateUnitPriceAsync(ProductUnitPriceDto unitPriceDto)
@@ -37,6 +55,7 @@ public class ProductUnitPriceService
         _mapper.Map(unitPriceDto, unitPrice);
         await _unitOfWork.ProductUnitPrices.UpdateAsync(unitPrice);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(unitPrice.ProductId, _homeCacheService, _cacheService, _memoryCache);
     }
 
     public async Task DeleteUnitPriceAsync(int id)
@@ -46,6 +65,7 @@ public class ProductUnitPriceService
         {
             await _unitOfWork.ProductUnitPrices.DeleteAsync(unitPrice);
             await _unitOfWork.SaveChangesAsync();
+            await ProductStockHelper.InvalidateProductCachesAsync(unitPrice.ProductId, _homeCacheService, _cacheService, _memoryCache);
         }
     }
 

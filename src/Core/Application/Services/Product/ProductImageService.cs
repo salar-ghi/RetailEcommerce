@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Caching.Memory;
+
 namespace Application.Services;
 
 public class ProductImageService
@@ -8,15 +10,24 @@ public class ProductImageService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
     private readonly IImageHelper? _imageHelper;
+    private readonly IHomeCacheService? _homeCacheService;
+    private readonly IRedisCacheService? _cacheService;
+    private readonly IMemoryCache? _memoryCache;
 
     public ProductImageService(
         IUnitOfWork unitOfWork,
         IMapper mapper,
-        IImageHelper? imageHelper = null)
+        IImageHelper? imageHelper = null,
+        IHomeCacheService? homeCacheService = null,
+        IRedisCacheService? cacheService = null,
+        IMemoryCache? memoryCache = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
         _imageHelper = imageHelper;
+        _homeCacheService = homeCacheService;
+        _cacheService = cacheService;
+        _memoryCache = memoryCache;
     }
 
     public async Task<IEnumerable<ProductImageDto>> GetAllImagesAsync()
@@ -42,6 +53,7 @@ public class ProductImageService
         var image = _mapper.Map<ProductImage>(imageDto);
         await _unitOfWork.ProductImages.AddAsync(image);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(image.ProductId, _homeCacheService, _cacheService, _memoryCache);
         imageDto.Id = (int)image.Id;
     }
 
@@ -53,6 +65,7 @@ public class ProductImageService
         _mapper.Map(imageDto, image);
         await _unitOfWork.ProductImages.UpdateAsync(image);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(image.ProductId, _homeCacheService, _cacheService, _memoryCache);
     }
 
     public async Task DeleteImageAsync(int id)
@@ -62,6 +75,7 @@ public class ProductImageService
         {
             await _unitOfWork.ProductImages.DeleteAsync(image);
             await _unitOfWork.SaveChangesAsync();
+            await ProductStockHelper.InvalidateProductCachesAsync(image.ProductId, _homeCacheService, _cacheService, _memoryCache);
         }
     }
 

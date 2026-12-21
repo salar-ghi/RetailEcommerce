@@ -1,3 +1,5 @@
+using Domain.Models;
+
 namespace Infrastructure.Repositories;
 
 
@@ -190,6 +192,155 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
             .Include(product => product.Tags).ThenInclude(productTag => productTag.Tag)
             .AsSplitQuery()
             .AsNoTracking()
+            .FirstOrDefaultAsync();
+    }
+
+    public async Task<StorefrontProductDetail?> GetStorefrontProductDetailByIdAsync(long productId)
+    {
+        return await _context.Products
+            .AsNoTracking()
+            .Where(product => product.Id == productId && !product.IsDeleted)
+            .Select(product => new StorefrontProductDetail
+            {
+                Id = product.Id,
+                Name = product.Name,
+                Description = product.Description,
+                Status = product.Status,
+                Availability = product.Availability,
+                IsActive = product.IsActive,
+                HasExpirationDate = product.HasExpirationDate,
+                CategoryId = product.CategoryId,
+                CategoryName = product.Category != null ? product.Category.Name : string.Empty,
+                BrandId = product.BrandId,
+                BrandName = product.Brand != null ? product.Brand.Name : string.Empty,
+                BrandLogo = product.Brand != null && product.Brand.ImageUrl != null && !product.Brand.ImageUrl.StartsWith("data:")
+                    ? product.Brand.ImageUrl
+                    : null,
+                PricingStrategy = product.PricingStrategy,
+                SalesUnitMode = product.SalesUnitMode,
+                SalesUnitWeightUnit = product.SalesUnitWeightUnit,
+                SalesUnitPricePerWeightUnit = product.SalesUnitPricePerWeightUnit,
+                SalesUnitPackWeight = product.SalesUnitPackWeight,
+                SalesUnitPackLabel = product.SalesUnitPackLabel,
+                StockQuantity = product.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
+                    ? (product.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
+                    : (product.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
+                HasStockTrackedBatches = product.Batches.Any(b => !b.IsDeleted && b.Quantity > 0),
+                Rating = product.Reviews
+                    .Where(r => !r.IsDeleted)
+                    .Select(r => (decimal?)r.Rating)
+                    .Average() ?? 0m,
+                ReviewCount = product.Reviews.Count(r => !r.IsDeleted),
+                Images = product.Images
+                    .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
+                    .OrderByDescending(i => i.IsPrimary)
+                    .ThenBy(i => i.Id)
+                    .Select(i => i.ImageUrl)
+                    .ToList(),
+                ContentBlocks = product.ContentBlocks
+                    .Where(block => !block.IsDeleted)
+                    .OrderBy(block => block.SortOrder)
+                    .ThenBy(block => block.Id)
+                    .Select(block => new StorefrontProductContentBlock
+                    {
+                        Id = block.Id,
+                        ClientId = block.ClientId,
+                        Type = block.Type,
+                        Text = block.Text,
+                        ImageUrl = block.ImageUrl != null && !block.ImageUrl.StartsWith("data:")
+                            ? block.ImageUrl
+                            : null,
+                        Caption = block.Caption,
+                        SortOrder = block.SortOrder
+                    })
+                    .ToList(),
+                AttributeValues = product.AttributeValues
+                    .Where(value => !value.IsDeleted && value.AttributeDefinition != null && !value.AttributeDefinition.IsDeleted)
+                    .OrderBy(value => value.AttributeDefinition.SortOrder)
+                    .Select(value => new StorefrontProductAttributeValue
+                    {
+                        AttributeDefinitionId = value.AttributeDefinitionId,
+                        Code = value.AttributeDefinition.Code,
+                        Name = value.AttributeDefinition.Name,
+                        DataType = value.AttributeDefinition.DataType,
+                        StringValue = value.StringValue,
+                        IntValue = value.IntValue,
+                        DecimalValue = value.DecimalValue,
+                        BoolValue = value.BoolValue,
+                        DateValue = value.DateValue,
+                        AttributeOptionId = value.AttributeOptionId,
+                        AttributeOptionIds = value.AttributeOptionIds,
+                        SelectedOptionLabel = value.AttributeOption != null ? value.AttributeOption.Label : null,
+                        SelectedOptionValue = value.AttributeOption != null ? value.AttributeOption.Value : null,
+                        DefinitionOptions = value.AttributeDefinition.Options
+                            .Where(option => !option.IsDeleted)
+                            .OrderBy(option => option.SortOrder)
+                            .Select(option => new StorefrontAttributeOptionSnapshot
+                            {
+                                Id = option.Id,
+                                Label = option.Label,
+                                Value = option.Value,
+                                SortOrder = option.SortOrder
+                            })
+                            .ToList()
+                    })
+                    .ToList(),
+                VariantDefinitions = product.VariantDefinitions
+                    .Where(variant => !variant.IsDeleted)
+                    .OrderBy(variant => variant.DisplayOrder)
+                    .ThenBy(variant => variant.Id)
+                    .Select(variant => new StorefrontProductVariantDefinition
+                    {
+                        Name = variant.Name,
+                        Type = variant.Type,
+                        Required = variant.Required,
+                        DisplayOrder = variant.DisplayOrder,
+                        Options = variant.Options
+                            .Where(option => !option.IsDeleted)
+                            .OrderBy(option => option.DisplayOrder)
+                            .ThenBy(option => option.Id)
+                            .Select(option => new StorefrontProductVariantOption
+                            {
+                                DisplayValue = option.DisplayValue,
+                                ActualValue = option.ActualValue,
+                                DisplayOrder = option.DisplayOrder,
+                                PriceAdjustment = option.PriceAdjustment,
+                                StockQuantity = option.StockQuantity,
+                                Sku = option.Sku,
+                                IsAvailable = option.IsAvailable
+                            })
+                            .ToList()
+                    })
+                    .ToList(),
+                Dimensions = product.Dimensions != null && !product.Dimensions.IsDeleted
+                    ? new StorefrontProductDimensions
+                    {
+                        Length = product.Dimensions.Length,
+                        Width = product.Dimensions.Width,
+                        Height = product.Dimensions.Height,
+                        Weight = product.Dimensions.Weight,
+                        DimensionUnit = product.Dimensions.DimensionUnit,
+                        WeightUnit = product.Dimensions.WeightUnit
+                    }
+                    : null,
+                Tags = product.Tags
+                    .Where(productTag => !productTag.IsDeleted)
+                    .Select(productTag => productTag.Tag != null ? productTag.Tag.Name : productTag.TagId.ToString())
+                    .ToList(),
+                PriceBatches = product.Batches
+                    .Where(batch => !batch.IsDeleted)
+                    .Select(batch => new StorefrontProductPriceBatch
+                    {
+                        Id = batch.Id,
+                        SellingPrice = batch.SellingPrice,
+                        EffectiveDate = batch.EffectiveDate,
+                        CreatedTime = batch.CreatedTime,
+                        Quantity = batch.Quantity,
+                        SoldQuantity = batch.SoldQuantity
+                    })
+                    .ToList()
+            })
+            .AsSplitQuery()
             .FirstOrDefaultAsync();
     }
 

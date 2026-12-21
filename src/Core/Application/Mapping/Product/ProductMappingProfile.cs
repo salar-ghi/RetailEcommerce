@@ -86,6 +86,8 @@ public class ProductMappingProfile : IRegister
             .Ignore(d => d.Id);
         config.NewConfig<ProductSupplier, ProductSupplierDto>().TwoWays();
         config.NewConfig<ProductTag, ProductTagDto>().TwoWays();
-        config.NewConfig<ProductUnitPrice, ProductUnitPriceDto>().TwoWays();
+        config.NewConfig<ProductUnitPrice, ProductUnitPriceDto>();
+        config.NewConfig<ProductUnitPriceDto, ProductUnitPrice>()
+            .Ignore(d => d.Product);
     }
 }

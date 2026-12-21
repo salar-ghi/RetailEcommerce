@@ -325,7 +325,9 @@ app.UseStaticFiles(new StaticFileOptions
     ContentTypeProvider = contentTypeProvider,
     OnPrepareResponse = ctx =>
     {
-        if (ctx.Context.Request.Path.StartsWithSegments("/images", StringComparison.OrdinalIgnoreCase))
+        var path = ctx.Context.Request.Path;
+        if (path.StartsWithSegments("/images", StringComparison.OrdinalIgnoreCase) ||
+            path.StartsWithSegments("/uploads", StringComparison.OrdinalIgnoreCase))
         {
             ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
         }

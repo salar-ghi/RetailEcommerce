@@ -22,6 +22,17 @@ public static class CategorySlugResolver
         new[] { "sports", "sport", "travel", "ورزش و سفر", "ورزش" }
     };
 
+    public static string ToSlug(string? name)
+    {
+        if (string.IsNullOrWhiteSpace(name))
+        {
+            return string.Empty;
+        }
+
+        var normalized = NormalizeToken(name);
+        return normalized.Replace(' ', '-');
+    }
+
     public static (CategoryLookupItem? MatchedCategory, HashSet<int> CategoryIds) Resolve(
         IReadOnlyList<CategoryLookupItem> allCategories,
         string? slugOrName)

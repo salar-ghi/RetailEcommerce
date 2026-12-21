@@ -2,11 +2,14 @@ using Application.Configuration;
 using Application.Interfaces;
 using Domain.Entities;
 using Domain.Enums;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Application.Common;
 
 public static class ProductStockHelper
 {
+    public static readonly TimeSpan ProductDetailCacheTtl = TimeSpan.FromMinutes(5);
+
     public static string GetProductCacheKey(long productId) => $"product:{productId}";
 
     public static string GetProductDetailCacheKey(long productId) => $"product:detail:{productId}";
@@ -77,16 +80,23 @@ public static class ProductStockHelper
     public static async Task InvalidateProductCachesAsync(
         long productId,
         IHomeCacheService? homeCacheService,
-        IRedisCacheService? cacheService)
+        IRedisCacheService? cacheService,
+        IMemoryCache? memoryCache = null)
     {
         homeCacheService?.Invalidate();
+
+        var productKey = GetProductCacheKey(productId);
+        var detailKey = GetProductDetailCacheKey(productId);
+
+        memoryCache?.Remove(productKey);
+        memoryCache?.Remove(detailKey);
 
         if (cacheService == null)
         {
             return;
         }
 
-        await cacheService.RemoveCachedDataAsync(GetProductCacheKey(productId));
-        await cacheService.RemoveCachedDataAsync(GetProductDetailCacheKey(productId));
+        await cacheService.RemoveCachedDataAsync(productKey);
+        await cacheService.RemoveCachedDataAsync(detailKey);
     }
 }
