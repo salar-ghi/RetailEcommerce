@@ -242,9 +242,11 @@ public static class ProductCardQueryHelper
                     .Select(r => (decimal?)r.Rating)
                     .Average() ?? 0m,
                 ReviewCount = p.Reviews.Count(r => !r.IsDeleted),
-                StockQuantity = p.Stocks.Any(st => !st.IsDeleted)
-                    ? (p.Stocks.Where(st => !st.IsDeleted).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
+                StockQuantity = p.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
+                    ? (p.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
                     : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
+                AvailabilityEnum = p.Availability,
+                HasStockTrackedBatches = p.Batches.Any(b => !b.IsDeleted && b.Quantity > 0),
                 Availability = p.Availability == ProductAvailability.Available ? "available"
                     : p.Availability == ProductAvailability.Unavailable ? "unavailable"
                     : p.Availability == ProductAvailability.Discontinued ? "discontinued"
@@ -312,6 +314,10 @@ public static class ProductCardQueryHelper
                 Rating = Math.Round(row.Rating, 2, MidpointRounding.AwayFromZero),
                 ReviewCount = row.ReviewCount,
                 StockQuantity = row.StockQuantity,
+                IsInStock = ProductStockHelper.ComputeIsInStock(
+                    row.AvailabilityEnum,
+                    row.StockQuantity,
+                    row.HasStockTrackedBatches),
                 Availability = row.Availability,
                 IsNew = row.IsNew,
                 CreatedAt = row.CreatedAt,

@@ -4,11 +4,19 @@ public class InventoryService : IInventoryService
 {
     private readonly IUnitOfWork _unitOfWork;
     private readonly IFinanceService? _financeService;
+    private readonly IHomeCacheService? _homeCacheService;
+    private readonly IRedisCacheService? _cacheService;
 
-    public InventoryService(IUnitOfWork unitOfWork, IFinanceService? financeService = null)
+    public InventoryService(
+        IUnitOfWork unitOfWork,
+        IFinanceService? financeService = null,
+        IHomeCacheService? homeCacheService = null,
+        IRedisCacheService? cacheService = null)
     {
         _unitOfWork = unitOfWork;
         _financeService = financeService;
+        _homeCacheService = homeCacheService;
+        _cacheService = cacheService;
     }
 
     public async Task<InventorySummaryDto> GetSummaryAsync()
@@ -380,6 +388,7 @@ public class InventoryService : IInventoryService
         });
 
         stock.Product = product;
+        await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService);
 
         var allBatches = existingBatches.Append(batch).ToList();
         var mapped = MapInput(stock);
@@ -430,6 +439,7 @@ public class InventoryService : IInventoryService
         stock.ReservedQuantity += quantity;
         await _unitOfWork.ProductStocks.UpdateAsync(stock);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(stock.ProductId, _homeCacheService, _cacheService);
     }
 
     public async Task ReleaseReservationAsync(long stockId, int quantity)
@@ -440,6 +450,7 @@ public class InventoryService : IInventoryService
         stock.ReservedQuantity = Math.Max(0, stock.ReservedQuantity - quantity);
         await _unitOfWork.ProductStocks.UpdateAsync(stock);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(stock.ProductId, _homeCacheService, _cacheService);
     }
 
     private async Task EnsureSpaceExists(int spaceId)

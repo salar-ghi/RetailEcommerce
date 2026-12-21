@@ -5,12 +5,21 @@ public class ProductService : IProductService
     private readonly IMapper _mapper;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IImageHelper _imageHelper;
+    private readonly IHomeCacheService? _homeCacheService;
+    private readonly IRedisCacheService? _cacheService;
 
-    public ProductService(IUnitOfWork unitOfWork, IMapper mapper, IImageHelper imageHelper)
+    public ProductService(
+        IUnitOfWork unitOfWork,
+        IMapper mapper,
+        IImageHelper imageHelper,
+        IHomeCacheService? homeCacheService = null,
+        IRedisCacheService? cacheService = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
         _imageHelper = imageHelper;
+        _homeCacheService = homeCacheService;
+        _cacheService = cacheService;
     }
 
     public async Task<IEnumerable<ProductDto>> GetAllProductsAsync()
@@ -356,11 +365,14 @@ public class ProductService : IProductService
             ReplaceImagesAsync(product, dto.Images, dto.CoverImage),
             ReplaceContentBlocksAsync(product, dto.ContentBlocks));
 
-        var effectiveQuantity = dto.Stock?.Quantity
-            ?? product.Batches.Sum(batch => Math.Max(batch.Quantity - batch.SoldQuantity, 0));
+        var activeStockSum = product.Stocks.Where(s => !s.IsDeleted).Sum(s => s.Quantity);
+        var effectiveQuantity = activeStockSum > 0
+            ? activeStockSum
+            : (dto.Stock?.Quantity ?? 0);
         await ApplyStorageUsageAsync(effectiveQuantity, resolvedLocation);
         await _unitOfWork.Products.AddAsync(product);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService);
 
         var productDto = _mapper.Map<ProductDto>(product);
         NormalizeProductMediaPaths(productDto);
@@ -405,10 +417,13 @@ public class ProductService : IProductService
             ReplaceImagesAsync(product, dto.Images, dto.CoverImage),
             ReplaceContentBlocksAsync(product, dto.ContentBlocks));
 
-        var newStockQuantity = dto.Stock?.Quantity
-            ?? product.Stocks.Where(s => !s.IsDeleted).Sum(s => s.Quantity);
+        var activeStockSum = product.Stocks.Where(s => !s.IsDeleted).Sum(s => s.Quantity);
+        var newStockQuantity = activeStockSum > 0
+            ? activeStockSum
+            : (dto.Stock?.Quantity ?? 0);
         await ApplyStorageUsageAsync(newStockQuantity - oldStockQuantity, resolvedLocation);
         await _unitOfWork.SaveChangesAsync();
+        await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService);
 
         var productDto = _mapper.Map<ProductDto>(product);
         NormalizeProductMediaPaths(productDto);
@@ -422,6 +437,7 @@ public class ProductService : IProductService
         {
             await _unitOfWork.Products.DeleteAsync(product);
             await _unitOfWork.SaveChangesAsync();
+            await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService);
         }
     }
 

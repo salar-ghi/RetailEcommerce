@@ -1,0 +1,92 @@
+using Application.Configuration;
+using Application.Interfaces;
+using Domain.Entities;
+using Domain.Enums;
+
+namespace Application.Common;
+
+public static class ProductStockHelper
+{
+    public static string GetProductCacheKey(long productId) => $"product:{productId}";
+
+    public static string GetProductDetailCacheKey(long productId) => $"product:detail:{productId}";
+
+    public static int ResolveStockQuantity(
+        IEnumerable<ProductStock>? stocks,
+        IEnumerable<ProductInventoryBatch>? batches)
+    {
+        if (stocks != null)
+        {
+            var hasPositiveStock = false;
+            var stockSum = 0;
+
+            foreach (var stock in stocks)
+            {
+                if (!stock.IsDeleted && stock.Quantity > 0)
+                {
+                    hasPositiveStock = true;
+                    stockSum += stock.Quantity - stock.ReservedQuantity;
+                }
+            }
+
+            if (hasPositiveStock)
+            {
+                return stockSum;
+            }
+        }
+
+        if (batches == null)
+        {
+            return 0;
+        }
+
+        var batchSum = 0;
+        foreach (var batch in batches)
+        {
+            if (!batch.IsDeleted)
+            {
+                batchSum += batch.Quantity - batch.SoldQuantity;
+            }
+        }
+
+        return batchSum;
+    }
+
+    public static bool ComputeIsInStock(
+        ProductAvailability availability,
+        int stockQuantity,
+        IEnumerable<ProductInventoryBatch>? batches)
+    {
+        var hasStockTrackedBatches = batches?.Any(b => !b.IsDeleted && b.Quantity > 0) ?? false;
+        return ComputeIsInStock(availability, stockQuantity, hasStockTrackedBatches);
+    }
+
+    public static bool ComputeIsInStock(
+        ProductAvailability availability,
+        int stockQuantity,
+        bool hasStockTrackedBatches)
+    {
+        if (availability != ProductAvailability.Available)
+        {
+            return false;
+        }
+
+        return stockQuantity > 0 || !hasStockTrackedBatches;
+    }
+
+    public static async Task InvalidateProductCachesAsync(
+        long productId,
+        IHomeCacheService? homeCacheService,
+        IRedisCacheService? cacheService)
+    {
+        homeCacheService?.Invalidate();
+
+        if (cacheService == null)
+        {
+            return;
+        }
+
+        await cacheService.RemoveCachedDataAsync(GetProductCacheKey(productId));
+        await cacheService.RemoveCachedDataAsync(GetProductDetailCacheKey(productId));
+    }
+}

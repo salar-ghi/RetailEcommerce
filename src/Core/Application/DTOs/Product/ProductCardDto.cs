@@ -17,6 +17,7 @@ public sealed class ProductCardDto
     public decimal Rating { get; set; }
     public int ReviewCount { get; set; }
     public int StockQuantity { get; set; }
+    public bool IsInStock { get; set; }
     public string Availability { get; set; } = string.Empty;
     public bool IsNew { get; set; }
     public DateTime CreatedAt { get; set; }

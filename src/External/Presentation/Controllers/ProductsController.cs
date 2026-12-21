@@ -1,6 +1,7 @@
 
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
+using Microsoft.Extensions.Caching.Memory;
 using Presentation.Helpers;
 
 namespace Presentation.Controllers;
@@ -12,6 +13,15 @@ public class ProductController : ControllerBase
 {
     private const string ProductImageSubFolder = "images/products";
     private const long MaxUploadSizeBytes = 10 * 1024 * 1024;
+    private const string CreateProductIdempotencyCachePrefix = "idempotency:product:create:";
+    private static readonly TimeSpan CreateProductIdempotencyTtl = TimeSpan.FromMinutes(10);
+    private static readonly Dictionary<string, IdempotencyLockEntry> CreateProductLocks = new(StringComparer.Ordinal);
+
+    private sealed class IdempotencyLockEntry
+    {
+        public SemaphoreSlim Semaphore { get; } = new(1, 1);
+        public int RefCount { get; set; }
+    }
 
     private readonly IProductService _productService;
     private readonly ProductAttributeService _attributeService;
@@ -216,12 +226,73 @@ public class ProductController : ControllerBase
 
     [HttpPost("products")]
     [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
-    public async Task<IActionResult> CreateProduct(CreateProductRequest dto)
+    public async Task<IActionResult> CreateProduct(
+        CreateProductRequest dto,
+        [FromServices] IMemoryCache memoryCache,
+        CancellationToken cancellationToken = default)
+    {
+        var idempotencyKey = Request?.Headers["Idempotency-Key"].FirstOrDefault()?.Trim();
+        if (string.IsNullOrEmpty(idempotencyKey))
+        {
+            var createdWithoutKey = await CreateProductCoreAsync(dto);
+            return CreatedAtAction(nameof(GetProductById), new { id = createdWithoutKey.Id }, createdWithoutKey);
+        }
+
+        var cacheKey = $"{CreateProductIdempotencyCachePrefix}{idempotencyKey}";
+        if (memoryCache.TryGetValue<ProductDto>(cacheKey, out var cached) && cached != null)
+        {
+            return CreatedAtAction(nameof(GetProductById), new { id = cached.Id }, cached);
+        }
+
+        IdempotencyLockEntry lockEntry;
+        lock (CreateProductLocks)
+        {
+            if (!CreateProductLocks.TryGetValue(cacheKey, out lockEntry!))
+            {
+                lockEntry = new IdempotencyLockEntry();
+                CreateProductLocks[cacheKey] = lockEntry;
+            }
+            lockEntry.RefCount++;
+        }
+
+        var acquired = false;
+        try
+        {
+            await lockEntry.Semaphore.WaitAsync(cancellationToken);
+            acquired = true;
+
+            if (memoryCache.TryGetValue<ProductDto>(cacheKey, out cached) && cached != null)
+            {
+                return CreatedAtAction(nameof(GetProductById), new { id = cached.Id }, cached);
+            }
+
+            var created = await CreateProductCoreAsync(dto);
+            memoryCache.Set(cacheKey, created, CreateProductIdempotencyTtl);
+            return CreatedAtAction(nameof(GetProductById), new { id = created.Id }, created);
+        }
+        finally
+        {
+            if (acquired)
+            {
+                lockEntry.Semaphore.Release();
+            }
+
+            lock (CreateProductLocks)
+            {
+                lockEntry.RefCount--;
+                if (lockEntry.RefCount == 0)
+                {
+                    CreateProductLocks.Remove(cacheKey);
+                }
+            }
+        }
+    }
+
+    private async Task<ProductDto> CreateProductCoreAsync(CreateProductRequest dto)
     {
         var product = await _productService.AddProductAsync(dto);
         _homeCacheService.Invalidate();
-        var created = await _productService.GetProductDetailByIdAsync(product.Id);
-        return CreatedAtAction(nameof(GetProductById), new { id = product.Id }, created);
+        return await _productService.GetProductDetailByIdAsync(product.Id);
     }
 
     [HttpPut("products/{id}")]

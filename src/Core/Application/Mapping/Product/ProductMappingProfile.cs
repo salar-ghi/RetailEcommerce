@@ -11,9 +11,11 @@ public class ProductMappingProfile : IRegister
             .Map(d => d.LegacyStatus, s => s.Availability == ProductAvailability.Discontinued ? "discontinued" : s.IsActive ? "active" : null)
             .Map(d => d.Price, s => ProductPricingCalculator.ResolveDisplayPrice(s))
             .Map(d => d.PricingStrategy, s => ProductPricingCalculator.NormalizeStrategy(s.PricingStrategy))
-            .Map(d => d.StockQuantity, s => s.Stocks.Any(st => !st.IsDeleted)
-                ? s.Stocks.Where(st => !st.IsDeleted).Sum(st => st.Quantity - st.ReservedQuantity)
-                : s.Batches.Where(b => !b.IsDeleted).Sum(b => b.Quantity - b.SoldQuantity))
+            .Map(d => d.StockQuantity, s => ProductStockHelper.ResolveStockQuantity(s.Stocks, s.Batches))
+            .Map(d => d.IsInStock, s => ProductStockHelper.ComputeIsInStock(
+                s.Availability,
+                ProductStockHelper.ResolveStockQuantity(s.Stocks, s.Batches),
+                s.Batches))
             .Map(d => d.CategoryName, s => s.Category != null ? s.Category.Name : null)
             .Map(d => d.BrandName, s => s.Brand != null ? s.Brand.Name : null)
             .Map(d => d.SupplierId, s => s.Suppliers.Any() ? s.Suppliers.First().SupplierId : 0)
@@ -69,7 +71,9 @@ public class ProductMappingProfile : IRegister
         config.NewConfig<ProductAttribute, ProductAttributeDto>().TwoWays();
         config.NewConfig<ProductDimensions, ProductDimensionsDto>().TwoWays();
         config.NewConfig<ProductReview, ProductReviewDto>().TwoWays();
-        config.NewConfig<ProductStock, ProductStockDto>().TwoWays();
+        config.NewConfig<ProductStock, ProductStockDto>();
+        config.NewConfig<ProductStockDto, ProductStock>()
+            .Ignore(d => d.Product);
         config.NewConfig<ProductVariant, ProductVariantDto>().TwoWays();
         config.NewConfig<ProductImage, ProductImageDto>().TwoWays();
         config.NewConfig<ProductContentBlock, ProductContentBlockDto>()

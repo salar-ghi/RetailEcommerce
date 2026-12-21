@@ -19,6 +19,7 @@ public class ProductDto
     public int? ReorderLevel { get; set; }
     public decimal Price { get; set; }
     public int StockQuantity { get; set; }
+    public bool IsInStock { get; set; }
     public string CategoryName { get; set; }
     public string BrandName { get; set; }
     public string SupplierName { get; set; }
