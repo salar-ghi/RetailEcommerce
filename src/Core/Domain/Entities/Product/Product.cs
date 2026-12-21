@@ -10,6 +10,7 @@ public class Product : BaseModel<long>
     public ProductAvailability Availability { get; set; }
     public bool IsActive { get; set; }
     public bool IsTaxExempt { get; set; }
+    public bool HasExpirationDate { get; set; } = false;
     public int? SpaceId { get; set; }
     public int? ZoneId { get; set; }
     public int? ShelfId { get; set; }

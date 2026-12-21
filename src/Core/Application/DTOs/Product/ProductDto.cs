@@ -35,6 +35,7 @@ public class ProductDto
     public string? PricingStrategy { get; set; }
     public SalesUnitConfigDto? SalesUnit { get; set; }
     public string? IntroSummary { get; set; }
+    public bool HasExpirationDate { get; set; }
     public List<ProductContentBlockDto> ContentBlocks { get; set; } = new();
 }
 
@@ -150,6 +151,7 @@ public class CreateProductRequest
     public List<VariantDto>? Variants { get; set; }
 
     public string? PricingStrategy { get; set; }              // fifo | latest | average
+    public bool HasExpirationDate { get; set; } = false;
     public SalesUnitConfigDto? SalesUnit { get; set; }        // piece/weight/both mode
     public List<ProductContentBlockDto>? ContentBlocks { get; set; }
 }

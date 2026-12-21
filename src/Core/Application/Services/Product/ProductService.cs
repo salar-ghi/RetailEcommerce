@@ -389,6 +389,14 @@ public class ProductService : IProductService
         {
             ReplaceStock(product, dto.Stock, resolvedLocation);
         }
+
+        if (!product.HasExpirationDate)
+        {
+            foreach (var existingBatch in product.Batches)
+            {
+                existingBatch.ExpiryDate = null;
+            }
+        }
         ReplaceAttributes(product, dto.Attributes);
         ReplaceAttributeValues(product, dto.AttributeValues);
         ReplaceVariants(product, dto.Variants);
@@ -745,6 +753,7 @@ public class ProductService : IProductService
         product.CategoryId = dto.CategoryId;
         product.BrandId = dto.BrandId;
         product.IsActive = !string.Equals(dto.Status, "inactive", StringComparison.OrdinalIgnoreCase);
+        product.HasExpirationDate = dto.HasExpirationDate;
         product.PricingStrategy = ProductPricingCalculator.NormalizeStrategy(dto.PricingStrategy ?? product.PricingStrategy);
         product.SalesUnitMode = dto.SalesUnit?.Mode;
         product.SalesUnitWeightUnit = dto.SalesUnit?.WeightUnit;
@@ -902,7 +911,7 @@ public class ProductService : IProductService
                     Currency = string.IsNullOrWhiteSpace(price.Currency) ? "IRR" : price.Currency.Trim(),
                     PricingTier = string.IsNullOrWhiteSpace(price.PricingTier) ? "retail" : price.PricingTier.Trim(),
                     EffectiveDate = price.EffectiveDate == default ? now : price.EffectiveDate,
-                    ExpiryDate = price.ExpiryDate,
+                    ExpiryDate = product.HasExpirationDate ? price.ExpiryDate : null,
                     Quantity = price.Quantity,
                     SoldQuantity = price.SoldQuantity ?? 0,
                     Notes = price.Notes?.Trim() ?? string.Empty

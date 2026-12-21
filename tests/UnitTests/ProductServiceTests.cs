@@ -173,6 +173,63 @@ public class ProductServiceTests : IDisposable
         Assert.Equal(2, productInDb.ContentBlocks.Count);
     }
 
+    [Fact]
+    public async Task AddAndUpdateProduct_WhenHasExpirationDateIsFalse_ForcesBatchExpiryDateToNull()
+    {
+        var futureExpiry = DateTime.UtcNow.AddDays(15);
+
+        // 1) Create non-expiring product with an expiry date on the batch -> forced to null
+        var created = await _productService.AddProductAsync(new CreateProductRequest
+        {
+            Name = "E-Book License",
+            Description = "Digital product",
+            CategoryId = 1,
+            BrandId = 1,
+            HasExpirationDate = false,
+            Prices = new List<PriceDto>
+            {
+                new() { BatchNumber = "DIG-1", Amount = 100_000m, CostPrice = 50_000m, Quantity = 5, ExpiryDate = futureExpiry }
+            }
+        });
+
+        Assert.False(created.HasExpirationDate);
+        var createdBatch = await _dbContext.InventoryBatch.AsNoTracking().SingleAsync(b => b.ProductId == created.Id);
+        Assert.Null(createdBatch.ExpiryDate);
+
+        // 2) Enable expiration date with a batch expiry -> persisted
+        var enabled = await _productService.UpdateProductAsync(created.Id, new UpdateProductRequest
+        {
+            Name = "Perishable Coffee",
+            Description = "Fresh roast",
+            CategoryId = 1,
+            BrandId = 1,
+            HasExpirationDate = true,
+            Prices = new List<PriceDto>
+            {
+                new() { BatchNumber = "PER-1", Amount = 100_000m, CostPrice = 50_000m, Quantity = 5, ExpiryDate = futureExpiry }
+            }
+        });
+
+        Assert.True(enabled.HasExpirationDate);
+        var enabledBatch = await _dbContext.InventoryBatch.AsNoTracking().SingleAsync(b => b.ProductId == created.Id);
+        Assert.NotNull(enabledBatch.ExpiryDate);
+
+        // 3) Disable expiration date without re-sending Prices -> existing batch ExpiryDate cleared to null
+        var disabled = await _productService.UpdateProductAsync(created.Id, new UpdateProductRequest
+        {
+            Name = "Perishable Coffee",
+            Description = "Converted to non-expiring",
+            CategoryId = 1,
+            BrandId = 1,
+            HasExpirationDate = false,
+            Prices = null
+        });
+
+        Assert.False(disabled.HasExpirationDate);
+        var disabledBatch = await _dbContext.InventoryBatch.AsNoTracking().SingleAsync(b => b.ProductId == created.Id);
+        Assert.Null(disabledBatch.ExpiryDate);
+    }
+
     public void Dispose()
     {
         _dbContext.Database.EnsureDeleted();

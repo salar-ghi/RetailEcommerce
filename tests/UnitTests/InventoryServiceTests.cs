@@ -219,6 +219,68 @@ public class InventoryServiceTests : IDisposable
         Assert.Null(deletedSpace);
     }
 
+    [Fact]
+    public async Task GetExpiringInputsAsync_AndRegisterInputAsync_ExcludeNonExpiringAndNullExpiryProducts()
+    {
+        var expiringProduct = new Product { Id = 501, Name = "Milk", Description = "Dairy", StorageLocationNote = "", IsActive = true, HasExpirationDate = true };
+        var nonExpiringProduct = new Product { Id = 502, Name = "USB Drive", Description = "Hardware", StorageLocationNote = "", IsActive = true, HasExpirationDate = false };
+        var legacyNonExpiring = new Product { Id = 503, Name = "Software Key", Description = "Digital", StorageLocationNote = "", IsActive = true, HasExpirationDate = false };
+        _dbContext.Products.AddRange(expiringProduct, nonExpiringProduct, legacyNonExpiring);
+        await _dbContext.SaveChangesAsync();
+
+        var soon = DateTime.UtcNow.Date.AddDays(5);
+
+        await _inventoryService.RegisterInputAsync(new InventoryInputDto
+        {
+            ProductId = expiringProduct.Id,
+            Quantity = 10,
+            BatchNumber = "EXP-1",
+            SalePrice = 50_000m,
+            Currency = "IRR",
+            ExpiryDate = soon
+        });
+
+        // RegisterInputAsync must clear ExpiryDate for non-expiring products
+        var nonExpiringInput = await _inventoryService.RegisterInputAsync(new InventoryInputDto
+        {
+            ProductId = nonExpiringProduct.Id,
+            Quantity = 10,
+            BatchNumber = "NONEXP-1",
+            SalePrice = 50_000m,
+            Currency = "IRR",
+            ExpiryDate = soon
+        });
+        Assert.Null(nonExpiringInput.ExpiryDate);
+
+        // Simulate legacy dirty row: non-expiring product with a non-null ExpiryDate in DB
+        var dirtyBatch = new ProductInventoryBatch
+        {
+            ProductId = legacyNonExpiring.Id,
+            BatchNumber = "DIRTY-1",
+            Quantity = 5,
+            Currency = "IRR",
+            PricingTier = "retail",
+            Notes = "",
+            EffectiveDate = DateTime.UtcNow,
+            ExpiryDate = soon
+        };
+        _dbContext.InventoryBatch.Add(dirtyBatch);
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ProductStocks.Add(new ProductStock
+        {
+            ProductId = legacyNonExpiring.Id,
+            ProductInventoryBatchId = dirtyBatch.Id,
+            Quantity = 5,
+            RowVersion = new byte[] { 1 }
+        });
+        await _dbContext.SaveChangesAsync();
+
+        var expiring = (await _inventoryService.GetExpiringInputsAsync(30)).ToList();
+        var only = Assert.Single(expiring);
+        Assert.Equal(expiringProduct.Id, only.ProductId);
+        Assert.Equal("EXP-1", only.BatchNumber);
+    }
+
     public void Dispose()
     {
         _dbContext.Database.EnsureDeleted();

@@ -290,7 +290,7 @@ public class InventoryService : IInventoryService
                     : dto.Currency.Trim(),
                 PricingTier = pricingTier,
                 EffectiveDate = receivedDate,
-                ExpiryDate = dto.ExpiryDate,
+                ExpiryDate = product.HasExpirationDate ? dto.ExpiryDate : null,
                 Quantity = dto.Quantity,
                 SoldQuantity = 0,
                 Notes = dto.Notes?.Trim() ?? string.Empty,
@@ -410,7 +410,11 @@ public class InventoryService : IInventoryService
         var today = DateTime.UtcNow.Date;
         var until = today.AddDays(days);
         return await BuildInputsQuery()
-            .Where(s => s.ProductInventoryBatch.ExpiryDate.HasValue && s.ProductInventoryBatch.ExpiryDate.Value.Date >= today && s.ProductInventoryBatch.ExpiryDate.Value.Date <= until)
+            .Where(s => s.Product != null
+                        && s.Product.HasExpirationDate
+                        && s.ProductInventoryBatch.ExpiryDate.HasValue
+                        && s.ProductInventoryBatch.ExpiryDate.Value.Date >= today
+                        && s.ProductInventoryBatch.ExpiryDate.Value.Date <= until)
             .OrderBy(s => s.ProductInventoryBatch.ExpiryDate)
             .ThenBy(s => s.ProductInventoryBatch.EffectiveDate)
             .Select(s => MapInput(s))
