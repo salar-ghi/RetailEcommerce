@@ -54,6 +54,19 @@ public class UserActivityRepository : Repository<UserActivity, long>, IUserActiv
             .ToListAsync(cancellationToken);
     }
 
+    public async Task<IReadOnlyList<VisitorProfile>> GetVisitorProfilesByAnonymousIdsAsync(
+        IReadOnlyCollection<string> anonymousIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (anonymousIds == null || anonymousIds.Count == 0)
+            return Array.Empty<VisitorProfile>();
+
+        return await _context.Set<VisitorProfile>()
+            .AsNoTracking()
+            .Where(p => anonymousIds.Contains(p.AnonymousId))
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IReadOnlyList<DailyFunnelMetric>> GetDailyFunnelMetricsAsync(
         DateTime fromDateUtc,
         DateTime toDateUtc,

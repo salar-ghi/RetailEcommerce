@@ -23,6 +23,7 @@ public class AppDbContext : DbContext
     public DbSet<UserAddress> UserAddresses { get; set; }
     public DbSet<UserActivity> UserActivities { get; set; }
     public DbSet<UserAnonymousLink> UserAnonymousLinks { get; set; }
+    public DbSet<VisitorProfile> VisitorProfiles { get; set; }
     public DbSet<DailyFunnelMetric> DailyFunnelMetrics { get; set; }
     public DbSet<DailyProductMetric> DailyProductMetrics { get; set; }
     public DbSet<DailySearchMetric> DailySearchMetrics { get; set; }
@@ -118,6 +119,7 @@ public class AppDbContext : DbContext
         modelBuilder.ApplyConfiguration(new UserAddressConfiguration());
         modelBuilder.ApplyConfiguration(new UserActivityConfiguration());
         modelBuilder.ApplyConfiguration(new UserAnonymousLinkConfiguration());
+        modelBuilder.ApplyConfiguration(new VisitorProfileConfiguration());
         modelBuilder.ApplyConfiguration(new DailyFunnelMetricConfiguration());
         modelBuilder.ApplyConfiguration(new DailyProductMetricConfiguration());
         modelBuilder.ApplyConfiguration(new DailySearchMetricConfiguration());

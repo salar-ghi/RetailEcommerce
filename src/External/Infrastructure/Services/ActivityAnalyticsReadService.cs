@@ -40,36 +40,70 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
 
         return _cache.GetOrCreateAsync(cacheKey, async ct =>
         {
-            await using var db = await _dbContextFactory.CreateDbContextAsync(ct);
+            bool isSqlServer;
+            await using (var probeDb = await _dbContextFactory.CreateDbContextAsync(ct))
+            {
+                isSqlServer = probeDb.Database.IsSqlServer();
+            }
 
-            var funnel = await QueryFunnelAsync(db, start, end, ct);
-            var topProducts = await QueryProductsAsync(db, start, end, clampedTop, ct);
-            var introComparison = await QueryIntroComparisonAsync(db, start, end, ct);
-            var topSearches = await QuerySearchesAsync(db, start, end, clampedTop, zeroResultsOnly: false, ct);
-            var zeroResultSearches = await QuerySearchesAsync(db, start, end, clampedTop, zeroResultsOnly: true, ct);
-            var banners = await QueryBannersAsync(db, start, end, clampedTop, ct);
-            var webVitals = await QueryWebVitalsAsync(db, start, end, ct);
-            var campaigns = await QueryCampaignsAsync(db, start, end, ct);
-            var checkoutSteps = await QueryCheckoutStepsAsync(db, start, end, deviceType: null, ct);
-            var checkoutFriction = await QueryCheckoutFrictionAsync(db, start, end, deviceType: null, ct);
-            var filterGaps = await QueryFilterGapsAsync(db, start, end, clampedTop, zeroResultsOnly: true, ct);
+            // Cap parallel pooled DbContexts to 4 on SQL Server (sequential on single-connection SQLite test DBs).
+            using var gate = new SemaphoreSlim(isSqlServer ? 4 : 1);
+
+            async Task<T> RunWithPooledContextAsync<T>(Func<ActivityDbContext, CancellationToken, Task<T>> query)
+            {
+                await gate.WaitAsync(ct);
+                try
+                {
+                    await using var ctx = await _dbContextFactory.CreateDbContextAsync(ct);
+                    return await query(ctx, ct);
+                }
+                finally
+                {
+                    gate.Release();
+                }
+            }
+
+            var funnelTask = RunWithPooledContextAsync((db, token) => QueryFunnelAsync(db, start, end, token));
+            var topProductsTask = RunWithPooledContextAsync((db, token) => QueryProductsAsync(db, start, end, clampedTop, token));
+            var introComparisonTask = RunWithPooledContextAsync((db, token) => QueryIntroComparisonAsync(db, start, end, token));
+            var topSearchesTask = RunWithPooledContextAsync((db, token) => QuerySearchesAsync(db, start, end, clampedTop, zeroResultsOnly: false, token));
+            var zeroResultSearchesTask = RunWithPooledContextAsync((db, token) => QuerySearchesAsync(db, start, end, clampedTop, zeroResultsOnly: true, token));
+            var bannersTask = RunWithPooledContextAsync((db, token) => QueryBannersAsync(db, start, end, clampedTop, token));
+            var webVitalsTask = RunWithPooledContextAsync((db, token) => QueryWebVitalsAsync(db, start, end, token));
+            var campaignsTask = RunWithPooledContextAsync((db, token) => QueryCampaignsAsync(db, start, end, token));
+            var checkoutStepsTask = RunWithPooledContextAsync((db, token) => QueryCheckoutStepsAsync(db, start, end, deviceType: null, token));
+            var checkoutFrictionTask = RunWithPooledContextAsync((db, token) => QueryCheckoutFrictionAsync(db, start, end, deviceType: null, token));
+            var filterGapsTask = RunWithPooledContextAsync((db, token) => QueryFilterGapsAsync(db, start, end, clampedTop, zeroResultsOnly: true, token));
+
+            await Task.WhenAll(
+                funnelTask,
+                topProductsTask,
+                introComparisonTask,
+                topSearchesTask,
+                zeroResultSearchesTask,
+                bannersTask,
+                webVitalsTask,
+                campaignsTask,
+                checkoutStepsTask,
+                checkoutFrictionTask,
+                filterGapsTask);
 
             return new ActivityAnalyticsDashboardDto
             {
                 FromDateUtc = start,
                 ToDateUtc = end,
                 GeneratedAtUtc = DateTime.UtcNow,
-                Funnel = funnel,
-                TopProducts = topProducts,
-                IntroComparison = introComparison,
-                TopSearches = topSearches,
-                ZeroResultSearches = zeroResultSearches,
-                Banners = banners,
-                WebVitals = webVitals,
-                Campaigns = campaigns,
-                CheckoutSteps = checkoutSteps,
-                CheckoutFriction = checkoutFriction,
-                FilterGaps = filterGaps
+                Funnel = funnelTask.Result,
+                TopProducts = topProductsTask.Result,
+                IntroComparison = introComparisonTask.Result,
+                TopSearches = topSearchesTask.Result,
+                ZeroResultSearches = zeroResultSearchesTask.Result,
+                Banners = bannersTask.Result,
+                WebVitals = webVitalsTask.Result,
+                Campaigns = campaignsTask.Result,
+                CheckoutSteps = checkoutStepsTask.Result,
+                CheckoutFriction = checkoutFrictionTask.Result,
+                FilterGaps = filterGapsTask.Result
             };
         }, cancellationToken);
     }
@@ -279,7 +313,33 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
                 .Distinct(StringComparer.Ordinal)
                 .ToList();
 
+            var pageAnonIds = pagedRows
+                .Where(r => !string.IsNullOrWhiteSpace(r.AnonymousId))
+                .Select(r => r.AnonymousId!)
+                .Distinct(StringComparer.Ordinal)
+                .ToList();
+
             var userProfiles = await LoadUserProfilesAsync(pageUserIds, ct);
+
+            var visitorProfilesByAnon = new Dictionary<string, Domain.Entities.VisitorProfile>(StringComparer.Ordinal);
+            var visitorProfilesByUser = new Dictionary<string, Domain.Entities.VisitorProfile>(StringComparer.Ordinal);
+            if (pageAnonIds.Count > 0 || pageUserIds.Count > 0)
+            {
+                var vProfiles = await db.VisitorProfiles
+                    .AsNoTracking()
+                    .Where(p =>
+                        (pageAnonIds.Count > 0 && pageAnonIds.Contains(p.AnonymousId)) ||
+                        (pageUserIds.Count > 0 && p.LinkedUserId != null && pageUserIds.Contains(p.LinkedUserId)))
+                    .OrderByDescending(p => p.LastSeenAtUtc)
+                    .ToListAsync(ct);
+
+                foreach (var vp in vProfiles)
+                {
+                    visitorProfilesByAnon.TryAdd(vp.AnonymousId, vp);
+                    if (!string.IsNullOrWhiteSpace(vp.LinkedUserId))
+                        visitorProfilesByUser.TryAdd(vp.LinkedUserId, vp);
+                }
+            }
 
             var items = pagedRows.Select(r =>
             {
@@ -292,6 +352,12 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
                 if (!isAnon && !string.IsNullOrWhiteSpace(r.UserId))
                     userProfiles.TryGetValue(r.UserId, out profile);
 
+                Domain.Entities.VisitorProfile? visitorProfile = null;
+                if (!string.IsNullOrWhiteSpace(r.AnonymousId))
+                    visitorProfilesByAnon.TryGetValue(r.AnonymousId, out visitorProfile);
+                if (visitorProfile == null && !isAnon && !string.IsNullOrWhiteSpace(r.UserId))
+                    visitorProfilesByUser.TryGetValue(r.UserId, out visitorProfile);
+
                 var convPct = r.SessionCount > 0
                     ? Math.Round(100.0 * r.PurchaseCount / r.SessionCount, 2)
                     : 0d;
@@ -299,7 +365,7 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
                 return new UserBehaviorSummaryDto
                 {
                     UserId = displayId,
-                    AnonymousId = r.AnonymousId,
+                    AnonymousId = r.AnonymousId ?? visitorProfile?.AnonymousId,
                     IsAnonymous = isAnon,
                     FullName = profile?.FullName ?? (isAnon ? $"کاربر مهمان ({displayId[..Math.Min(10, displayId.Length)]})" : null),
                     Username = profile?.Username,
@@ -317,10 +383,19 @@ public sealed class ActivityAnalyticsReadService : IActivityAnalyticsReadService
                     PromoAttempts = r.PromoAttempts,
                     ConversionRatePct = convPct,
                     PrimaryDevice = string.IsNullOrWhiteSpace(r.PrimaryDevice) ? "unknown" : r.PrimaryDevice,
-                    LastUtmSource = r.LastUtmSource,
-                    LastUtmCampaign = r.LastUtmCampaign,
+                    LastUtmSource = r.LastUtmSource ?? visitorProfile?.LastUtmSource,
+                    LastUtmCampaign = r.LastUtmCampaign ?? visitorProfile?.LastUtmCampaign,
                     LastActiveAt = r.LastActiveAt,
-                    AvgLcpMs = r.LcpSampleCount > 0 ? Math.Round(r.LcpSumMs / r.LcpSampleCount, 0) : null
+                    AvgLcpMs = r.LcpSampleCount > 0 ? Math.Round(r.LcpSumMs / r.LcpSampleCount, 0) : null,
+                    LastIpAddress = visitorProfile?.LastIpAddress,
+                    LastIpMasked = visitorProfile?.LastIpMasked,
+                    UserAgentFamily = visitorProfile?.LastUserAgentFamily,
+                    Viewport = visitorProfile?.LastViewport,
+                    FirstReferrer = visitorProfile?.FirstReferrer,
+                    FirstLandingPath = visitorProfile?.FirstLandingPath,
+                    LastPath = visitorProfile?.LastPath,
+                    FirstSeenAt = visitorProfile?.FirstSeenAtUtc,
+                    IsStitchedFromAnonymous = !isAnon && (!string.IsNullOrWhiteSpace(r.AnonymousId) || visitorProfile != null)
                 };
             }).ToList();
 

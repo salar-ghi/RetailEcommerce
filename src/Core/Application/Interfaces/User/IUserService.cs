@@ -9,6 +9,7 @@ public interface IUserService
     Task RevokeRefreshTokenAsync(string refreshToken);
 
     Task<Result<string>> RegisterAsync(SignupDto dto);
+    Task<string?> FindUserIdByPhoneNumberAsync(string phoneNumber) => Task.FromResult<string?>(null);
     Task<AuthResult> AuthenticateAsync(LoginDto dto);
     Task<Result<string>> AddUserAsync(AddUserDto dto);
 

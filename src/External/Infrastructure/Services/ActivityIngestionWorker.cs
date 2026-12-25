@@ -13,8 +13,8 @@ namespace Infrastructure.Services;
 /// </summary>
 public sealed class ActivityIngestionWorker : BackgroundService
 {
-    public const int DefaultBatchSize = 250;
-    public const int DefaultFlushIntervalMs = 1500;
+    public const int DefaultBatchSize = 300;
+    public const int DefaultFlushIntervalMs = 5000;
 
     private readonly IActivityIngestionQueue _queue;
     private readonly IActivityBatchWriter _batchWriter;

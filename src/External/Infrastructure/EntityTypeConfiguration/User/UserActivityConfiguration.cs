@@ -75,6 +75,9 @@ public class UserActivityConfiguration : IEntityTypeConfiguration<UserActivity>
         builder.Property(x => x.IpAddress)
             .HasMaxLength(100);
 
+        builder.Property(x => x.IpMasked)
+            .HasMaxLength(64);
+
         builder.Property(x => x.IpHash)
             .HasMaxLength(64);
 

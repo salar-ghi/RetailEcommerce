@@ -112,7 +112,7 @@ builder.Services.AddRateLimiter(options =>
 
     options.AddPolicy("ActivityBatchPolicy", httpContext =>
     {
-        var remoteIp = httpContext.Connection.RemoteIpAddress?.ToString() ?? "unknown";
+        var remoteIp = Application.Common.ClientIpResolver.Resolve(httpContext) ?? "unknown";
         var sessionHeader = httpContext.Request.Headers["X-Activity-Session"].FirstOrDefault();
         var partitionKey = string.IsNullOrWhiteSpace(sessionHeader)
             ? remoteIp
@@ -200,8 +200,47 @@ builder.Services.Configure<ForwardedHeadersOptions>(options =>
     options.ForwardedHeaders =
         ForwardedHeaders.XForwardedFor |
         ForwardedHeaders.XForwardedProto;
+    options.ForwardLimit = builder.Configuration.GetValue<int?>("Networking:ForwardLimit") ?? 2;
 
-    options.KnownProxies.Add(IPAddress.Loopback);
+    var configuredProxies = builder.Configuration.GetSection("Networking:KnownProxies").Get<string[]>() ?? Array.Empty<string>();
+    var configuredNetworks = builder.Configuration.GetSection("Networking:KnownNetworks").Get<string[]>() ?? Array.Empty<string>();
+    var trustReverseProxyHeaders = builder.Configuration.GetValue<bool?>("Networking:TrustReverseProxyHeaders") ?? true;
+
+    var hasExplicitRules = false;
+    foreach (var proxyEntry in configuredProxies)
+    {
+        foreach (var token in proxyEntry.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (Application.Common.ClientIpResolver.TryParseIp(token, out var proxyIp))
+            {
+                options.KnownProxies.Add(proxyIp);
+                hasExplicitRules = true;
+            }
+        }
+    }
+
+    foreach (var networkEntry in configuredNetworks)
+    {
+        foreach (var token in networkEntry.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
+        {
+            if (System.Net.IPNetwork.TryParse(token, out var ipNetwork))
+            {
+                options.KnownIPNetworks.Add(ipNetwork);
+                hasExplicitRules = true;
+            }
+        }
+    }
+
+    if (trustReverseProxyHeaders && !hasExplicitRules)
+    {
+        // Clear default loopback-only restrictions inside Docker/Nginx/ArvanCloud/Cloudflare container deployments.
+        options.KnownProxies.Clear();
+        options.KnownIPNetworks.Clear();
+    }
+    else if (!options.KnownProxies.Contains(IPAddress.Loopback))
+    {
+        options.KnownProxies.Add(IPAddress.Loopback);
+    }
 });
 
 var jwtKey = builder.Configuration["Jwt:Key"];

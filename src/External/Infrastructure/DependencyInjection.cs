@@ -204,6 +204,8 @@ public static class DependencyInjection
         services.AddScoped<IProductUrlImportService, ProductUrlImportService>();
         services.AddSingleton<IActivityIngestionQueue>(_ =>
             new ActivityIngestionQueue(configuration.GetValue<int?>("ActivityTracking:QueueCapacity") ?? ActivityIngestionQueue.DefaultCapacity));
+        services.AddSingleton<IIdentityStitchQueue>(_ =>
+            new IdentityStitchQueue(configuration.GetValue<int?>("ActivityTracking:StitchQueueCapacity") ?? IdentityStitchQueue.DefaultCapacity));
         services.AddSingleton<IActivityAnalyticsCache, ActivityAnalyticsCache>();
         services.AddSingleton<IActivityBatchWriter, ActivityBatchWriter>();
         services.AddSingleton<IActivityRollupService, ActivityRollupService>();
@@ -225,6 +227,7 @@ public static class DependencyInjection
         services.AddHostedService<DatabaseSeederHostedService>();
         services.AddHostedService<ExpiredOrderReservationWorker>();
         services.AddHostedService<ActivityIngestionWorker>();
+        services.AddHostedService<IdentityStitchWorker>();
         services.AddHostedService<ActivityRollupWorker>();
         return services;
     }

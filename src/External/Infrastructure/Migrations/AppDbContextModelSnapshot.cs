@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225063000_AddOrderStatusChannelCreatedTimeIndex";
+    public override string LastMigrationId => "20261225083000_AddVisitorProfilesAndIpMasked";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -4999,6 +4999,10 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasMaxLength(64)
                     .HasColumnType("nvarchar(64)");
 
+                b.Property<string>("IpMasked")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
 
@@ -5342,6 +5346,110 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("RoleId");
 
                 b.ToTable("UserRoles");
+            });
+
+        modelBuilder.Entity("Domain.Entities.VisitorProfile", b =>
+            {
+                var id = b.Property<long>("Id")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bigint");
+
+                SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
+
+                b.Property<string>("AnonymousId")
+                    .IsRequired()
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("FirstLandingPath")
+                    .HasMaxLength(500)
+                    .HasColumnType("nvarchar(500)");
+
+                b.Property<string>("FirstReferrer")
+                    .HasMaxLength(500)
+                    .HasColumnType("nvarchar(500)");
+
+                b.Property<DateTime>("FirstSeenAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("FirstUtmCampaign")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.Property<string>("FirstUtmMedium")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("FirstUtmSource")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("LastDeviceType")
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)");
+
+                b.Property<string>("LastIpAddress")
+                    .HasMaxLength(45)
+                    .HasColumnType("nvarchar(45)");
+
+                b.Property<string>("LastIpMasked")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<string>("LastLanguage")
+                    .HasMaxLength(32)
+                    .HasColumnType("nvarchar(32)");
+
+                b.Property<string>("LastPath")
+                    .HasMaxLength(500)
+                    .HasColumnType("nvarchar(500)");
+
+                b.Property<DateTime>("LastSeenAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("LastTimezone")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<string>("LastUserAgentFamily")
+                    .HasMaxLength(64)
+                    .HasColumnType("nvarchar(64)");
+
+                b.Property<string>("LastUtmCampaign")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.Property<string>("LastUtmSource")
+                    .HasMaxLength(100)
+                    .HasColumnType("nvarchar(100)");
+
+                b.Property<string>("LastViewport")
+                    .HasMaxLength(32)
+                    .HasColumnType("nvarchar(32)");
+
+                b.Property<string>("LinkedUserId")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
+                b.Property<int>("TotalEvents")
+                    .HasColumnType("int");
+
+                b.Property<int>("TotalSessions")
+                    .HasColumnType("int");
+
+                b.HasKey("Id");
+
+                b.HasIndex("AnonymousId")
+                    .IsUnique()
+                    .HasDatabaseName("UX_VisitorProfiles_AnonymousId");
+
+                b.HasIndex("LastSeenAtUtc")
+                    .HasDatabaseName("IX_VisitorProfiles_LastSeenAtUtc");
+
+                b.HasIndex("LinkedUserId")
+                    .HasDatabaseName("IX_VisitorProfiles_LinkedUserId");
+
+                b.ToTable("VisitorProfiles");
             });
 
         modelBuilder.Entity("Domain.Entities.Warehouse", b =>

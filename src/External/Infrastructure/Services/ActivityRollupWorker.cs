@@ -17,12 +17,15 @@ public sealed class ActivityRollupWorker : BackgroundService
     public const int MinRollupIntervalMinutes = 15;
     public const int MaxRollupIntervalMinutes = 60;
     public const int DefaultRetentionDays = 90;
+    public const int DefaultIpRetentionDays = 30;
+    public static readonly TimeSpan DefaultStartupDelay = TimeSpan.FromMinutes(2);
 
     private readonly IActivityRollupService _rollupService;
     private readonly ILogger<ActivityRollupWorker> _logger;
     private readonly bool _enabled;
     private readonly TimeSpan _rollupInterval;
     private readonly int _retentionDays;
+    private readonly int _ipRetentionDays;
     private DateTime? _lastPurgeDateUtc;
     private bool _hasRolledYesterdayOnce;
 
@@ -42,6 +45,9 @@ public sealed class ActivityRollupWorker : BackgroundService
 
         var configuredRetention = configuration?.GetValue<int?>("ActivityTracking:RetentionDays") ?? DefaultRetentionDays;
         _retentionDays = configuredRetention <= 0 ? 0 : Math.Clamp(configuredRetention, 60, 365);
+
+        var configuredIpRetention = configuration?.GetValue<int?>("ActivityTracking:IpRetentionDays") ?? DefaultIpRetentionDays;
+        _ipRetentionDays = configuredIpRetention <= 0 ? 0 : Math.Clamp(configuredIpRetention, 1, 365);
     }
 
     public TimeSpan RollupInterval => _rollupInterval;
@@ -54,10 +60,10 @@ public sealed class ActivityRollupWorker : BackgroundService
             return;
         }
 
-        // Wait briefly after startup so DB seeding/migrations finish cleanly before first rollup.
+        // Startup jitter delay so rollups never compete with initial storefront traffic.
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+            await Task.Delay(DefaultStartupDelay, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {
@@ -90,15 +96,28 @@ public sealed class ActivityRollupWorker : BackgroundService
                 _hasRolledYesterdayOnce = true;
             }
 
-            // Run raw retention cleanup once per UTC day.
-            if (_retentionDays > 0 && _lastPurgeDateUtc != todayUtc)
+            // Run raw event retention and raw IP PII nulling once per UTC day.
+            if (_lastPurgeDateUtc != todayUtc)
             {
-                var purged = await _rollupService.PurgeExpiredRawEventsAsync(_retentionDays, 5000, stoppingToken);
-                _lastPurgeDateUtc = todayUtc;
-                if (purged > 0)
+                if (_ipRetentionDays > 0)
                 {
-                    _logger.LogInformation("Purged {Count} raw UserActivities older than {Days} days.", purged, _retentionDays);
+                    var nulledIps = await _rollupService.NullExpiredIpAddressesAsync(_ipRetentionDays, stoppingToken);
+                    if (nulledIps > 0)
+                    {
+                        _logger.LogInformation("Nulled raw IpAddress on {Count} UserActivities older than {Days} days.", nulledIps, _ipRetentionDays);
+                    }
                 }
+
+                if (_retentionDays > 0)
+                {
+                    var purged = await _rollupService.PurgeExpiredRawEventsAsync(_retentionDays, 5000, stoppingToken);
+                    if (purged > 0)
+                    {
+                        _logger.LogInformation("Purged {Count} raw UserActivities older than {Days} days.", purged, _retentionDays);
+                    }
+                }
+
+                _lastPurgeDateUtc = todayUtc;
             }
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)

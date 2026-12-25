@@ -48,11 +48,16 @@ public class UserActivityService : IUserActivityService
         // Whenever a valid JWT is present, override userId strictly from the server claim.
         var authenticatedUserId = ActivityEventNormalizer.Truncate(context.AuthenticatedUserId, 150);
 
-        var ipHash = ActivityEventNormalizer.ComputeDailyIpHash(context.RemoteIpAddress, receivedAtUtc, _ipHashSalt);
+        var ipAddress = ActivityEventNormalizer.NormalizeIpAddress(context.RemoteIpAddress);
+        var ipMasked = ActivityEventNormalizer.MaskIpAddress(ipAddress);
+        var ipHash = ActivityEventNormalizer.ComputeRollingIpHash(ipAddress, receivedAtUtc, _ipHashSalt);
         var uaFamily = ActivityEventNormalizer.ParseUserAgentFamily(context.UserAgent);
         var ctx = request.Context;
         var deviceType = ActivityEventNormalizer.NormalizeDeviceType(ctx?.DeviceType, context.UserAgent);
         var viewport = ActivityEventNormalizer.Truncate(ctx?.Viewport, 32);
+        var language = ActivityEventNormalizer.Truncate(ctx?.Language, 32);
+        var landingPath = ActivityEventNormalizer.Truncate(ctx?.LandingPath, 500);
+        var timezone = ActivityEventNormalizer.Truncate(ctx?.Timezone, 64);
         var referrer = ActivityEventNormalizer.Truncate(ctx?.Referrer, 500);
         var utmSource = ActivityEventNormalizer.Truncate(ctx?.UtmSource, 100);
         var utmMedium = ActivityEventNormalizer.Truncate(ctx?.UtmMedium, 100);
@@ -111,7 +116,12 @@ public class UserActivityService : IUserActivityService
                     ReceivedAtUtc: receivedAtUtc,
                     MetadataJson: ActivityEventNormalizer.SerializeMetadata(ev.Metadata),
                     Priority: ActivityEventNormalizer.ClassifyPriority(eventType),
-                    IsIdentityStitch: isIdentityStitch);
+                    IsIdentityStitch: isIdentityStitch,
+                    IpAddress: ipAddress,
+                    IpMasked: ipMasked,
+                    Language: language,
+                    LandingPath: landingPath,
+                    Timezone: timezone);
 
                 if (_ingestionQueue.TryEnqueue(record))
                     accepted++;
@@ -166,7 +176,12 @@ public class UserActivityService : IUserActivityService
                     ReceivedAtUtc: receivedAtUtc,
                     MetadataJson: ActivityEventNormalizer.SerializeMetadata(null, act.MetadataJson),
                     Priority: ActivityEventNormalizer.ClassifyPriority(eventType),
-                    IsIdentityStitch: isIdentityStitch);
+                    IsIdentityStitch: isIdentityStitch,
+                    IpAddress: ActivityEventNormalizer.NormalizeIpAddress(act.IpAddress) ?? ipAddress,
+                    IpMasked: ActivityEventNormalizer.MaskIpAddress(act.IpAddress) ?? ipMasked,
+                    Language: ActivityEventNormalizer.Truncate(act.Language ?? language, 32),
+                    LandingPath: ActivityEventNormalizer.Truncate(act.LandingPath ?? landingPath, 500),
+                    Timezone: ActivityEventNormalizer.Truncate(act.Timezone ?? timezone, 64));
 
                 if (_ingestionQueue.TryEnqueue(record))
                     accepted++;
@@ -232,7 +247,11 @@ public class UserActivityService : IUserActivityService
             UtmSource = ActivityEventNormalizer.Truncate(dto.UtmSource, 100),
             UtmMedium = ActivityEventNormalizer.Truncate(dto.UtmMedium, 100),
             UtmCampaign = ActivityEventNormalizer.Truncate(dto.UtmCampaign, 150),
-            IpHash = ActivityEventNormalizer.ComputeDailyIpHash(dto.IpAddress, now, _ipHashSalt),
+            IpAddress = ActivityEventNormalizer.NormalizeIpAddress(dto.IpAddress),
+            IpMasked = ActivityEventNormalizer.MaskIpAddress(dto.IpAddress),
+            IpHash = ActivityEventNormalizer.ComputeRollingIpHash(dto.IpAddress, now, _ipHashSalt),
+            Viewport = ActivityEventNormalizer.Truncate(dto.Viewport, 32),
+            Referrer = ActivityEventNormalizer.Truncate(dto.Referrer, 500),
             UserAgentFamily = ActivityEventNormalizer.ParseUserAgentFamily(dto.UserAgent),
             MetadataJson = ActivityEventNormalizer.SerializeMetadata(null, dto.MetadataJson),
             OccurredAtUtc = occurredAtUtc,
@@ -279,7 +298,11 @@ public class UserActivityService : IUserActivityService
                     UtmSource = ActivityEventNormalizer.Truncate(a.UtmSource, 100),
                     UtmMedium = ActivityEventNormalizer.Truncate(a.UtmMedium, 100),
                     UtmCampaign = ActivityEventNormalizer.Truncate(a.UtmCampaign, 150),
-                    IpHash = ActivityEventNormalizer.ComputeDailyIpHash(a.IpAddress, now, _ipHashSalt),
+                    IpAddress = ActivityEventNormalizer.NormalizeIpAddress(a.IpAddress),
+                    IpMasked = ActivityEventNormalizer.MaskIpAddress(a.IpAddress),
+                    IpHash = ActivityEventNormalizer.ComputeRollingIpHash(a.IpAddress, now, _ipHashSalt),
+                    Viewport = ActivityEventNormalizer.Truncate(a.Viewport, 32),
+                    Referrer = ActivityEventNormalizer.Truncate(a.Referrer, 500),
                     UserAgentFamily = ActivityEventNormalizer.ParseUserAgentFamily(a.UserAgent),
                     MetadataJson = ActivityEventNormalizer.SerializeMetadata(null, a.MetadataJson),
                     OccurredAtUtc = ActivityEventNormalizer.ClampOccurredAtUtc(a.OccurredAt, now),
@@ -326,11 +349,50 @@ public class UserActivityService : IUserActivityService
         };
 
         var totalCount = await _unitOfWork.UserActivities.GetActivitiesCountAsync(query, cancellationToken);
-        var items = await _unitOfWork.UserActivities.GetActivitiesAsync(query, cancellationToken);
+        var items = (await _unitOfWork.UserActivities.GetActivitiesAsync(query, cancellationToken)).ToList();
+        var mapped = _mapper.Map<List<UserActivityDto>>(items);
+
+        var anonIds = mapped
+            .Where(x => !string.IsNullOrWhiteSpace(x.AnonymousId))
+            .Select(x => x.AnonymousId!)
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
+
+        var profilesByAnon = new Dictionary<string, VisitorProfile>(StringComparer.Ordinal);
+        if (anonIds.Count > 0)
+        {
+            var profiles = await _unitOfWork.UserActivities.GetVisitorProfilesByAnonymousIdsAsync(anonIds, cancellationToken);
+            foreach (var p in profiles)
+            {
+                profilesByAnon[p.AnonymousId] = p;
+            }
+        }
+
+        foreach (var dto in mapped)
+        {
+            if (!string.IsNullOrWhiteSpace(dto.AnonymousId) && profilesByAnon.TryGetValue(dto.AnonymousId, out var profile))
+            {
+                dto.LastIpAddress = profile.LastIpAddress ?? dto.IpAddress;
+                dto.LastIpMasked = profile.LastIpMasked ?? dto.IpMasked;
+                dto.Viewport ??= profile.LastViewport;
+                dto.FirstReferrer = profile.FirstReferrer;
+                dto.FirstLandingPath = profile.FirstLandingPath;
+                dto.LastPath = profile.LastPath ?? dto.Path;
+                dto.FirstSeenAt = profile.FirstSeenAtUtc;
+                dto.IsStitchedFromAnonymous = !string.IsNullOrWhiteSpace(dto.UserId) || !string.IsNullOrWhiteSpace(profile.LinkedUserId);
+            }
+            else
+            {
+                dto.LastIpAddress = dto.IpAddress;
+                dto.LastIpMasked = dto.IpMasked;
+                dto.LastPath = dto.Path;
+                dto.IsStitchedFromAnonymous = !string.IsNullOrWhiteSpace(dto.UserId) && !string.IsNullOrWhiteSpace(dto.AnonymousId);
+            }
+        }
 
         return new PagedResultDto<UserActivityDto>
         {
-            Items = _mapper.Map<IReadOnlyList<UserActivityDto>>(items),
+            Items = mapped,
             TotalCount = totalCount,
             Page = query.Page,
             PageSize = query.PageSize

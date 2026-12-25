@@ -7,6 +7,7 @@ public class ActivitySessionContextDto
     public string? DeviceType { get; set; }
     public string? Viewport { get; set; }
     public string? Language { get; set; }
+    public string? Timezone { get; set; }
     public string? Referrer { get; set; }
     public string? LandingPath { get; set; }
     public string? UtmSource { get; set; }
@@ -286,6 +287,15 @@ public class UserBehaviorSummaryDto
     public string? LastUtmCampaign { get; set; }
     public DateTime? LastActiveAt { get; set; }
     public double? AvgLcpMs { get; set; }
+    public string? LastIpAddress { get; set; }
+    public string? LastIpMasked { get; set; }
+    public string? UserAgentFamily { get; set; }
+    public string? Viewport { get; set; }
+    public string? FirstReferrer { get; set; }
+    public string? FirstLandingPath { get; set; }
+    public string? LastPath { get; set; }
+    public DateTime? FirstSeenAt { get; set; }
+    public bool IsStitchedFromAnonymous { get; set; }
 }
 
 public class BehaviorGoalDto
@@ -372,6 +382,11 @@ public class TrackUserActivityDto
     public string? UtmMedium { get; set; }
     public string? UtmCampaign { get; set; }
     public string? IpAddress { get; set; }
+    public string? Viewport { get; set; }
+    public string? Referrer { get; set; }
+    public string? Language { get; set; }
+    public string? LandingPath { get; set; }
+    public string? Timezone { get; set; }
     public string? UserAgent { get; set; }
     public DateTime? OccurredAt { get; set; }
     public string? MetadataJson { get; set; }
@@ -403,6 +418,15 @@ public class UserActivityDto
     public string? UtmSource { get; set; }
     public string? UtmCampaign { get; set; }
     public string? IpAddress { get; set; }
+    public string? IpMasked { get; set; }
+    public string? LastIpAddress { get; set; }
+    public string? LastIpMasked { get; set; }
+    public string? Viewport { get; set; }
+    public string? FirstReferrer { get; set; }
+    public string? FirstLandingPath { get; set; }
+    public string? LastPath { get; set; }
+    public DateTime? FirstSeenAt { get; set; }
+    public bool IsStitchedFromAnonymous { get; set; }
     public string? UserAgent { get; set; }
     public string? UserAgentFamily { get; set; }
     public string? MetadataJson { get; set; }

@@ -98,17 +98,27 @@ public sealed class ActivityRollupService : IActivityRollupService
                 a.MetadataJson))
             .ToListAsync(cancellationToken);
 
-        var anonLinks = await db.UserAnonymousLinks
-            .AsNoTracking()
-            .OrderByDescending(l => l.LastSeenAtUtc)
-            .Select(l => new { l.AnonymousId, l.UserId })
-            .ToListAsync(cancellationToken);
+        var dayAnonIds = dayEvents
+            .Where(e => !string.IsNullOrWhiteSpace(e.AnonymousId))
+            .Select(e => e.AnonymousId!.Trim())
+            .Distinct(StringComparer.Ordinal)
+            .ToList();
 
         var anonToUserMap = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var link in anonLinks)
+        if (dayAnonIds.Count > 0)
         {
-            if (!string.IsNullOrWhiteSpace(link.AnonymousId) && !string.IsNullOrWhiteSpace(link.UserId))
-                anonToUserMap.TryAdd(link.AnonymousId.Trim(), link.UserId.Trim());
+            var anonLinks = await db.UserAnonymousLinks
+                .AsNoTracking()
+                .Where(l => dayAnonIds.Contains(l.AnonymousId))
+                .OrderByDescending(l => l.LastSeenAtUtc)
+                .Select(l => new { l.AnonymousId, l.UserId })
+                .ToListAsync(cancellationToken);
+
+            foreach (var link in anonLinks)
+            {
+                if (!string.IsNullOrWhiteSpace(link.AnonymousId) && !string.IsNullOrWhiteSpace(link.UserId))
+                    anonToUserMap.TryAdd(link.AnonymousId.Trim(), link.UserId.Trim());
+            }
         }
         foreach (var e in dayEvents.OrderByDescending(x => x.OccurredAtUtc))
         {
@@ -235,19 +245,20 @@ public sealed class ActivityRollupService : IActivityRollupService
         var pricingStrategyMetrics = BuildPricingStrategyMetrics(dayEvents, dayStart, now, enrichment, purchaseAttribution);
         var promoMetrics = BuildPromoMetrics(dayEvents, dayStart, now);
 
-        // Idempotently replace that UTC day's summary rows inside a single SaveChanges call.
-        db.DailyFunnelMetrics.RemoveRange(await db.DailyFunnelMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyProductMetrics.RemoveRange(await db.DailyProductMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailySearchMetrics.RemoveRange(await db.DailySearchMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyBannerMetrics.RemoveRange(await db.DailyBannerMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyWebVitals.RemoveRange(await db.DailyWebVitals.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyCampaignMetrics.RemoveRange(await db.DailyCampaignMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyUserMetrics.RemoveRange(await db.DailyUserMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyCheckoutStepMetrics.RemoveRange(await db.DailyCheckoutStepMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyCheckoutFrictionMetrics.RemoveRange(await db.DailyCheckoutFrictionMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyFilterGapMetrics.RemoveRange(await db.DailyFilterGapMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyPricingStrategyMetrics.RemoveRange(await db.DailyPricingStrategyMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
-        db.DailyPromoMetrics.RemoveRange(await db.DailyPromoMetrics.AsTracking().Where(x => x.MetricDateUtc == dayStart).ToListAsync(cancellationToken));
+        // Idempotently replace that UTC day's summary rows using set-based ExecuteDeleteAsync
+        // (avoids loading/deleting thousands of tracked rows over the WAN), then insert in 1 SaveChanges.
+        await db.DailyFunnelMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyProductMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailySearchMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyBannerMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyWebVitals.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyCampaignMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyUserMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyCheckoutStepMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyCheckoutFrictionMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyFilterGapMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyPricingStrategyMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
+        await db.DailyPromoMetrics.Where(x => x.MetricDateUtc == dayStart).ExecuteDeleteAsync(cancellationToken);
 
         if (funnelMetrics.Count > 0) await db.DailyFunnelMetrics.AddRangeAsync(funnelMetrics, cancellationToken);
         if (productMetrics.Count > 0) await db.DailyProductMetrics.AddRangeAsync(productMetrics, cancellationToken);
@@ -328,6 +339,21 @@ public sealed class ActivityRollupService : IActivityRollupService
         db.UserActivities.RemoveRange(oldRows);
         await db.SaveChangesAsync(cancellationToken);
         return oldRows.Count;
+    }
+
+    public async Task<int> NullExpiredIpAddressesAsync(int ipRetentionDays = 30, CancellationToken cancellationToken = default)
+    {
+        if (ipRetentionDays <= 0)
+            return 0;
+
+        var cutoffUtc = DateTime.UtcNow.Date.AddDays(-ipRetentionDays);
+        await using var db = await _dbContextFactory.CreateDbContextAsync(cancellationToken);
+
+        return await db.UserActivities
+            .Where(a => a.IpAddress != null && a.OccurredAtUtc < cutoffUtc)
+            .ExecuteUpdateAsync(
+                setters => setters.SetProperty(a => a.IpAddress, (string?)null),
+                cancellationToken);
     }
 
     private sealed record RawEventRow(

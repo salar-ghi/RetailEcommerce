@@ -13,6 +13,7 @@ public class ActivityDbContext : DbContext
 {
     public DbSet<UserActivity> UserActivities { get; set; } = null!;
     public DbSet<UserAnonymousLink> UserAnonymousLinks { get; set; } = null!;
+    public DbSet<VisitorProfile> VisitorProfiles { get; set; } = null!;
     public DbSet<DailyFunnelMetric> DailyFunnelMetrics { get; set; } = null!;
     public DbSet<DailyProductMetric> DailyProductMetrics { get; set; } = null!;
     public DbSet<DailySearchMetric> DailySearchMetrics { get; set; } = null!;
@@ -33,6 +34,7 @@ public class ActivityDbContext : DbContext
     {
         modelBuilder.ApplyConfiguration(new UserActivityConfiguration());
         modelBuilder.ApplyConfiguration(new UserAnonymousLinkConfiguration());
+        modelBuilder.ApplyConfiguration(new VisitorProfileConfiguration());
         modelBuilder.ApplyConfiguration(new DailyFunnelMetricConfiguration());
         modelBuilder.ApplyConfiguration(new DailyProductMetricConfiguration());
         modelBuilder.ApplyConfiguration(new DailySearchMetricConfiguration());

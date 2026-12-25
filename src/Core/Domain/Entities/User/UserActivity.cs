@@ -25,6 +25,7 @@ public class UserActivity : BaseModel<long>
     public string? Viewport { get; set; }
     public string? Referrer { get; set; }
     public string? IpAddress { get; set; }
+    public string? IpMasked { get; set; }
     public string? IpHash { get; set; }
     public string? UserAgent { get; set; }
     public string? UserAgentFamily { get; set; }

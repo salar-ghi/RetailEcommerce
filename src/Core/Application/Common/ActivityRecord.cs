@@ -48,4 +48,9 @@ public sealed record ActivityRecord(
     DateTime ReceivedAtUtc,
     string? MetadataJson,
     ActivityEventPriority Priority,
-    bool IsIdentityStitch);
+    bool IsIdentityStitch,
+    string? IpAddress = null,
+    string? IpMasked = null,
+    string? Language = null,
+    string? LandingPath = null,
+    string? Timezone = null);

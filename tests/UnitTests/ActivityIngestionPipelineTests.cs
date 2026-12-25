@@ -195,9 +195,11 @@ public class ActivityIngestionPipelineTests : IDisposable
         Assert.Equal(64, guestRecord.IpHash!.Length);
         Assert.DoesNotContain("203.0.113.10", guestRecord.IpHash);
 
-        // Same IP on next UTC day rotates to a different hash
-        var nextDayHash = ActivityEventNormalizer.ComputeDailyIpHash("203.0.113.10", receivedDay1.AddDays(1), "test-secret-salt");
-        Assert.NotEqual(guestRecord.IpHash, nextDayHash);
+        // Same IP stays correlatable across days in the same UTC month, then rotates next month.
+        var nextDayHash = ActivityEventNormalizer.ComputeRollingIpHash("203.0.113.10", receivedDay1.AddDays(1), "test-secret-salt");
+        Assert.Equal(guestRecord.IpHash, nextDayHash);
+        var nextMonthHash = ActivityEventNormalizer.ComputeRollingIpHash("203.0.113.10", receivedDay1.AddMonths(1), "test-secret-salt");
+        Assert.NotEqual(guestRecord.IpHash, nextMonthHash);
 
         // Act 2: Authenticated user (JWT claim "99" overrides client-sent "42")
         var authResult = service.EnqueueBatch(

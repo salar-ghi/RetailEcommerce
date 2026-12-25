@@ -27,6 +27,7 @@ public interface IActivityRollupService
 {
     Task<ActivityRollupRunResultDto> AggregateDateAsync(DateTime utcDate, CancellationToken cancellationToken = default);
     Task<int> PurgeExpiredRawEventsAsync(int retentionDays = 90, int batchSize = 5000, CancellationToken cancellationToken = default);
+    Task<int> NullExpiredIpAddressesAsync(int ipRetentionDays = 30, CancellationToken cancellationToken = default) => Task.FromResult(0);
 }
 
 /// <summary>

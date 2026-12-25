@@ -892,6 +892,15 @@ public class UserService : IUserService
         return Result<string>.Success("ثبت نام با موفقیت انجام شد");
     }
 
+    public async Task<string?> FindUserIdByPhoneNumberAsync(string phoneNumber)
+    {
+        if (string.IsNullOrWhiteSpace(phoneNumber))
+            return null;
+
+        var user = await _unitOfWork.Users.GetByAsync(u => u.PhoneNumber == phoneNumber.Trim());
+        return user?.Id;
+    }
+
     public async Task<AuthResult> AuthenticateAsync(LoginDto dto)
     {
         var user = await _unitOfWork.Users.GetByPhonenumberWithRolesAsync(dto.PhoneNumber);

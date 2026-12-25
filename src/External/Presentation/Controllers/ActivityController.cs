@@ -60,7 +60,7 @@ public class ActivityController : ControllerBase
 
         var context = new ActivityRequestContext(
             AuthenticatedUserId: ResolveAuthenticatedUserId(),
-            RemoteIpAddress: HttpContext.Connection.RemoteIpAddress?.ToString(),
+            RemoteIpAddress: ClientIpResolver.Resolve(HttpContext),
             UserAgent: HttpContext.Request.Headers.UserAgent.ToString(),
             ReceivedAtUtc: DateTime.UtcNow);
 
@@ -69,20 +69,63 @@ public class ActivityController : ControllerBase
     }
 
     /// <summary>
-    /// Record a single user action or interaction (legacy compatibility endpoint).
+    /// Record a single user action or interaction. Routes non-blockingly through the bounded
+    /// ingestion queue (202 Accepted) by default unless sync=true is explicitly requested.
     /// Overrides UserId from verified JWT claim when authenticated and clears untrusted client UserId for guests.
     /// </summary>
     [HttpPost("track")]
     [AllowAnonymous]
     [RequestSizeLimit(MaxSingleTrackBodyBytes)]
-    public async Task<ActionResult<UserActivityDto>> Track([FromBody] TrackUserActivityDto dto, CancellationToken cancellationToken)
+    public async Task<IActionResult> Track(
+        [FromBody] TrackUserActivityDto dto,
+        [FromQuery] bool sync = false,
+        CancellationToken cancellationToken = default)
     {
         if (dto == null || string.IsNullOrWhiteSpace(dto.Action))
             return BadRequest("Action is required.");
 
-        dto.UserId = ResolveAuthenticatedUserId();
-        dto.IpAddress = HttpContext.Connection.RemoteIpAddress?.ToString();
-        dto.UserAgent ??= HttpContext.Request.Headers.UserAgent.ToString();
+        var resolvedIp = ClientIpResolver.Resolve(HttpContext);
+        var userAgent = string.IsNullOrWhiteSpace(dto.UserAgent)
+            ? HttpContext.Request.Headers.UserAgent.ToString()
+            : dto.UserAgent;
+        var resolvedUserId = ResolveAuthenticatedUserId();
+
+        if (!sync)
+        {
+            var batchRequest = new ActivityBatchRequest
+            {
+                SessionId = dto.SessionId,
+                AnonymousId = dto.AnonymousId,
+                Platform = dto.Platform,
+                Context = new ActivitySessionContextDto
+                {
+                    DeviceType = dto.DeviceType,
+                    Viewport = dto.Viewport,
+                    Language = dto.Language,
+                    Referrer = dto.Referrer,
+                    LandingPath = dto.LandingPath,
+                    Timezone = dto.Timezone,
+                    UtmSource = dto.UtmSource,
+                    UtmMedium = dto.UtmMedium,
+                    UtmCampaign = dto.UtmCampaign
+                },
+                Activities = new List<TrackUserActivityDto> { dto }
+            };
+
+            var accepted = _activityService.EnqueueBatch(
+                batchRequest,
+                new ActivityRequestContext(
+                    AuthenticatedUserId: resolvedUserId,
+                    RemoteIpAddress: resolvedIp,
+                    UserAgent: userAgent,
+                    ReceivedAtUtc: DateTime.UtcNow));
+
+            return Accepted(accepted);
+        }
+
+        dto.UserId = resolvedUserId;
+        dto.IpAddress = resolvedIp;
+        dto.UserAgent = userAgent;
         dto.Path ??= HttpContext.Request.Path;
 
         var result = await _activityService.TrackActivityAsync(dto, cancellationToken);
@@ -240,7 +283,52 @@ public class ActivityController : ControllerBase
     {
         var result = await _analyticsReadService.GetUsersSummaryAsync(
             fromDate, toDate, page, pageSize, segment, search, deviceType, cancellationToken);
-        return Ok(result);
+
+        if (IsPrivilegedIpViewer())
+            return Ok(result);
+
+        // Return shallow copies with raw LastIpAddress stripped so shared cache stays intact.
+        return Ok(new PagedResultDto<UserBehaviorSummaryDto>
+        {
+            TotalCount = result.TotalCount,
+            Page = result.Page,
+            PageSize = result.PageSize,
+            Items = result.Items.Select(item => new UserBehaviorSummaryDto
+            {
+                UserId = item.UserId,
+                AnonymousId = item.AnonymousId,
+                IsAnonymous = item.IsAnonymous,
+                FullName = item.FullName,
+                Username = item.Username,
+                PhoneNumber = item.PhoneNumber,
+                SessionCount = item.SessionCount,
+                TotalEvents = item.TotalEvents,
+                ProductImpressions = item.ProductImpressions,
+                ProductViews = item.ProductViews,
+                AddToCartCount = item.AddToCartCount,
+                CheckoutStartCount = item.CheckoutStartCount,
+                PurchaseCount = item.PurchaseCount,
+                TotalRevenue = item.TotalRevenue,
+                ZeroResultSearches = item.ZeroResultSearches,
+                CheckoutFrictionCount = item.CheckoutFrictionCount,
+                PromoAttempts = item.PromoAttempts,
+                ConversionRatePct = item.ConversionRatePct,
+                PrimaryDevice = item.PrimaryDevice,
+                LastUtmSource = item.LastUtmSource,
+                LastUtmCampaign = item.LastUtmCampaign,
+                LastActiveAt = item.LastActiveAt,
+                AvgLcpMs = item.AvgLcpMs,
+                LastIpAddress = null,
+                LastIpMasked = item.LastIpMasked,
+                UserAgentFamily = item.UserAgentFamily,
+                Viewport = item.Viewport,
+                FirstReferrer = item.FirstReferrer,
+                FirstLandingPath = item.FirstLandingPath,
+                LastPath = item.LastPath,
+                FirstSeenAt = item.FirstSeenAt,
+                IsStitchedFromAnonymous = item.IsStitchedFromAnonymous
+            }).ToList()
+        });
     }
 
     // ==================== KPI GOALS (SERVER-PERSISTED FOR STORE-PANEL) ====================
@@ -284,6 +372,14 @@ public class ActivityController : ControllerBase
     public async Task<ActionResult<PagedResultDto<UserActivityDto>>> GetActivities([FromQuery] UserActivityFilterDto filter, CancellationToken cancellationToken)
     {
         var result = await _activityService.GetActivitiesAsync(filter, cancellationToken);
+        if (!IsPrivilegedIpViewer())
+        {
+            foreach (var item in result.Items)
+            {
+                item.IpAddress = null;
+                item.LastIpAddress = null;
+            }
+        }
         return Ok(result);
     }
 
@@ -322,6 +418,11 @@ public class ActivityController : ControllerBase
     public ActionResult<ActivityIngestionStatsDto> GetIngestionStats()
     {
         return Ok(_activityService.GetIngestionStats());
+    }
+
+    private bool IsPrivilegedIpViewer()
+    {
+        return User?.IsInRole("Admin") == true || User?.IsInRole("Manager") == true;
     }
 
     private string? ResolveAuthenticatedUserId()

@@ -183,21 +183,77 @@ public static class ActivityEventNormalizer
     }
 
     /// <summary>
-    /// Computes a privacy-safe daily salted SHA-256 hash of the client IP.
-    /// Rotates automatically every UTC day so raw IP PII is never persisted while
-    /// still enabling same-day bot/fraud velocity detection.
+    /// Normalizes a resolved client IP address (unwrapping IPv4-mapped IPv6 and truncating to 45 chars).
     /// </summary>
-    public static string? ComputeDailyIpHash(string? ipAddress, DateTime utcNow, string saltSecret)
+    public static string? NormalizeIpAddress(string? ipAddress)
     {
         if (string.IsNullOrWhiteSpace(ipAddress))
             return null;
 
-        var normalizedIp = ipAddress.Trim();
-        var dayBucket = (utcNow.Kind == DateTimeKind.Utc ? utcNow : utcNow.ToUniversalTime()).ToString("yyyy-MM-dd");
-        var material = $"{dayBucket}:{saltSecret}:{normalizedIp}";
+        if (ClientIpResolver.TryParseIp(ipAddress, out var parsed))
+        {
+            var text = parsed.ToString();
+            return text.Length <= ClientIpResolver.MaxIpLength ? text : text[..ClientIpResolver.MaxIpLength];
+        }
+
+        return Truncate(ipAddress, ClientIpResolver.MaxIpLength);
+    }
+
+    /// <summary>
+    /// Produces a privacy-safe masked representation of an IP address:
+    /// IPv4 a.b.c.d -> a.b.c.x; IPv6 -> /48 prefix (e.g., 2001:db8:85a3::/48).
+    /// </summary>
+    public static string? MaskIpAddress(string? ipAddress)
+    {
+        if (string.IsNullOrWhiteSpace(ipAddress))
+            return null;
+
+        if (!ClientIpResolver.TryParseIp(ipAddress, out var parsed))
+            return null;
+
+        if (parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetwork)
+        {
+            var bytes = parsed.GetAddressBytes();
+            return $"{bytes[0]}.{bytes[1]}.{bytes[2]}.x";
+        }
+
+        if (parsed.AddressFamily == System.Net.Sockets.AddressFamily.InterNetworkV6)
+        {
+            var bytes = parsed.GetAddressBytes();
+            var h1 = ((bytes[0] << 8) | bytes[1]).ToString("x");
+            var h2 = ((bytes[2] << 8) | bytes[3]).ToString("x");
+            var h3 = ((bytes[4] << 8) | bytes[5]).ToString("x");
+            return $"{h1}:{h2}:{h3}::/48";
+        }
+
+        return null;
+    }
+
+    /// <summary>
+    /// Computes a privacy-safe 30-day rolling (monthly bucket yyyy-MM) salted SHA-256 hash
+    /// of the client IP so repeat anonymous visits remain correlatable across days while
+    /// rotating automatically each UTC month.
+    /// </summary>
+    public static string? ComputeRollingIpHash(string? ipAddress, DateTime utcNow, string saltSecret)
+    {
+        if (string.IsNullOrWhiteSpace(ipAddress))
+            return null;
+
+        var normalizedIp = NormalizeIpAddress(ipAddress);
+        if (string.IsNullOrWhiteSpace(normalizedIp))
+            return null;
+
+        var monthBucket = (utcNow.Kind == DateTimeKind.Utc ? utcNow : utcNow.ToUniversalTime()).ToString("yyyy-MM");
+        var material = $"{monthBucket}:{saltSecret}:{normalizedIp}";
         var hashBytes = SHA256.HashData(Encoding.UTF8.GetBytes(material));
         return Convert.ToHexString(hashBytes).ToLowerInvariant();
     }
+
+    /// <summary>
+    /// Backward-compatible wrapper delegating to the 30-day rolling month-bucket IP hash.
+    /// </summary>
+    public static string? ComputeDailyIpHash(string? ipAddress, DateTime utcNow, string saltSecret)
+        => ComputeRollingIpHash(ipAddress, utcNow, saltSecret);
 
     public static string ParseUserAgentFamily(string? userAgent)
     {

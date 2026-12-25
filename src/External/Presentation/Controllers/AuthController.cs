@@ -15,15 +15,18 @@ public class AuthController : ControllerBase
     private readonly IUserService _userService;
     private readonly IJwtTokenGenerator _jwtTokenGenerator;
     private readonly JwtSettings _jwtSettings;
+    private readonly IIdentityStitchQueue? _identityStitchQueue;
 
     public AuthController(
         IUserService userService,
         IJwtTokenGenerator jwtTokenGenerator,
-        IOptions<JwtSettings>? jwtSettings = null)
+        IOptions<JwtSettings>? jwtSettings = null,
+        IIdentityStitchQueue? identityStitchQueue = null)
     {
         _userService = userService;
         _jwtTokenGenerator = jwtTokenGenerator;
         _jwtSettings = jwtSettings?.Value ?? new JwtSettings();
+        _identityStitchQueue = identityStitchQueue;
     }
 
     [HttpPost("signup")]
@@ -40,6 +43,16 @@ public class AuthController : ControllerBase
                 TraceId = HttpContext.TraceIdentifier,
                 Path = HttpContext.Request.Path
             });
+        }
+
+        var anonId = ResolveAnonymousId(model.AnonymousId);
+        if (!string.IsNullOrWhiteSpace(anonId) && _identityStitchQueue != null)
+        {
+            var createdUserId = await _userService.FindUserIdByPhoneNumberAsync(model.PhoneNumber);
+            if (!string.IsNullOrWhiteSpace(createdUserId))
+            {
+                _identityStitchQueue.TryEnqueue(new IdentityStitchJob(anonId, createdUserId, DateTime.UtcNow));
+            }
         }
 
         return Ok(ApiResponse<object>.Ok(new { result.Value }, "Signup completed successfully.", HttpContext.TraceIdentifier));
@@ -62,6 +75,7 @@ public class AuthController : ControllerBase
         }
 
         AppendRefreshTokenCookie(result.RefreshToken);
+        EnqueueStitchIfPresent(model?.AnonymousId, result.User?.Id);
 
         return Ok(ApiResponse<object>.Ok(
             new { Token = result.JwtToken, RefreshToken = result.RefreshToken, User = result.User },
@@ -105,6 +119,7 @@ public class AuthController : ControllerBase
         var newToken = _jwtTokenGenerator.GenerateJwtToken(user);
         var newRefreshToken = await _userService.GenerateRefreshTokenAsync(user);
         AppendRefreshTokenCookie(newRefreshToken);
+        EnqueueStitchIfPresent(null, user.Id);
         var userDto = _userService.MapUserDto(user);
 
         return Ok(ApiResponse<object>.Ok(
@@ -176,6 +191,25 @@ public class AuthController : ControllerBase
 
         DeleteRefreshTokenCookie();
         return Ok(ApiResponse<object>.Ok(null, "Logged out successfully.", HttpContext.TraceIdentifier));
+    }
+
+    private string? ResolveAnonymousId(string? bodyAnonymousId)
+    {
+        var headerAnonId = Request?.Headers["X-Anonymous-Id"].FirstOrDefault();
+        var candidate = !string.IsNullOrWhiteSpace(headerAnonId) ? headerAnonId : bodyAnonymousId;
+        return string.IsNullOrWhiteSpace(candidate) ? null : candidate.Trim();
+    }
+
+    private void EnqueueStitchIfPresent(string? bodyAnonymousId, string? userId)
+    {
+        if (_identityStitchQueue == null || string.IsNullOrWhiteSpace(userId))
+            return;
+
+        var anonId = ResolveAnonymousId(bodyAnonymousId);
+        if (!string.IsNullOrWhiteSpace(anonId))
+        {
+            _identityStitchQueue.TryEnqueue(new IdentityStitchJob(anonId, userId, DateTime.UtcNow));
+        }
     }
 
     private CookieOptions BuildRefreshCookieOptions(DateTimeOffset? expires = null) =>
