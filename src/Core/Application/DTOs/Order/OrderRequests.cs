@@ -40,6 +40,7 @@ public sealed class CreateStorefrontOrderRequest
     public string? PromotionCode { get; set; }
     public string? DiscountCode { get; set; }
     public decimal TaxRate { get; set; }
+    public string? ShippingMethod { get; set; }
     public decimal ShippingAmount { get; set; }
 }
 

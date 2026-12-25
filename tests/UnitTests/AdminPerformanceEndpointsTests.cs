@@ -668,7 +668,7 @@ public class AdminPerformanceEndpointsTests : IDisposable
             : new List<ProductStock>(),
         Reviews = new List<ProductReview>
         {
-            new() { UserId = reviewerUserId, Rating = rating, Comment = "ok", IsApproved = true }
+            new() { UserId = reviewerUserId, ReviewerName = "Reviewer", Rating = rating, Comment = "ok", IsApproved = true, Status = ProductReviewStatus.Approved }
         }
     };
 

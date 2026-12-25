@@ -257,10 +257,10 @@ public static class ProductCardQueryHelper
 
             "rating" or "rating_desc" => query
                 .OrderByDescending(p => p.Reviews
-                    .Where(r => !r.IsDeleted)
+                    .Where(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved)
                     .Select(r => (double?)r.Rating)
                     .Average() ?? 0.0)
-                .ThenByDescending(p => p.Reviews.Count(r => !r.IsDeleted))
+                .ThenByDescending(p => p.Reviews.Count(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved))
                 .ThenByDescending(p => p.Id),
 
             _ => query
@@ -327,10 +327,10 @@ public static class ProductCardQueryHelper
                     })
                     .ToList(),
                 Rating = p.Reviews
-                    .Where(r => !r.IsDeleted)
+                    .Where(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved)
                     .Select(r => (decimal?)r.Rating)
                     .Average() ?? 0m,
-                ReviewCount = p.Reviews.Count(r => !r.IsDeleted),
+                ReviewCount = p.Reviews.Count(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved),
                 StockQuantity = p.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
                     ? (p.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
                     : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
@@ -512,10 +512,10 @@ public static class ProductCardQueryHelper
                         .FirstOrDefault()
                     : null,
                 Rating = p.Reviews
-                    .Where(r => !r.IsDeleted)
+                    .Where(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved)
                     .Select(r => (decimal?)r.Rating)
                     .Average() ?? 0m,
-                ReviewCount = p.Reviews.Count(r => !r.IsDeleted),
+                ReviewCount = p.Reviews.Count(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved),
                 StockQuantity = p.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
                     ? (p.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
                     : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),

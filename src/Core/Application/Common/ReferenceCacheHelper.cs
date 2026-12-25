@@ -14,6 +14,7 @@ public static class ReferenceCacheKeys
     public const string CategoriesDetails = "ref:categories:details";
     public const string CategoriesLookup = "ref:categories:lookup";
     public const string CategoriesWithCounts = "ref:categories:with-counts";
+    public const string CategoriesTree = "ref:categories:tree";
     public static string CategoryById(int id) => $"ref:categories:id:{id}";
 
     public const string BrandsAll = "ref:brands:all";
@@ -150,12 +151,13 @@ public static class ReferenceCacheHelper
         IRedisCacheService? redisCache,
         int? categoryId = null)
     {
-        var keys = new List<string>(6)
+        var keys = new List<string>(8)
         {
             ReferenceCacheKeys.CategoriesAll,
             ReferenceCacheKeys.CategoriesDetails,
             ReferenceCacheKeys.CategoriesLookup,
             ReferenceCacheKeys.CategoriesWithCounts,
+            ReferenceCacheKeys.CategoriesTree,
             ReferenceCacheKeys.BrandsAll
         };
 
@@ -176,7 +178,8 @@ public static class ReferenceCacheHelper
             memoryCache,
             redisCache,
             ReferenceCacheKeys.CategoriesWithCounts,
-            ReferenceCacheKeys.CategoriesDetails);
+            ReferenceCacheKeys.CategoriesDetails,
+            ReferenceCacheKeys.CategoriesTree);
     }
 
     public static Task InvalidateBrandsAsync(

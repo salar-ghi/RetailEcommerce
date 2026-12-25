@@ -467,35 +467,157 @@ public class ProductController : ControllerBase
         return Ok(dimensions);
     }
 
-    // ProductReview CRUD Operations
+    // ProductReview Moderation & Storefront Operations
     [AllowAnonymous]
+    [HttpGet("{productId:long}/reviews")]
+    [HttpGet("/api/products/{productId:long}/reviews")]
+    public async Task<IActionResult> GetApprovedProductReviews(
+        long productId,
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 10,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _reviewService.GetApprovedReviewsPagedAsync(productId, page, pageSize, cancellationToken);
+        return Ok(result);
+    }
+
+    [Authorize]
+    [HttpPost("{productId:long}/reviews")]
+    [HttpPost("/api/products/{productId:long}/reviews")]
+    public async Task<IActionResult> SubmitCustomerReviewForProduct(
+        long productId,
+        [FromBody] CreateProductReviewRequest? request,
+        CancellationToken cancellationToken = default)
+    {
+        return await SubmitCustomerReviewCoreAsync(productId, request, cancellationToken);
+    }
+
+    [Authorize]
+    [HttpPost("reviews")]
+    [HttpPost("/api/products/reviews")]
+    public async Task<IActionResult> AddReview(
+        [FromBody] CreateProductReviewRequest? request,
+        CancellationToken cancellationToken = default)
+    {
+        return await SubmitCustomerReviewCoreAsync(request?.ProductId ?? 0, request, cancellationToken);
+    }
+
+    private async Task<IActionResult> SubmitCustomerReviewCoreAsync(
+        long productId,
+        CreateProductReviewRequest? request,
+        CancellationToken cancellationToken)
+    {
+        var userId = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                     ?? User?.FindFirst("sub")?.Value;
+        if (string.IsNullOrWhiteSpace(userId))
+        {
+            return Unauthorized(new { message = "احراز هویت برای ثبت دیدگاه الزامی است." });
+        }
+
+        if (request == null)
+        {
+            return BadRequest(new { message = "اطلاعات دیدگاه الزامی است." });
+        }
+
+        var claimName = User?.FindFirst(System.Security.Claims.ClaimTypes.Name)?.Value
+                        ?? User?.FindFirst("name")?.Value;
+
+        try
+        {
+            var result = await _reviewService.SubmitCustomerReviewAsync(
+                productId,
+                userId,
+                claimName,
+                request,
+                cancellationToken);
+
+            return StatusCode(StatusCodes.Status201Created, new
+            {
+                review = result.Review,
+                isUpdated = result.IsUpdated,
+                message = result.Message
+            });
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (InvalidOperationException ex)
+        {
+            return Conflict(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
+    [HttpGet("reviews/admin")]
+    [HttpGet("/api/products/reviews/admin")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
+    public async Task<IActionResult> GetAdminReviews(
+        [FromQuery] string? status = "Pending",
+        [FromQuery] int page = 1,
+        [FromQuery] int pageSize = 20,
+        [FromQuery] string? search = null,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _reviewService.GetAdminReviewsPagedAsync(status, search, page, pageSize, cancellationToken);
+        return Ok(result);
+    }
+
+    [HttpPatch("reviews/{id:long}/moderate")]
+    [HttpPatch("/api/products/reviews/{id:long}/moderate")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
+    public async Task<IActionResult> ModerateReview(
+        long id,
+        [FromBody] ModerateReviewRequest? request,
+        CancellationToken cancellationToken = default)
+    {
+        if (request == null)
+        {
+            return BadRequest(new { message = "اطلاعات بررسی دیدگاه الزامی است." });
+        }
+
+        var moderatorUserId = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                              ?? User?.FindFirst("sub")?.Value
+                              ?? string.Empty;
+
+        try
+        {
+            var moderated = await _reviewService.ModerateReviewAsync(id, request, moderatorUserId, cancellationToken);
+            _homeCacheService.Invalidate();
+            return Ok(moderated);
+        }
+        catch (KeyNotFoundException ex)
+        {
+            return NotFound(new { message = ex.Message });
+        }
+        catch (ArgumentException ex)
+        {
+            return BadRequest(new { message = ex.Message });
+        }
+    }
+
     [HttpGet("reviews")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> GetAllReviews()
     {
         var reviews = await _reviewService.GetAllReviewsAsync();
         return Ok(reviews);
     }
 
-    [AllowAnonymous]
-    [HttpGet("reviews/{id}")]
-    public async Task<IActionResult> GetReviewById(int id)
+    [HttpGet("reviews/{id:long}")]
+    [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
+    public async Task<IActionResult> GetReviewById(long id)
     {
         var review = await _reviewService.GetReviewByIdAsync(id);
         return Ok(review);
     }
 
-    [HttpPost("reviews")]
-    [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
-    public async Task<IActionResult> AddReview(ProductReviewDto reviewDto)
-    {
-        await _reviewService.AddReviewAsync(reviewDto);
-        _homeCacheService.Invalidate();
-        return CreatedAtAction(nameof(GetReviewById), new { id = reviewDto.Id }, reviewDto);
-    }
-
-    [HttpPut("reviews/{id}")]
+    [HttpPut("reviews/{id:long}")]
     [RequirePermission(PermissionCatalog.CatalogProductsUpdate, PermissionCatalog.CatalogProductsWrite)]
-    public async Task<IActionResult> UpdateReview(int id, ProductReviewDto reviewDto)
+    public async Task<IActionResult> UpdateReview(long id, ProductReviewDto reviewDto)
     {
         if (id != reviewDto.Id) return BadRequest();
         await _reviewService.UpdateReviewAsync(reviewDto);
@@ -503,18 +625,20 @@ public class ProductController : ControllerBase
         return NoContent();
     }
 
-    [HttpDelete("reviews/{id}")]
+    [HttpDelete("reviews/{id:long}")]
+    [HttpDelete("/api/products/reviews/{id:long}")]
     [RequirePermission(PermissionCatalog.CatalogProductsDelete, PermissionCatalog.CatalogProductsWrite)]
-    public async Task<IActionResult> DeleteReview(int id)
+    public async Task<IActionResult> DeleteReview(long id)
     {
         await _reviewService.DeleteReviewAsync(id);
         _homeCacheService.Invalidate();
         return NoContent();
     }
 
-    // ProductReview Search Operations
+    // ProductReview Search Operations (public endpoints return ONLY approved reviews)
     [AllowAnonymous]
     [HttpGet("reviews/search/product")]
+    [HttpGet("/api/products/reviews/search/product")]
     public async Task<IActionResult> SearchReviewsByProductId(int productId)
     {
         var reviews = await _reviewService.SearchReviewsByProductIdAsync(productId);
@@ -523,6 +647,7 @@ public class ProductController : ControllerBase
 
     [AllowAnonymous]
     [HttpGet("reviews/search/rating")]
+    [HttpGet("/api/products/reviews/search/rating")]
     public async Task<IActionResult> SearchReviewsByRating(int minRating, int maxRating)
     {
         var reviews = await _reviewService.SearchReviewsByRatingAsync(minRating, maxRating);

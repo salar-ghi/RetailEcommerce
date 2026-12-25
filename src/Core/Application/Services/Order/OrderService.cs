@@ -131,7 +131,13 @@ public class OrderService : IOrderService
                 await ApplyPromotionCodeAsync(orderEntity, storefrontPromoCode, ct);
             }
 
-            await ComputeOrderTaxAndShippingAsync(orderEntity, request.TaxRate, request.ShippingAmount, ct);
+            await ComputeOrderTaxAndShippingAsync(
+                orderEntity,
+                request.TaxRate,
+                request.ShippingAmount,
+                ct,
+                request.ShippingMethod,
+                enforceFreeThresholdWithoutMethod: true);
 
             var finalTotal = Math.Max(0m, orderEntity.FinalAmount);
             var paymentId = Guid.NewGuid().ToString();
@@ -353,7 +359,13 @@ public class OrderService : IOrderService
                 await ApplyPromotionCodeAsync(orderEntity, manualPromoCode, ct);
             }
 
-            await ComputeOrderTaxAndShippingAsync(orderEntity, request.TaxRate, request.ShippingAmount, ct);
+            await ComputeOrderTaxAndShippingAsync(
+                orderEntity,
+                request.TaxRate,
+                request.ShippingAmount,
+                ct,
+                request.ShippingMethod,
+                enforceFreeThresholdWithoutMethod: false);
 
             var finalTotal = orderEntity.FinalAmount;
             orderEntity.Status = paid >= finalTotal ? OrderStatus.Processing : OrderStatus.Pending;
@@ -1524,13 +1536,23 @@ public class OrderService : IOrderService
         }
     }
 
-    private async Task ComputeOrderTaxAndShippingAsync(Order order, decimal requestedTaxRate, decimal requestedShippingAmount, CancellationToken cancellationToken)
+    private async Task ComputeOrderTaxAndShippingAsync(
+        Order order,
+        decimal requestedTaxRate,
+        decimal requestedShippingAmount,
+        CancellationToken cancellationToken,
+        string? shippingMethod = null,
+        bool enforceFreeThresholdWithoutMethod = false)
     {
         if (requestedTaxRate < 0m) throw new ArgumentException("Tax rate cannot be negative.");
         if (requestedShippingAmount < 0m) throw new ArgumentException("Shipping amount cannot be negative.");
 
         var effectiveRate = requestedTaxRate > 1m ? requestedTaxRate / 100m : requestedTaxRate;
-        var shippingAmount = FinanceMoney.Normalize(requestedShippingAmount, FinanceMoney.CanonicalCurrency);
+        var shippingAmount = ShippingCalculator.CalculateShippingAmount(
+            shippingMethod,
+            order.NetSubtotal,
+            requestedShippingAmount,
+            enforceFreeThresholdWithoutMethod);
 
         order.TaxRate = effectiveRate;
         order.ShippingAmount = shippingAmount;

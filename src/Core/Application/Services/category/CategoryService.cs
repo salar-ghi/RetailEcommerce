@@ -68,6 +68,42 @@ public class CategoryService
                 Image = NormalizeStoredPath(matchedCategory.ImageUrl) ?? string.Empty,
                 CreatedAt = matchedCategory.CreatedTime
             };
+            result.CategoryName = matchedCategory.Name;
+
+            if (matchedCategory.ParentId.HasValue)
+            {
+                var parent = allCategories.FirstOrDefault(c => c.Id == matchedCategory.ParentId.Value);
+                if (parent != null)
+                {
+                    result.ParentCategory = new CategoryDto
+                    {
+                        Id = parent.Id,
+                        Name = parent.Name,
+                        Description = parent.Description ?? string.Empty,
+                        ParentId = parent.ParentId,
+                        Image = NormalizeStoredPath(parent.ImageUrl) ?? string.Empty,
+                        CreatedAt = parent.CreatedTime
+                    };
+                }
+            }
+
+            try
+            {
+                var tree = await GetCategoryTreeAsync();
+                var matchedNode = FindNodeById(tree, matchedCategory.Id);
+                if (matchedNode != null)
+                {
+                    result.SubCategories = matchedNode.Children;
+                }
+            }
+            catch
+            {
+                result.SubCategories = Array.Empty<CategoryTreeNodeDto>();
+            }
+        }
+        else
+        {
+            result.CategoryName = categorySearch.Trim();
         }
 
         if (categoryIds.Count == 0)
@@ -82,20 +118,34 @@ public class CategoryService
         productsQuery = ProductCardQueryHelper.ApplySearchFilter(productsQuery, search);
         result.TotalCount = await productsQuery.CountAsync();
 
-        var pagedQuery = ProductCardQueryHelper.ApplySort(productsQuery, sort)
-            .Skip((normalizedPage - 1) * normalizedPageSize)
-            .Take(normalizedPageSize);
+        if (result.TotalCount > 0)
+        {
+            var pagedQuery = ProductCardQueryHelper.ApplySort(productsQuery, sort)
+                .Skip((normalizedPage - 1) * normalizedPageSize)
+                .Take(normalizedPageSize);
 
-        var productCards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
-            pagedQuery,
-            _imageHelper,
-            includeContentBlocks: true);
-        await ProductCardQueryHelper.AttachFilterableSpecsAsync(productCards, _unitOfWork.Products);
-        result.Products = productCards;
+            var productCards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+                pagedQuery,
+                _imageHelper,
+                includeContentBlocks: true);
+            await ProductCardQueryHelper.AttachFilterableSpecsAsync(productCards, _unitOfWork.Products);
+            result.Products = productCards;
+        }
+        else
+        {
+            result.Products = Array.Empty<ProductCardDto>();
+        }
 
-        var categoryAttributeService = _categoryAttributeService ?? new CategoryAttributeService(_unitOfWork, _mapper, _memoryCache, _cacheService);
-        var defs = await categoryAttributeService.GetCategoryAttributeDefinitionsAsync(categoryIds);
-        result.AttributeDefinitions = defs.DistinctBy(a => a.Id).ToList();
+        try
+        {
+            var categoryAttributeService = _categoryAttributeService ?? new CategoryAttributeService(_unitOfWork, _mapper, _memoryCache, _cacheService);
+            var defs = await categoryAttributeService.GetCategoryAttributeDefinitionsAsync(categoryIds);
+            result.AttributeDefinitions = defs.DistinctBy(a => a.Id).ToList();
+        }
+        catch
+        {
+            result.AttributeDefinitions = Array.Empty<CategoryAttributeDefinitionDto>();
+        }
 
         if (_bannerService != null)
         {
@@ -186,6 +236,99 @@ public class CategoryService
             },
             _memoryCache,
             _cacheService);
+    }
+
+    public async Task<IReadOnlyList<CategoryTreeNodeDto>> GetCategoryTreeAsync()
+    {
+        var treeTtl = TimeSpan.FromMinutes(10);
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.CategoriesTree,
+            async () =>
+            {
+                var categories = await LoadCategoryLookupAsync();
+                if (categories.Count == 0)
+                {
+                    return (IReadOnlyList<CategoryTreeNodeDto>)Array.Empty<CategoryTreeNodeDto>();
+                }
+
+                var directCounts = await _unitOfWork.Products.GetProductCountsGroupedByCategoryAsync();
+
+                var nodesById = categories.ToDictionary(
+                    c => c.Id,
+                    c => new CategoryTreeNodeDto
+                    {
+                        Id = c.Id,
+                        Name = c.Name,
+                        Slug = CategorySlugResolver.ToSlug(c.Name),
+                        ParentId = c.ParentId,
+                        Image = NormalizeStoredPath(c.ImageUrl) ?? string.Empty,
+                        DirectProductCount = directCounts.TryGetValue(c.Id, out var count) ? count : 0,
+                        TotalProductCount = 0,
+                        Children = new List<CategoryTreeNodeDto>()
+                    });
+
+                var roots = new List<CategoryTreeNodeDto>();
+                foreach (var node in nodesById.Values.OrderBy(n => n.Name).ThenBy(n => n.Id))
+                {
+                    if (node.ParentId.HasValue &&
+                        node.ParentId.Value != node.Id &&
+                        nodesById.TryGetValue(node.ParentId.Value, out var parent))
+                    {
+                        parent.Children.Add(node);
+                    }
+                    else
+                    {
+                        roots.Add(node);
+                    }
+                }
+
+                var visiting = new HashSet<int>();
+                var computed = new HashSet<int>();
+                int ComputeRecursiveTotal(CategoryTreeNodeDto current)
+                {
+                    if (computed.Contains(current.Id))
+                        return current.TotalProductCount;
+                    if (!visiting.Add(current.Id))
+                        return current.DirectProductCount;
+
+                    var total = current.DirectProductCount;
+                    foreach (var child in current.Children)
+                    {
+                        total += ComputeRecursiveTotal(child);
+                    }
+
+                    visiting.Remove(current.Id);
+                    computed.Add(current.Id);
+                    current.TotalProductCount = total;
+                    return total;
+                }
+
+                foreach (var root in roots)
+                {
+                    ComputeRecursiveTotal(root);
+                }
+
+                return (IReadOnlyList<CategoryTreeNodeDto>)roots;
+            },
+            _memoryCache,
+            _cacheService,
+            l1Ttl: treeTtl,
+            l2Ttl: treeTtl);
+    }
+
+    private static CategoryTreeNodeDto? FindNodeById(IReadOnlyList<CategoryTreeNodeDto> nodes, int targetId)
+    {
+        foreach (var node in nodes)
+        {
+            if (node.Id == targetId)
+                return node;
+
+            var childMatch = FindNodeById(node.Children, targetId);
+            if (childMatch != null)
+                return childMatch;
+        }
+
+        return null;
     }
 
     public async Task<List<CategoryDto>> GetCategoriesWithProductCount()

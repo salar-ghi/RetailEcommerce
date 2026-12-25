@@ -1,4 +1,4 @@
-﻿using System.Text.Json.Serialization;
+using System.Text.Json.Serialization;
 
 namespace Application.DTOs;
 
@@ -32,4 +32,16 @@ public record CategoryDetailsDto
     public int ProductCount { get; set; }
     public DateTime CreatedAt { get; set; }
     public List<BrandDto> Brands { get; set; }
+}
+
+public sealed class CategoryTreeNodeDto
+{
+    public int Id { get; set; }
+    public string Name { get; set; } = string.Empty;
+    public string Slug { get; set; } = string.Empty;
+    public int? ParentId { get; set; }
+    public string Image { get; set; } = string.Empty;
+    public int DirectProductCount { get; set; }
+    public int TotalProductCount { get; set; }
+    public List<CategoryTreeNodeDto> Children { get; set; } = new();
 }

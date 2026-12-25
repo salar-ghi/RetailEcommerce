@@ -408,9 +408,9 @@ public class ProductDetailPerformanceAndRedisResilienceTests : IDisposable
             },
             Reviews = new List<ProductReview>
             {
-                new() { UserId = "u1", Rating = 5, Comment = "Excellent", IsApproved = true },
-                new() { UserId = "u2", Rating = 4, Comment = "Good", IsApproved = true },
-                new() { UserId = "u3", Rating = 1, Comment = "Removed", IsDeleted = true }
+                new() { UserId = "u1", ReviewerName = "U1", Rating = 5, Comment = "Excellent", IsApproved = true, Status = ProductReviewStatus.Approved },
+                new() { UserId = "u2", ReviewerName = "U2", Rating = 4, Comment = "Good", IsApproved = true, Status = ProductReviewStatus.Approved },
+                new() { UserId = "u3", ReviewerName = "U3", Rating = 1, Comment = "Removed", IsDeleted = true }
             }
         };
 

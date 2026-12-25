@@ -177,6 +177,14 @@ public class SecurityHardeningTests
                 if (isMutation)
                 {
                     Assert.False(action.GetCustomAttribute<AllowAnonymousAttribute>() != null, $"{ctrl.Name}.{action.Name} mutation must not be anonymous");
+                    var isCustomerSelfServiceReview =
+                        ctrl == typeof(ProductController) &&
+                        action.Name is nameof(ProductController.SubmitCustomerReviewForProduct) or nameof(ProductController.AddReview);
+                    if (isCustomerSelfServiceReview)
+                    {
+                        Assert.NotNull(action.GetCustomAttribute<AuthorizeAttribute>());
+                        continue;
+                    }
                     Assert.True(action.GetCustomAttribute<RequirePermissionAttribute>() != null, $"{ctrl.Name}.{action.Name} mutation missing [RequirePermission]");
                 }
             }

@@ -49,12 +49,23 @@ public static class CategorySlugResolver
             return (null, categoryIds);
         }
 
+        // 0. Numeric CategoryId match (e.g. "12")
+        CategoryLookupItem? matchedCategory = null;
+        if (int.TryParse(decoded, out var numericId) && numericId > 0)
+        {
+            matchedCategory = allCategories.FirstOrDefault(c => c.Id == numericId);
+        }
+
         var normalizedInput = NormalizeToken(decoded);
+        var inputSlug = ToSlug(decoded);
         var aliases = GetAliasesFor(normalizedInput);
 
-        // 1. Exact name match (raw or normalized)
-        var matchedCategory = allCategories.FirstOrDefault(c =>
+        // 1. Exact slug or exact name match (raw or normalized)
+        matchedCategory ??= allCategories.FirstOrDefault(c =>
             string.Equals(c.Name?.Trim(), decoded, StringComparison.OrdinalIgnoreCase))
+            ?? allCategories.FirstOrDefault(c =>
+                !string.IsNullOrWhiteSpace(c.Name) &&
+                string.Equals(ToSlug(c.Name), inputSlug, StringComparison.OrdinalIgnoreCase))
             ?? allCategories.FirstOrDefault(c =>
                 !string.IsNullOrWhiteSpace(c.Name) &&
                 string.Equals(NormalizeToken(c.Name), normalizedInput, StringComparison.OrdinalIgnoreCase));

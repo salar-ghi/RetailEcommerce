@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225083000_AddVisitorProfilesAndIpMasked";
+    public override string LastMigrationId => "20261225090000_UpgradeProductReviewsModeration";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -3818,10 +3818,14 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 SqlServerPropertyBuilderExtensions.UseIdentityColumn(id);
 
-                b.Property<string>("Comment")
-                    .IsRequired()
+                b.Property<string>("AdminReply")
                     .HasMaxLength(1000)
                     .HasColumnType("nvarchar(1000)");
+
+                b.Property<string>("Comment")
+                    .IsRequired()
+                    .HasMaxLength(1500)
+                    .HasColumnType("nvarchar(1500)");
 
                 b.Property<string>("CreatedBy")
                     .HasColumnType("nvarchar(max)");
@@ -3830,10 +3834,24 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("datetime2");
 
                 b.Property<bool>("IsApproved")
-                    .HasColumnType("bit");
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
 
                 b.Property<bool>("IsDeleted")
                     .HasColumnType("bit");
+
+                b.Property<bool>("IsVerifiedPurchase")
+                    .ValueGeneratedOnAdd()
+                    .HasColumnType("bit")
+                    .HasDefaultValue(false);
+
+                b.Property<DateTime?>("ModeratedAtUtc")
+                    .HasColumnType("datetime2");
+
+                b.Property<string>("ModeratedByUserId")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
 
                 b.Property<string>("ModifiedBy")
                     .IsRequired()
@@ -3848,6 +3866,24 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<int>("Rating")
                     .HasColumnType("int");
 
+                b.Property<string>("ReviewerName")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasMaxLength(120)
+                    .HasColumnType("nvarchar(120)")
+                    .HasDefaultValue("");
+
+                b.Property<string>("Status")
+                    .IsRequired()
+                    .ValueGeneratedOnAdd()
+                    .HasMaxLength(20)
+                    .HasColumnType("nvarchar(20)")
+                    .HasDefaultValue("Pending");
+
+                b.Property<string>("Title")
+                    .HasMaxLength(150)
+                    .HasColumnType("nvarchar(150)");
+
                 b.Property<string>("UserId")
                     .IsRequired()
                     .HasColumnType("nvarchar(450)");
@@ -3857,6 +3893,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("ProductId");
 
                 b.HasIndex("UserId");
+
+                b.HasIndex("Status", "CreatedTime")
+                    .HasDatabaseName("IX_ProductReviews_Status_CreatedTime");
+
+                b.HasIndex("ProductId", "Status", "IsApproved", "CreatedTime")
+                    .HasDatabaseName("IX_ProductReviews_ProductId_Status_IsApproved_CreatedTime");
 
                 b.ToTable("ProductReviews");
             });

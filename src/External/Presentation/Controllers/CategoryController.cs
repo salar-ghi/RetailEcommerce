@@ -30,6 +30,14 @@ public class CategoryController : ControllerBase
     }
 
     [AllowAnonymous]
+    [HttpGet("tree")]
+    public async Task<ActionResult<IReadOnlyList<CategoryTreeNodeDto>>> GetCategoryTree()
+    {
+        var tree = await _categoryService.GetCategoryTreeAsync();
+        return Ok(tree);
+    }
+
+    [AllowAnonymous]
     [HttpGet("/api/{categorySlug}/Index", Order = 100)]
     [HttpGet("{categorySlug}/Index")]
     public async Task<ActionResult<CategoryPageDataDto>> GetCategoryIndex(

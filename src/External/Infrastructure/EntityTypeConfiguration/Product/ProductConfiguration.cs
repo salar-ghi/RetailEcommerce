@@ -206,9 +206,20 @@ public class ProductReviewConfiguration : IEntityTypeConfiguration<ProductReview
     {
         builder.HasKey(pr => pr.Id);
         builder.Property(pr => pr.Id).ValueGeneratedOnAdd();
-        builder.Property(pr => pr.Comment).HasMaxLength(1000);
+        builder.Property(pr => pr.ReviewerName).IsRequired().HasMaxLength(120).HasDefaultValue(string.Empty);
+        builder.Property(pr => pr.Title).HasMaxLength(150);
+        builder.Property(pr => pr.Comment).IsRequired().HasMaxLength(1500);
         builder.Property(pr => pr.Rating).IsRequired();
+        builder.Property(pr => pr.IsApproved).HasDefaultValue(false);
+        builder.Property(pr => pr.IsVerifiedPurchase).HasDefaultValue(false);
+        builder.Property(pr => pr.Status).IsRequired().HasMaxLength(20).HasDefaultValue(ProductReviewStatus.Pending);
+        builder.Property(pr => pr.AdminReply).HasMaxLength(1000);
+        builder.Property(pr => pr.ModeratedByUserId).HasMaxLength(150);
         builder.HasIndex(pr => pr.ProductId);
+        builder.HasIndex(pr => new { pr.ProductId, pr.Status, pr.IsApproved, pr.CreatedTime })
+            .HasDatabaseName("IX_ProductReviews_ProductId_Status_IsApproved_CreatedTime");
+        builder.HasIndex(pr => new { pr.Status, pr.CreatedTime })
+            .HasDatabaseName("IX_ProductReviews_Status_CreatedTime");
     }
 }
 

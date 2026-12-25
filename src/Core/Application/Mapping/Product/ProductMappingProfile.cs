@@ -70,7 +70,12 @@ public class ProductMappingProfile : IRegister
 
         config.NewConfig<ProductAttribute, ProductAttributeDto>().TwoWays();
         config.NewConfig<ProductDimensions, ProductDimensionsDto>().TwoWays();
-        config.NewConfig<ProductReview, ProductReviewDto>().TwoWays();
+        config.NewConfig<ProductReview, ProductReviewDto>()
+            .Map(d => d.ReviewDate, s => s.CreatedTime)
+            .Map(d => d.ProductName, s => s.Product != null ? s.Product.Name : null);
+        config.NewConfig<ProductReviewDto, ProductReview>()
+            .Ignore(d => d.Product)
+            .Ignore(d => d.User);
         config.NewConfig<ProductStock, ProductStockDto>();
         config.NewConfig<ProductStockDto, ProductStock>()
             .Ignore(d => d.Product);

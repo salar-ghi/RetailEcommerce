@@ -226,8 +226,8 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
                 WHEN EXISTS (SELECT 1 FROM dbo.InventoryBatch ib WHERE ib.ProductId = p.Id AND ib.IsDeleted = 0 AND ib.Quantity > 0) THEN 1
                 ELSE 0
             END AS bit) AS HasStockTrackedBatches,
-            COALESCE((SELECT AVG(CAST(r.Rating AS decimal(18, 4))) FROM dbo.ProductReviews r WHERE r.ProductId = p.Id AND r.IsDeleted = 0), 0) AS Rating,
-            COALESCE((SELECT COUNT(1) FROM dbo.ProductReviews r WHERE r.ProductId = p.Id AND r.IsDeleted = 0), 0) AS ReviewCount,
+            COALESCE((SELECT AVG(CAST(r.Rating AS decimal(18, 4))) FROM dbo.ProductReviews r WHERE r.ProductId = p.Id AND r.IsDeleted = 0 AND r.IsApproved = 1 AND r.Status = N'Approved'), 0) AS Rating,
+            COALESCE((SELECT COUNT(1) FROM dbo.ProductReviews r WHERE r.ProductId = p.Id AND r.IsDeleted = 0 AND r.IsApproved = 1 AND r.Status = N'Approved'), 0) AS ReviewCount,
             d.Id AS DimensionsId,
             d.Length AS DimLength,
             d.Width AS DimWidth,
@@ -379,10 +379,10 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
                     : (product.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
                 HasStockTrackedBatches = product.Batches.Any(b => !b.IsDeleted && b.Quantity > 0),
                 Rating = product.Reviews
-                    .Where(r => !r.IsDeleted)
+                    .Where(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved)
                     .Select(r => (decimal?)r.Rating)
                     .Average() ?? 0m,
-                ReviewCount = product.Reviews.Count(r => !r.IsDeleted),
+                ReviewCount = product.Reviews.Count(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved),
                 Images = product.Images
                     .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
                     .OrderByDescending(i => i.IsPrimary)

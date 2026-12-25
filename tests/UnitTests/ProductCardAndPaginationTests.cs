@@ -364,9 +364,11 @@ public class ProductCardAndPaginationTests : IDisposable
                 product.Reviews.Add(new ProductReview
                 {
                     UserId = "user-1",
+                    ReviewerName = "User 1",
                     Rating = rating,
                     Comment = "Great product",
-                    IsApproved = true
+                    IsApproved = true,
+                    Status = ProductReviewStatus.Approved
                 });
             }
         }
