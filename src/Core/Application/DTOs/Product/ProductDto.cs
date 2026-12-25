@@ -28,6 +28,7 @@ public class ProductDto
     public int ReviewCount { get; set; }
     public string SupplierName { get; set; }
     public List<string> Images { get; set; }
+    public List<ProductGalleryImageDto> ImageThumbnails { get; set; } = new();
     public string CoverImage { get; set; }
     public string? ThumbnailUrl { get; set; }
     public DimensionDto Dimensions { get; set; }
@@ -42,6 +43,14 @@ public class ProductDto
     public string? IntroSummary { get; set; }
     public bool HasExpirationDate { get; set; }
     public List<ProductContentBlockDto> ContentBlocks { get; set; } = new();
+}
+
+public sealed class ProductGalleryImageDto
+{
+    public string Url { get; set; } = string.Empty;
+    public string? ThumbnailUrl { get; set; }
+    public string? AltText { get; set; }
+    public bool IsPrimary { get; set; }
 }
 
 public class BatchDto

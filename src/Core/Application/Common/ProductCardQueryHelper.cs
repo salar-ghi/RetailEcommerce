@@ -273,13 +273,14 @@ public static class ProductCardQueryHelper
         IQueryable<Product> query,
         IImageHelper imageHelper,
         DateTime? utcNow = null,
-        bool includeContentBlocks = false)
+        bool includeContentBlocks = false,
+        bool includeIntroSummary = false)
     {
         var newCutoff = (utcNow ?? DateTime.UtcNow).AddDays(-NewProductDaysWindow);
 
         if (!includeContentBlocks)
         {
-            return await ProjectToLeanProductCardsAsync(query, imageHelper, newCutoff);
+            return await ProjectToLeanProductCardsAsync(query, imageHelper, newCutoff, includeIntroSummary);
         }
 
         var rows = await query
@@ -387,6 +388,8 @@ public static class ProductCardQueryHelper
                     blocks.Select(block => block.Text));
             }
 
+            var thumbUrl = ResolveThumbnailUrl(row.CoverImage, imageHelper);
+
             cards.Add(new ProductCardDto
             {
                 Id = row.Id,
@@ -394,7 +397,8 @@ public static class ProductCardQueryHelper
                 BrandName = row.BrandName,
                 CategoryId = row.CategoryId,
                 CategoryName = row.CategoryName,
-                CoverImage = ResolveThumbnailUrl(row.CoverImage, imageHelper),
+                CoverImage = thumbUrl,
+                ThumbnailUrl = thumbUrl,
                 Price = price,
                 DiscountPrice = discountPrice,
                 DiscountPercentage = discountPercentage,
@@ -426,7 +430,8 @@ public static class ProductCardQueryHelper
     private static async Task<List<ProductCardDto>> ProjectToLeanProductCardsAsync(
         IQueryable<Product> query,
         IImageHelper imageHelper,
-        DateTime newCutoff)
+        DateTime newCutoff,
+        bool includeIntroSummary = false)
     {
         var rows = await query
             .AsNoTracking()
@@ -496,6 +501,16 @@ public static class ProductCardQueryHelper
                     .Select(b => (decimal?)b.CostPrice)
                     .Average() ?? 0m,
                 HasIntroduction = p.ContentBlocks.Any(block => !block.IsDeleted),
+                Description = includeIntroSummary ? p.Description : null,
+                IntroBlockText = includeIntroSummary
+                    ? p.ContentBlocks
+                        .Where(block => !block.IsDeleted && block.Text != null && block.Text != "")
+                        .OrderBy(block => block.Type == "paragraph" ? 0 : 1)
+                        .ThenBy(block => block.SortOrder)
+                        .ThenBy(block => block.Id)
+                        .Select(block => block.Text)
+                        .FirstOrDefault()
+                    : null,
                 Rating = p.Reviews
                     .Where(r => !r.IsDeleted)
                     .Select(r => (decimal?)r.Rating)
@@ -565,6 +580,13 @@ public static class ProductCardQueryHelper
                 }
             }
 
+            var thumbUrl = ResolveThumbnailUrl(row.CoverImage, imageHelper);
+            var introSummary = includeIntroSummary
+                ? ProductContentBlockHelper.BuildIntroSummaryFromTexts(
+                    row.IntroBlockText is not null ? new[] { row.IntroBlockText } : null,
+                    row.Description)
+                : null;
+
             cards.Add(new ProductCardDto
             {
                 Id = row.Id,
@@ -572,7 +594,8 @@ public static class ProductCardQueryHelper
                 BrandName = row.BrandName,
                 CategoryId = row.CategoryId,
                 CategoryName = row.CategoryName,
-                CoverImage = ResolveThumbnailUrl(row.CoverImage, imageHelper),
+                CoverImage = thumbUrl,
+                ThumbnailUrl = thumbUrl,
                 Price = price,
                 DiscountPrice = discountPrice,
                 DiscountPercentage = discountPercentage,
@@ -588,7 +611,7 @@ public static class ProductCardQueryHelper
                 IsNew = row.IsNew,
                 CreatedAt = row.CreatedAt,
                 HasIntroduction = row.HasIntroduction,
-                IntroSummary = null,
+                IntroSummary = introSummary,
                 ContentBlocks = null
             });
         }

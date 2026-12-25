@@ -190,6 +190,7 @@ builder.Services.AddCors(options =>
             )
             .AllowAnyMethod()
             .AllowAnyHeader()
+            .WithExposedHeaders("Server-Timing", "ETag")
             .AllowCredentials();
     });
 });

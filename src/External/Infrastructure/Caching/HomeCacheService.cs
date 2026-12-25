@@ -8,7 +8,7 @@ public class HomeCacheService : IHomeCacheService
     public const string DesktopCacheKey = "home:index:desktop";
     public const string MobileCacheKey = "home:index:mobile";
 
-    private static readonly TimeSpan DefaultL1Ttl = TimeSpan.FromMinutes(2);
+    private static readonly TimeSpan DefaultL1Ttl = TimeSpan.FromSeconds(60);
     private static readonly TimeSpan DefaultL2Ttl = TimeSpan.FromMinutes(10);
 
     private readonly IMemoryCache _memoryCache;

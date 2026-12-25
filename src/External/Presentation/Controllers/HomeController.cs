@@ -1,3 +1,6 @@
+using System.Text.Json.Serialization;
+using Presentation.Helpers;
+
 namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
@@ -27,14 +30,14 @@ public class HomeController : ControllerBase
     }
 
     [HttpGet("Index")]
-    public async Task<ActionResult<HomeIndexDto>> Index([FromQuery] string? device = null)
+    public async Task<IActionResult> Index([FromQuery] string? device = null)
     {
         var normalizedDevice = _homeCacheService.NormalizeDevice(device);
 
         var cached = await _homeCacheService.GetAsync<HomeIndexDto>(normalizedDevice);
         if (cached is not null)
         {
-            return Ok(cached);
+            return HttpCachingHelper.OkWithPublicCacheOrNotModified(this, cached);
         }
 
         // These service calls share the request-scoped UnitOfWork/DbContext, so they must not
@@ -42,45 +45,60 @@ public class HomeController : ControllerBase
         // if a second query starts before the previous query has completed.
         var topBanners = await _bannerService.GetByPlacementAsync(BannerPageCode.HOME_TOP);
         var bottomBanners = await _bannerService.GetByPlacementAsync(BannerPageCode.HOME_BOTTOM);
-        var digitalProducts = await _productService.GetHomeCategoryProductCardsAsync(DigitalCategoryName, SectionProductCount);
-        var mobileProducts = await _productService.GetHomeCategoryProductCardsAsync(MobileCategoryName, SectionProductCount, orderByNewest: true);
-        var discountedProducts = await _productService.GetHomeDiscountedProductCardsAsync(SectionProductCount);
-        var perfumeProducts = await _productService.GetHomeCategoryProductCardsAsync(PerfumeCategoryName, SectionProductCount);
+        var digitalProducts = SanitizeSummaryCards(await _productService.GetHomeCategoryProductCardsSlimAsync(DigitalCategoryName, SectionProductCount));
+        var mobileProducts = SanitizeSummaryCards(await _productService.GetHomeCategoryProductCardsSlimAsync(MobileCategoryName, SectionProductCount, orderByNewest: true));
+        var discountedProducts = SanitizeSummaryCards(await _productService.GetHomeDiscountedProductCardsSlimAsync(SectionProductCount));
+        var perfumeProducts = SanitizeSummaryCards(await _productService.GetHomeCategoryProductCardsSlimAsync(PerfumeCategoryName, SectionProductCount));
+
+        var carousels = new List<HomeProductCarouselDto>
+        {
+            new(
+                Id: 1,
+                Title: "کالای دیجیتال",
+                ViewAllLink: CategoryLink(DigitalCategoryName),
+                Variant: "default",
+                Products: digitalProducts),
+            new(
+                Id: 2,
+                Title: "موبایل",
+                ViewAllLink: CategoryLink(MobileCategoryName),
+                Variant: "default",
+                Products: mobileProducts),
+            new(
+                Id: 3,
+                Title: "محصولات تخفیف‌دار",
+                ViewAllLink: "/offers",
+                Variant: "special",
+                Products: discountedProducts),
+            new(
+                Id: 4,
+                Title: "عطر و ادکلن",
+                ViewAllLink: CategoryLink(PerfumeCategoryName),
+                Variant: "default",
+                Products: perfumeProducts),
+        }
+        .Where(carousel => carousel.Products.Count > 0)
+        .ToList();
 
         var model = new HomeIndexDto(
             HeroBanners: SelectBannersForDevice(topBanners, normalizedDevice),
             PromoBanners: SelectBannersForDevice(bottomBanners, normalizedDevice),
-            ProductCarousels: new List<HomeProductCarouselDto>
-            {
-                new(
-                    Id: 1,
-                    Title: "کالای دیجیتال",
-                    ViewAllLink: CategoryLink(DigitalCategoryName),
-                    Variant: "default",
-                    Products: digitalProducts),
-                new(
-                    Id: 2,
-                    Title: "موبایل",
-                    ViewAllLink: CategoryLink(MobileCategoryName),
-                    Variant: "default",
-                    Products: mobileProducts),
-                new(
-                    Id: 3,
-                    Title: "محصولات تخفیف‌دار",
-                    ViewAllLink: "/offers",
-                    Variant: "special",
-                    Products: discountedProducts),
-                new(
-                    Id: 4,
-                    Title: "عطر و ادکلن",
-                    ViewAllLink: CategoryLink(PerfumeCategoryName),
-                    Variant: "default",
-                    Products: perfumeProducts),
-            });
+            ProductCarousels: carousels);
 
         await _homeCacheService.SetAsync(normalizedDevice, model);
 
-        return Ok(model);
+        return HttpCachingHelper.OkWithPublicCacheOrNotModified(this, model);
+    }
+
+    private static IReadOnlyList<ProductCardDto> SanitizeSummaryCards(IReadOnlyList<ProductCardDto> cards)
+    {
+        foreach (var card in cards)
+        {
+            card.ContentBlocks = null;
+            card.ThumbnailUrl ??= card.CoverImage;
+        }
+
+        return cards;
     }
 
     private IReadOnlyList<HomeBannerDto> SelectBannersForDevice(
@@ -156,12 +174,12 @@ public record HomeBannerDto(
     string Title,
     string? Description,
     string Link,
-    string? ImageBase64,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? ImageBase64,
     string? ImageUrl,
     string MimeType,
     string? Position,
     string? BackgroundColor,
-    string? MobileImageBase64 = null,
+    [property: JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingNull)] string? MobileImageBase64 = null,
     string? MobileImageUrl = null,
     string? DesktopImageUrl = null,
     string? Device = null);

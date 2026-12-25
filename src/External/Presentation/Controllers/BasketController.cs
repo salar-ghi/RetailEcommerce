@@ -3,9 +3,11 @@ namespace Presentation.Controllers;
 using Application.Interfaces;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Presentation.Helpers;
 
 [ApiController]
 [Route("api/[controller]")]
+[PrivateNoStore]
 public class BasketController : ControllerBase
 {
     private readonly IBasketService _basketService;

@@ -10,6 +10,7 @@ public sealed class ProductCardDto
     public int CategoryId { get; set; }
     public string CategoryName { get; set; } = string.Empty;
     public string? CoverImage { get; set; }
+    public string? ThumbnailUrl { get; set; }
     public decimal Price { get; set; }
     public decimal? DiscountPrice { get; set; }
     public int? DiscountPercentage { get; set; }

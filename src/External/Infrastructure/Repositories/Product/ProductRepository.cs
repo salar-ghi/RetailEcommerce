@@ -241,7 +241,9 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
         LEFT JOIN dbo.ProductDimensions d ON d.ProductId = p.Id AND d.IsDeleted = 0
         WHERE p.Id = @productId AND p.IsDeleted = 0;
 
-        SELECT i.ImageUrl
+        SELECT i.ImageUrl,
+               i.Description,
+               i.IsPrimary
         FROM dbo.ProductImages i
         WHERE i.ProductId = @productId
           AND i.IsDeleted = 0
@@ -386,6 +388,17 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
                     .OrderByDescending(i => i.IsPrimary)
                     .ThenBy(i => i.Id)
                     .Select(i => i.ImageUrl)
+                    .ToList(),
+                GalleryImages = product.Images
+                    .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
+                    .OrderByDescending(i => i.IsPrimary)
+                    .ThenBy(i => i.Id)
+                    .Select(i => new StorefrontProductImage
+                    {
+                        ImageUrl = i.ImageUrl,
+                        Description = i.Description,
+                        IsPrimary = i.IsPrimary
+                    })
                     .ToList(),
                 ContentBlocks = product.ContentBlocks
                     .Where(block => !block.IsDeleted)
@@ -571,7 +584,14 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
                 {
                     if (!reader.IsDBNull(0))
                     {
-                        detail.Images.Add(reader.GetString(0));
+                        var imageUrl = reader.GetString(0);
+                        detail.Images.Add(imageUrl);
+                        detail.GalleryImages.Add(new StorefrontProductImage
+                        {
+                            ImageUrl = imageUrl,
+                            Description = reader.IsDBNull(1) ? null : reader.GetString(1),
+                            IsPrimary = !reader.IsDBNull(2) && reader.GetBoolean(2)
+                        });
                     }
                 }
             }

@@ -50,7 +50,34 @@ public class ProductService : IProductService
             includeContentBlocks: true);
     }
 
-    public async Task<ProductCatalogPagedResultDto> GetProductCardsPagedAsync(ProductCatalogQueryParams queryParams)
+    public async Task<IReadOnlyList<ProductCardDto>> GetAllProductCardsSlimAsync()
+    {
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking()
+            .OrderByDescending(product => product.CreatedTime)
+            .ThenByDescending(product => product.Id);
+
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            query,
+            _imageHelper,
+            includeContentBlocks: false,
+            includeIntroSummary: true);
+    }
+
+    public Task<ProductCatalogPagedResultDto> GetProductCardsPagedAsync(ProductCatalogQueryParams queryParams)
+    {
+        return GetProductCardsPagedInternalAsync(queryParams, forceLean: false, includeIntroSummary: false);
+    }
+
+    public Task<ProductCatalogPagedResultDto> GetProductCardsPagedSlimAsync(ProductCatalogQueryParams queryParams)
+    {
+        return GetProductCardsPagedInternalAsync(queryParams, forceLean: true, includeIntroSummary: true);
+    }
+
+    private async Task<ProductCatalogPagedResultDto> GetProductCardsPagedInternalAsync(
+        ProductCatalogQueryParams queryParams,
+        bool forceLean,
+        bool includeIntroSummary)
     {
         queryParams ??= new ProductCatalogQueryParams();
         var (page, pageSize) = ProductCardQueryHelper.NormalizePagination(queryParams.EffectivePage, queryParams.PageSize);
@@ -143,7 +170,8 @@ public class ProductService : IProductService
         var items = await ProductCardQueryHelper.ProjectToProductCardsAsync(
             pagedQuery,
             _imageHelper,
-            includeContentBlocks: !queryParams.UseLeanProjection);
+            includeContentBlocks: !forceLean && !queryParams.UseLeanProjection,
+            includeIntroSummary: includeIntroSummary);
 
         return new ProductCatalogPagedResultDto
         {
@@ -414,10 +442,28 @@ public class ProductService : IProductService
             .ToList();
     }
 
-    public async Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsAsync(
+    public Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsAsync(
         string categoryName,
         int take = 10,
         bool orderByNewest = false)
+    {
+        return GetHomeCategoryProductCardsInternalAsync(categoryName, take, orderByNewest, includeContentBlocks: true, includeIntroSummary: false);
+    }
+
+    public Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsSlimAsync(
+        string categoryName,
+        int take = 10,
+        bool orderByNewest = false)
+    {
+        return GetHomeCategoryProductCardsInternalAsync(categoryName, take, orderByNewest, includeContentBlocks: false, includeIntroSummary: true);
+    }
+
+    private async Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsInternalAsync(
+        string categoryName,
+        int take,
+        bool orderByNewest,
+        bool includeContentBlocks,
+        bool includeIntroSummary)
     {
         var clampedTake = Math.Clamp(take, 1, 12);
         var categoryIds = await GetCategoryAndChildIdsByNameAsync(categoryName);
@@ -435,7 +481,8 @@ public class ProductService : IProductService
         var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
             query.Take(clampedTake),
             _imageHelper,
-            includeContentBlocks: true);
+            includeContentBlocks: includeContentBlocks,
+            includeIntroSummary: includeIntroSummary);
 
         if (orderByNewest)
         {
@@ -448,7 +495,17 @@ public class ProductService : IProductService
         return cards;
     }
 
-    public async Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsAsync(int take = 10)
+    public Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsAsync(int take = 10)
+    {
+        return GetHomeDiscountedProductCardsInternalAsync(take, includeIntroSummary: false);
+    }
+
+    public Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsSlimAsync(int take = 10)
+    {
+        return GetHomeDiscountedProductCardsInternalAsync(take, includeIntroSummary: true);
+    }
+
+    private async Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsInternalAsync(int take, bool includeIntroSummary)
     {
         var clampedTake = Math.Clamp(take, 1, 12);
 
@@ -461,7 +518,11 @@ public class ProductService : IProductService
             .ThenByDescending(product => product.Id)
             .Take(clampedTake * 2);
 
-        var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+        var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            query,
+            _imageHelper,
+            includeContentBlocks: false,
+            includeIntroSummary: includeIntroSummary);
 
         return cards
             .Where(card => card.DiscountPrice.HasValue && card.DiscountPercentage is > 0)
@@ -829,6 +890,14 @@ public class ProductService : IProductService
             Rating = Math.Round(detail.Rating, 2, MidpointRounding.AwayFromZero),
             ReviewCount = detail.ReviewCount,
             Images = detail.Images.ToList(),
+            ImageThumbnails = detail.GalleryImages
+                .Select(img => new ProductGalleryImageDto
+                {
+                    Url = img.ImageUrl,
+                    AltText = string.IsNullOrWhiteSpace(img.Description) ? detail.Name : img.Description,
+                    IsPrimary = img.IsPrimary
+                })
+                .ToList(),
             CoverImage = detail.Images.FirstOrDefault() ?? string.Empty,
             Dimensions = detail.Dimensions == null
                 ? null!
@@ -1040,6 +1109,43 @@ public class ProductService : IProductService
         product.ThumbnailUrl = string.IsNullOrWhiteSpace(normalizedCover)
             ? null
             : _imageHelper.GetThumbnailUrl(normalizedCover) ?? normalizedCover;
+
+        if (product.ImageThumbnails != null && product.ImageThumbnails.Count > 0)
+        {
+            var normalizedGallery = new List<ProductGalleryImageDto>(product.ImageThumbnails.Count);
+            foreach (var item in product.ImageThumbnails)
+            {
+                var url = NormalizeStoredPath(item.Url);
+                if (string.IsNullOrWhiteSpace(url))
+                {
+                    continue;
+                }
+
+                normalizedGallery.Add(new ProductGalleryImageDto
+                {
+                    Url = url,
+                    ThumbnailUrl = _imageHelper.GetThumbnailUrl(url) ?? url,
+                    AltText = string.IsNullOrWhiteSpace(item.AltText) ? product.Name : item.AltText,
+                    IsPrimary = item.IsPrimary
+                });
+            }
+
+            product.ImageThumbnails = normalizedGallery;
+        }
+        else
+        {
+            product.ImageThumbnails = (product.Images ?? new List<string>())
+                .Select((url, index) => new ProductGalleryImageDto
+                {
+                    Url = url,
+                    ThumbnailUrl = _imageHelper.GetThumbnailUrl(url) ?? url,
+                    AltText = product.Name,
+                    IsPrimary = !string.IsNullOrWhiteSpace(normalizedCover)
+                        ? string.Equals(url, normalizedCover, StringComparison.OrdinalIgnoreCase)
+                        : index == 0
+                })
+                .ToList();
+        }
 
         product.BrandLogo = NormalizeStoredPath(product.BrandLogo);
 

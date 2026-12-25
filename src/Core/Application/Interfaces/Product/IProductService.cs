@@ -4,7 +4,9 @@ public interface IProductService
 {
     Task<IEnumerable<ProductDto>> GetAllProductsAsync();
     Task<IReadOnlyList<ProductCardDto>> GetAllProductCardsAsync();
+    Task<IReadOnlyList<ProductCardDto>> GetAllProductCardsSlimAsync() => GetAllProductCardsAsync();
     Task<ProductCatalogPagedResultDto> GetProductCardsPagedAsync(ProductCatalogQueryParams query);
+    Task<ProductCatalogPagedResultDto> GetProductCardsPagedSlimAsync(ProductCatalogQueryParams query) => GetProductCardsPagedAsync(query);
     Task<ProductDto> GetProductByIdAsync(int id);
     Task<ProductDto> GetProductDetailByIdAsync(int id);
     Task<IEnumerable<ProductDto>> GetProductsByCategory(string categoryName);
@@ -12,7 +14,9 @@ public interface IProductService
     Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeCategoryProductsAsync(string categoryName, int take = 10, bool orderByNewest = false);
     Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeDiscountedProductsAsync(int take = 10);
     Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsAsync(string categoryName, int take = 10, bool orderByNewest = false);
+    Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsSlimAsync(string categoryName, int take = 10, bool orderByNewest = false) => GetHomeCategoryProductCardsAsync(categoryName, take, orderByNewest);
     Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsAsync(int take = 10);
+    Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsSlimAsync(int take = 10) => GetHomeDiscountedProductCardsAsync(take);
 
     Task<ProductDto> AddProductAsync(CreateProductRequest dto);
     Task<ProductDto> UpdateProductAsync(int id, UpdateProductRequest dto);

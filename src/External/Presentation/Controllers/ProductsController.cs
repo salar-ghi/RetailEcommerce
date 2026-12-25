@@ -193,12 +193,28 @@ public class ProductController : ControllerBase
     {
         if (query is { HasQueryParameters: true })
         {
-            var pagedProducts = await _productService.GetProductCardsPagedAsync(query);
+            var pagedProducts = await _productService.GetProductCardsPagedSlimAsync(query);
+            SanitizeSummaryCards(pagedProducts.Items);
             return Ok(pagedProducts);
         }
 
-        var products = await _productService.GetAllProductCardsAsync();
+        var products = await _productService.GetAllProductCardsSlimAsync();
+        SanitizeSummaryCards(products);
         return Ok(products);
+    }
+
+    private static void SanitizeSummaryCards(IReadOnlyList<ProductCardDto>? cards)
+    {
+        if (cards is null)
+        {
+            return;
+        }
+
+        foreach (var card in cards)
+        {
+            card.ContentBlocks = null;
+            card.ThumbnailUrl ??= card.CoverImage;
+        }
     }
 
     [AllowAnonymous]
@@ -214,7 +230,7 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> GetProductDetailById(int id)
     {
         var product = await _productService.GetProductDetailByIdAsync(id);
-        return Ok(product);
+        return HttpCachingHelper.OkWithPublicCacheOrNotModified(this, product);
     }
 
     [HttpPost("products")]

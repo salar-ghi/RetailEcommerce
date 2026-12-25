@@ -30,12 +30,20 @@ public sealed class StorefrontProductDetail
     public decimal Rating { get; set; }
     public int ReviewCount { get; set; }
     public List<string> Images { get; set; } = new();
+    public List<StorefrontProductImage> GalleryImages { get; set; } = new();
     public List<StorefrontProductContentBlock> ContentBlocks { get; set; } = new();
     public List<StorefrontProductAttributeValue> AttributeValues { get; set; } = new();
     public List<StorefrontProductVariantDefinition> VariantDefinitions { get; set; } = new();
     public StorefrontProductDimensions? Dimensions { get; set; }
     public List<string> Tags { get; set; } = new();
     public List<StorefrontProductPriceBatch> PriceBatches { get; set; } = new();
+}
+
+public sealed class StorefrontProductImage
+{
+    public string ImageUrl { get; set; } = string.Empty;
+    public string? Description { get; set; }
+    public bool IsPrimary { get; set; }
 }
 
 public sealed class StorefrontProductContentBlock
