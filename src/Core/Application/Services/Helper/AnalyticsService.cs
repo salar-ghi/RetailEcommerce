@@ -1,39 +1,93 @@
+using Microsoft.Extensions.Caching.Memory;
+
 namespace Application.Services;
 
-/// <summary>Read-only admin analytics assembled from repositories exposed by the unit of work.</summary>
+/// <summary>Read-only admin analytics assembled from SQL-scoped projections with short L1 caching.</summary>
 public sealed class AnalyticsService : IAnalyticsService
 {
-    private readonly IUnitOfWork _unitOfWork;
+    private static readonly TimeSpan OverviewCacheTtl = TimeSpan.FromSeconds(60);
 
-    public AnalyticsService(IUnitOfWork unitOfWork) => _unitOfWork = unitOfWork;
+    private readonly IUnitOfWork _unitOfWork;
+    private readonly IMemoryCache? _memoryCache;
+
+    public AnalyticsService(IUnitOfWork unitOfWork, IMemoryCache? memoryCache = null)
+    {
+        _unitOfWork = unitOfWork;
+        _memoryCache = memoryCache;
+    }
 
     public async Task<AnalyticsOverviewDto> GetOverviewAsync(AnalyticsQueryDto query, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(query);
 
         var range = AnalyticsRange.Parse(query.Range);
+        var cacheKey = $"analytics:overview:{range.Value}:{query.CategoryId?.ToString() ?? "all"}:{query.BrandId?.ToString() ?? "all"}";
+        if (_memoryCache != null && _memoryCache.TryGetValue<AnalyticsOverviewDto>(cacheKey, out var cached) && cached != null)
+        {
+            return cached;
+        }
+
         var now = DateTime.UtcNow;
         var (start, end) = range.Bounds(now);
         var previousStart = start - (end - start);
 
-        // Materialise the navigation properties used below. The generic repository deliberately uses
-        // no tracking, so relying on lazy loading here would otherwise yield incomplete analytics.
-        var orders = (await _unitOfWork.Orders.GetAllAsync(q => q
-            .Include(o => o.Items).ThenInclude(i => i.Product).ThenInclude(p => p.Category)
-            .Include(o => o.Items).ThenInclude(i => i.Product).ThenInclude(p => p.Brand)
-            .Include(o => o.Items).ThenInclude(i => i.Product).ThenInclude(p => p.Batches)))
-            .ToList();
-        var products = (await _unitOfWork.Products.GetAllAsync(q => q
-            .Include(p => p.Batches)
-            .Include(p => p.Suppliers).ThenInclude(ps => ps.Supplier)
-            .Include(p => p.Brand)
-            .Include(p => p.Category)))
-            .ToList();
-        var payments = (await _unitOfWork.Payments.GetAllAsync()).ToList();
+        var orders = await _unitOfWork.Orders
+            .GetAll(o => !o.IsDeleted && o.CreatedTime >= previousStart && o.CreatedTime < end)
+            .AsNoTracking()
+            .Select(o => new OrderSnapshot(
+                o.Id,
+                o.CustomerId,
+                o.CreatedTime,
+                o.Status,
+                o.DiscountAmount,
+                o.Items.Select(i => new OrderItemSnapshot(
+                    i.OrderId,
+                    i.ProductId,
+                    i.Product != null ? i.Product.Name : string.Empty,
+                    i.Product != null ? i.Product.CategoryId : 0,
+                    i.Product != null && i.Product.Category != null ? i.Product.Category.Name : "Uncategorized",
+                    i.Product != null ? i.Product.BrandId : 0,
+                    i.Product != null && i.Product.Brand != null ? i.Product.Brand.Name : "Unbranded",
+                    i.Quantity,
+                    i.UnitPrice,
+                    i.DiscountedPrice)).ToList()))
+            .ToListAsync(cancellationToken);
+
+        var products = await _unitOfWork.Products
+            .GetAll(p => !p.IsDeleted)
+            .AsNoTracking()
+            .Select(p => new ProductSnapshot(
+                p.Id,
+                p.IsActive,
+                p.CategoryId,
+                p.BrandId,
+                p.Brand != null ? p.Brand.Name : "Unbranded",
+                p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0,
+                p.Batches
+                    .Where(b => !b.IsDeleted)
+                    .OrderByDescending(b => b.EffectiveDate)
+                    .Select(b => (decimal?)b.CostPrice)
+                    .FirstOrDefault() ?? 0m,
+                p.Suppliers
+                    .Where(ps => !ps.IsDeleted && ps.Supplier != null)
+                    .Select(ps => new SupplierRef(ps.SupplierId, ps.Supplier.Name))
+                    .ToList()))
+            .ToListAsync(cancellationToken);
+
+        var costByProductId = products.ToDictionary(p => p.Id, p => p.LatestCostPrice);
+
+        var orderIds = orders.Select(o => o.Id).ToList();
+        var payments = orderIds.Count == 0
+            ? new List<PaymentSnapshot>()
+            : await _unitOfWork.Payments
+                .GetAll(p => !p.IsDeleted && p.Status == PaymentStatus.Completed && orderIds.Contains(p.OrderId))
+                .AsNoTracking()
+                .Select(p => new PaymentSnapshot(p.OrderId, p.Method, p.Amount))
+                .ToListAsync(cancellationToken);
 
         var paidOrderIds = payments
-            .Where(payment => payment.Status == PaymentStatus.Completed && !string.IsNullOrWhiteSpace(payment.OrderId))
-            .Select(payment => payment.OrderId)
+            .Where(p => !string.IsNullOrWhiteSpace(p.OrderId))
+            .Select(p => p.OrderId)
             .ToHashSet(StringComparer.Ordinal);
 
         var filtered = FilterOrders(orders, start, end, query).ToList();
@@ -45,21 +99,21 @@ public sealed class AnalyticsService : IAnalyticsService
 
         var revenue = revenueOrders.Sum(order => Total(order, query));
         var previousRevenue = previousRevenueOrders.Sum(order => Total(order, query));
-        var customers = reportOrders.Select(order => order.CustomerId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().Count();
-        var previousCustomers = previousReportOrders.Select(order => order.CustomerId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().Count();
+        var customers = reportOrders.Select(order => order.CustomerId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).Count();
+        var previousCustomers = previousReportOrders.Select(order => order.CustomerId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).Count();
         var activeProducts = products.Count(product => product.IsActive && Matches(product, query));
         var returns = filtered.Count(IsReturn);
         var previousReturns = previous.Count(IsReturn);
-        var average = revenueOrders.Count == 0 ? 0 : revenue / revenueOrders.Count;
-        var previousAverage = previousRevenueOrders.Count == 0 ? 0 : previousRevenue / previousRevenueOrders.Count;
-        var target = previousRevenue <= 0 ? revenue : previousRevenue * 1.10m;
+        var average = revenueOrders.Count == 0 ? 0m : revenue / revenueOrders.Count;
+        var previousAverage = previousRevenueOrders.Count == 0 ? 0m : previousRevenue / previousRevenueOrders.Count;
+        var target = previousRevenue <= 0m ? revenue : previousRevenue * 1.10m;
         var labels = range.Buckets(start, end).ToList();
 
         var sales = labels.Select(bucket =>
         {
             var bucketOrders = FilterOrders(revenueOrders, bucket.Start, bucket.End, query).ToList();
             var bucketRevenue = bucketOrders.Sum(order => Total(order, query));
-            var cost = bucketOrders.SelectMany(order => MatchingItems(order, query)).Sum(Cost);
+            var cost = bucketOrders.SelectMany(order => MatchingItems(order, query)).Sum(item => Cost(item, costByProductId));
             return new SalesPointDto(bucket.Name, bucketRevenue, bucketOrders.Count, bucketRevenue - cost);
         }).ToList();
 
@@ -73,18 +127,22 @@ public sealed class AnalyticsService : IAnalyticsService
         {
             var bucketOrders = FilterOrders(revenueOrders, bucket.Start, bucket.End, query).ToList();
             var bucketRevenue = bucketOrders.Sum(order => Total(order, query));
-            var cost = bucketOrders.SelectMany(order => MatchingItems(order, query)).Sum(Cost);
-            return new ProfitMarginPointDto(bucket.Name, bucketRevenue == 0 ? 0 : Math.Round((bucketRevenue - cost) / bucketRevenue * 100, 2), bucketRevenue, cost);
+            var cost = bucketOrders.SelectMany(order => MatchingItems(order, query)).Sum(item => Cost(item, costByProductId));
+            return new ProfitMarginPointDto(bucket.Name, bucketRevenue == 0m ? 0m : Math.Round((bucketRevenue - cost) / bucketRevenue * 100m, 2), bucketRevenue, cost);
         }).ToList();
 
         var growth = labels.Select(bucket =>
         {
             var bucketOrders = FilterOrders(reportOrders, bucket.Start, bucket.End, query).ToList();
-            return new GrowthTrendPointDto(bucket.Name, bucketOrders.Where(order => RecognizesRevenue(order, paidOrderIds)).Sum(order => Total(order, query)), bucketOrders.Count, bucketOrders.Select(order => order.CustomerId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct().Count());
+            return new GrowthTrendPointDto(
+                bucket.Name,
+                bucketOrders.Where(order => RecognizesRevenue(order, paidOrderIds)).Sum(order => Total(order, query)),
+                bucketOrders.Count,
+                bucketOrders.Select(order => order.CustomerId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).Count());
         }).ToList();
 
         var sold = revenueOrders.SelectMany(order => MatchingItems(order, query)).ToList();
-        return new AnalyticsOverviewDto
+        var overview = new AnalyticsOverviewDto
         {
             Kpis = new AnalyticsKpisDto
             {
@@ -109,9 +167,9 @@ public sealed class AnalyticsService : IAnalyticsService
             RevenueComparison = revenueComparison,
             ProfitMargin = profitMargin,
             GrowthTrend = growth,
-            CategoryDistribution = sold.GroupBy(item => item.Product.Category?.Name ?? "Uncategorized").Select(group => new NamedValueDto(group.Key, group.Sum(item => ItemTotal(item)))).OrderByDescending(item => item.Value).ToList(),
-            TopProducts = sold.GroupBy(item => item.Product.Name).Select(group => new TopProductDto(group.Key, group.Sum(ItemTotal), group.Sum(item => item.Quantity))).OrderByDescending(item => item.Sales).Take(10).ToList(),
-            BrandPerformance = sold.GroupBy(item => item.Product.Brand?.Name ?? "Unbranded").Select(group => new BrandPerformanceDto(group.Key, group.Sum(ItemTotal), group.Select(item => item.OrderId).Distinct().Count(), products.Count(product => (product.Brand?.Name ?? "Unbranded") == group.Key))).OrderByDescending(item => item.Sales).ToList(),
+            CategoryDistribution = sold.GroupBy(item => item.CategoryName).Select(group => new NamedValueDto(group.Key, group.Sum(ItemTotal))).OrderByDescending(item => item.Value).ToList(),
+            TopProducts = sold.GroupBy(item => item.ProductName).Select(group => new TopProductDto(group.Key, group.Sum(ItemTotal), group.Sum(item => item.Quantity))).OrderByDescending(item => item.Sales).Take(10).ToList(),
+            BrandPerformance = sold.GroupBy(item => item.BrandName).Select(group => new BrandPerformanceDto(group.Key, group.Sum(ItemTotal), group.Select(item => item.OrderId).Distinct(StringComparer.Ordinal).Count(), products.Count(product => product.BrandName == group.Key))).OrderByDescending(item => item.Sales).ToList(),
             SupplierStats = SupplierStats(products, sold),
             InventoryStatus = Inventory(products, query),
             OrdersHeatmap = Heatmap(reportOrders),
@@ -119,76 +177,152 @@ public sealed class AnalyticsService : IAnalyticsService
             OrderStatus = filtered.GroupBy(order => order.Status.ToString()).Select(group => new NamedValueDto(group.Key, group.Count())).OrderByDescending(item => item.Value).ToList(),
             ReturnRate = ReturnRates(filtered),
             MonthlyTargets = [new TargetRowDto("Revenue", revenue, target, "currency")],
-            // Payment methods are payment facts, not delivery facts. Do not discard valid payments
-            // merely because an order is still Processing or Shipped.
             PaymentMethods = PaymentMethods(payments, reportOrders.Select(order => order.Id)),
             UpdatedAt = now
         };
+
+        _memoryCache?.Set(cacheKey, overview, OverviewCacheTtl);
+        return overview;
     }
 
-    private static IEnumerable<Order> FilterOrders(IEnumerable<Order> orders, DateTime start, DateTime end, AnalyticsQueryDto query) =>
+    private sealed record OrderSnapshot(string Id, string CustomerId, DateTime CreatedTime, OrderStatus Status, decimal DiscountAmount, List<OrderItemSnapshot> Items);
+    private sealed record OrderItemSnapshot(string OrderId, long ProductId, string ProductName, int CategoryId, string CategoryName, int BrandId, string BrandName, decimal Quantity, decimal UnitPrice, decimal DiscountedPrice);
+    private sealed record SupplierRef(int Id, string Name);
+    private sealed record ProductSnapshot(long Id, bool IsActive, int CategoryId, int BrandId, string BrandName, int StockQuantity, decimal LatestCostPrice, List<SupplierRef> Suppliers);
+    private sealed record PaymentSnapshot(string OrderId, PaymentMethod Method, decimal Amount);
+
+    private static IEnumerable<OrderSnapshot> FilterOrders(IEnumerable<OrderSnapshot> orders, DateTime start, DateTime end, AnalyticsQueryDto query) =>
         orders.Where(order => order.CreatedTime >= start && order.CreatedTime < end &&
             (query.CategoryId is null || MatchingItems(order, query).Any()) &&
             (query.BrandId is null || MatchingItems(order, query).Any()));
 
-    private static IEnumerable<OrderItem> MatchingItems(Order order, AnalyticsQueryDto query) => order.Items.Where(item => Matches(item.Product, query));
-    private static bool Matches(Product product, AnalyticsQueryDto query) => (query.CategoryId is null || product.CategoryId == query.CategoryId) && (query.BrandId is null || product.BrandId == query.BrandId);
-    private static bool IsReportable(Order order) => order.Status is not (OrderStatus.Cancelled or OrderStatus.Rejected);
-    private static bool IsReturn(Order order) => order.Status is OrderStatus.Returned or OrderStatus.PartiallyReturned;
-    private static bool RecognizesRevenue(Order order, ISet<string> paidOrderIds) => !IsReturn(order) && (order.Status is OrderStatus.Completed or OrderStatus.Delivered || paidOrderIds.Contains(order.Id));
+    private static IEnumerable<OrderItemSnapshot> MatchingItems(OrderSnapshot order, AnalyticsQueryDto query) =>
+        order.Items.Where(item => Matches(item, query));
 
-    private static decimal Total(Order order, AnalyticsQueryDto query)
+    private static bool Matches(OrderItemSnapshot item, AnalyticsQueryDto query) =>
+        (query.CategoryId is null || item.CategoryId == query.CategoryId) && (query.BrandId is null || item.BrandId == query.BrandId);
+
+    private static bool Matches(ProductSnapshot product, AnalyticsQueryDto query) =>
+        (query.CategoryId is null || product.CategoryId == query.CategoryId) && (query.BrandId is null || product.BrandId == query.BrandId);
+
+    private static bool IsReportable(OrderSnapshot order) => order.Status is not (OrderStatus.Cancelled or OrderStatus.Rejected);
+    private static bool IsReturn(OrderSnapshot order) => order.Status is OrderStatus.Returned or OrderStatus.PartiallyReturned;
+    private static bool RecognizesRevenue(OrderSnapshot order, ISet<string> paidOrderIds) =>
+        !IsReturn(order) && (order.Status is OrderStatus.Completed or OrderStatus.Delivered || paidOrderIds.Contains(order.Id));
+
+    private static decimal Total(OrderSnapshot order, AnalyticsQueryDto query)
     {
         var allItemsTotal = order.Items.Sum(ItemTotal);
         var matchingItemsTotal = MatchingItems(order, query).Sum(ItemTotal);
-        if (allItemsTotal == 0 || matchingItemsTotal == 0)
-            return 0;
+        if (allItemsTotal == 0m || matchingItemsTotal == 0m)
+            return 0m;
 
-        // An order-level discount applies proportionally when the dashboard is filtered by category/brand.
-        return Math.Max(0, matchingItemsTotal - order.DiscountAmount * matchingItemsTotal / allItemsTotal);
+        return Math.Max(0m, matchingItemsTotal - order.DiscountAmount * matchingItemsTotal / allItemsTotal);
     }
 
-    private static decimal ItemTotal(OrderItem item) => item.Quantity * (item.DiscountedPrice > 0 ? item.DiscountedPrice : item.UnitPrice);
-    private static decimal Cost(OrderItem item) => item.Quantity * (item.Product.Batches.OrderByDescending(batch => batch.EffectiveDate).FirstOrDefault()?.CostPrice ?? 0);
-    private static decimal Percent(decimal numerator, decimal denominator) => denominator == 0 ? 0 : Math.Round(numerator / denominator * 100, 2);
-    private static decimal Change(decimal current, decimal previous) => previous == 0 ? (current == 0 ? 0 : 100) : Math.Round((current - previous) / previous * 100, 2);
+    private static decimal ItemTotal(OrderItemSnapshot item) => item.Quantity * (item.DiscountedPrice > 0m ? item.DiscountedPrice : item.UnitPrice);
+    private static decimal Cost(OrderItemSnapshot item, IReadOnlyDictionary<long, decimal> costByProductId) =>
+        item.Quantity * (costByProductId.TryGetValue(item.ProductId, out var cost) ? cost : 0m);
+    private static decimal Percent(decimal numerator, decimal denominator) => denominator == 0m ? 0m : Math.Round(numerator / denominator * 100m, 2);
+    private static decimal Change(decimal current, decimal previous) => previous == 0m ? (current == 0m ? 0m : 100m) : Math.Round((current - previous) / previous * 100m, 2);
 
-    private static List<SupplierStatDto> SupplierStats(IEnumerable<Product> products, IEnumerable<OrderItem> sold) => products
-        .SelectMany(product => product.Suppliers.Where(link => link.Supplier is not null).Select(link => new { Product = product, link.Supplier }))
-        .GroupBy(item => item.Supplier!)
+    private static List<SupplierStatDto> SupplierStats(IEnumerable<ProductSnapshot> products, IEnumerable<OrderItemSnapshot> sold) => products
+        .SelectMany(product => product.Suppliers.Select(supplier => new { product.Id, Supplier = supplier }))
+        .GroupBy(item => item.Supplier.Id)
         .Select(group =>
         {
-            var productIds = group.Select(item => item.Product.Id).ToHashSet();
+            var supplierName = group.First().Supplier.Name;
+            var productIds = group.Select(item => item.Id).ToHashSet();
             var rows = sold.Where(item => productIds.Contains(item.ProductId)).ToList();
             var sales = rows.Sum(ItemTotal);
-            return new SupplierStatDto(group.Key.Id.ToString(), group.Key.Name, productIds.Count, sales, rows.Select(item => item.OrderId).Distinct().Count(), sales, "neutral");
+            return new SupplierStatDto(group.Key.ToString(), supplierName, productIds.Count, sales, rows.Select(item => item.OrderId).Distinct(StringComparer.Ordinal).Count(), sales, "neutral");
         })
         .OrderByDescending(item => item.TotalSales)
         .ToList();
 
-    private static List<NamedValueDto> Inventory(IEnumerable<Product> products, AnalyticsQueryDto query)
+    private static List<NamedValueDto> Inventory(IEnumerable<ProductSnapshot> products, AnalyticsQueryDto query)
     {
         var filtered = products.Where(product => Matches(product, query)).ToList();
-        var stock = filtered.Select(product => product.Batches.Sum(batch => batch.Quantity - batch.SoldQuantity)).ToList();
-        return [new("InStock", stock.Count(quantity => quantity > 10)), new("LowStock", stock.Count(quantity => quantity is > 0 and <= 10)), new("OutOfStock", stock.Count(quantity => quantity <= 0))];
+        return
+        [
+            new("InStock", filtered.Count(p => p.StockQuantity > ProductCardQueryHelper.DefaultLowStockThreshold)),
+            new("LowStock", filtered.Count(p => p.StockQuantity is > 0 and <= ProductCardQueryHelper.DefaultLowStockThreshold)),
+            new("OutOfStock", filtered.Count(p => p.StockQuantity <= 0))
+        ];
     }
 
-    private static List<HeatmapRowDto> Heatmap(IEnumerable<Order> orders) => Enumerable.Range(0, 7).Select(day => new HeatmapRowDto(((DayOfWeek)day).ToString(), Enumerable.Range(0, 8).Select(hour => orders.Count(order => (int)order.CreatedTime.DayOfWeek == day && order.CreatedTime.Hour >= hour * 3 && order.CreatedTime.Hour < hour * 3 + 3)).ToList())).ToList();
-    private static List<CustomerSegmentStatDto> Segments(IEnumerable<Order> orders) => [new("New", orders.Where(order => !string.IsNullOrWhiteSpace(order.CustomerId)).GroupBy(order => order.CustomerId).Count(group => group.Count() == 1)), new("Returning", orders.Where(order => !string.IsNullOrWhiteSpace(order.CustomerId)).GroupBy(order => order.CustomerId).Count(group => group.Count() is > 1 and <= 5)), new("Loyal", orders.Where(order => !string.IsNullOrWhiteSpace(order.CustomerId)).GroupBy(order => order.CustomerId).Count(group => group.Count() > 5))];
-    private static List<ReturnRateRowDto> ReturnRates(IEnumerable<Order> orders) => orders.SelectMany(order => order.Items.Select(item => new { Item = item, Returned = IsReturn(order) })).GroupBy(item => item.Item.Product.Category?.Name ?? "Uncategorized").Select(group => new ReturnRateRowDto(group.Key, Percent(group.Count(item => item.Returned), group.Count()), group.Count(item => item.Returned))).OrderByDescending(item => item.Rate).ToList();
-    private static List<NamedValueDto> PaymentMethods(IEnumerable<Payment> payments, IEnumerable<string> orderIds)
+    private static List<HeatmapRowDto> Heatmap(IEnumerable<OrderSnapshot> orders) =>
+        Enumerable.Range(0, 7)
+            .Select(day => new HeatmapRowDto(
+                ((DayOfWeek)day).ToString(),
+                Enumerable.Range(0, 8)
+                    .Select(hour => orders.Count(order => (int)order.CreatedTime.DayOfWeek == day && order.CreatedTime.Hour >= hour * 3 && order.CreatedTime.Hour < hour * 3 + 3))
+                    .ToList()))
+            .ToList();
+
+    private static List<CustomerSegmentStatDto> Segments(IEnumerable<OrderSnapshot> orders)
+    {
+        var counts = orders
+            .Where(order => !string.IsNullOrWhiteSpace(order.CustomerId))
+            .GroupBy(order => order.CustomerId)
+            .Select(group => group.Count())
+            .ToList();
+
+        return
+        [
+            new("New", counts.Count(c => c == 1)),
+            new("Returning", counts.Count(c => c is > 1 and <= 5)),
+            new("Loyal", counts.Count(c => c > 5))
+        ];
+    }
+
+    private static List<ReturnRateRowDto> ReturnRates(IEnumerable<OrderSnapshot> orders) =>
+        orders
+            .SelectMany(order => order.Items.Select(item => new { Item = item, Returned = IsReturn(order) }))
+            .GroupBy(item => item.Item.CategoryName)
+            .Select(group => new ReturnRateRowDto(group.Key, Percent(group.Count(item => item.Returned), group.Count()), group.Count(item => item.Returned)))
+            .OrderByDescending(item => item.Rate)
+            .ToList();
+
+    private static List<NamedValueDto> PaymentMethods(IEnumerable<PaymentSnapshot> payments, IEnumerable<string> orderIds)
     {
         var ids = orderIds.ToHashSet(StringComparer.Ordinal);
-        return payments.Where(payment => ids.Contains(payment.OrderId) && payment.Status == PaymentStatus.Completed).GroupBy(payment => payment.Method.ToString()).Select(group => new NamedValueDto(group.Key, group.Sum(payment => payment.Amount))).OrderByDescending(item => item.Value).ToList();
+        return payments
+            .Where(payment => ids.Contains(payment.OrderId))
+            .GroupBy(payment => payment.Method.ToString())
+            .Select(group => new NamedValueDto(group.Key, group.Sum(payment => payment.Amount)))
+            .OrderByDescending(item => item.Value)
+            .ToList();
     }
 }
 
 internal sealed class AnalyticsRange
 {
-    private readonly string _value;
-    private AnalyticsRange(string value) => _value = value;
+    public string Value { get; }
+    private AnalyticsRange(string value) => Value = value;
 
-    public static AnalyticsRange Parse(string? value) => value?.ToLowerInvariant() switch { "daily" or "weekly" or "monthly" or "yearly" => new AnalyticsRange(value.ToLowerInvariant()), _ => new AnalyticsRange("monthly") };
-    public (DateTime Start, DateTime End) Bounds(DateTime now) => _value switch { "daily" => (now.Date, now.Date.AddDays(1)), "weekly" => (now.Date.AddDays(-6), now.Date.AddDays(1)), "yearly" => (new DateTime(now.Year, 1, 1), new DateTime(now.Year + 1, 1, 1)), _ => (new DateTime(now.Year, now.Month, 1), new DateTime(now.Year, now.Month, 1).AddMonths(1)) };
-    public IEnumerable<(string Name, DateTime Start, DateTime End)> Buckets(DateTime start, DateTime end) { var count = _value == "daily" ? 8 : _value == "weekly" ? 7 : _value == "monthly" ? 4 : 12; var span = (end - start).Ticks / count; for (var i = 0; i < count; i++) { var bucketStart = start.AddTicks(span * i); yield return (bucketStart.ToString(_value == "yearly" ? "MMM" : "MM/dd"), bucketStart, i == count - 1 ? end : start.AddTicks(span * (i + 1))); } }
+    public static AnalyticsRange Parse(string? value) => value?.ToLowerInvariant() switch
+    {
+        "daily" or "weekly" or "monthly" or "yearly" => new AnalyticsRange(value.ToLowerInvariant()),
+        _ => new AnalyticsRange("monthly")
+    };
+
+    public (DateTime Start, DateTime End) Bounds(DateTime now) => Value switch
+    {
+        "daily" => (now.Date, now.Date.AddDays(1)),
+        "weekly" => (now.Date.AddDays(-6), now.Date.AddDays(1)),
+        "yearly" => (new DateTime(now.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(now.Year + 1, 1, 1, 0, 0, 0, DateTimeKind.Utc)),
+        _ => (new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1))
+    };
+
+    public IEnumerable<(string Name, DateTime Start, DateTime End)> Buckets(DateTime start, DateTime end)
+    {
+        var count = Value == "daily" ? 8 : Value == "weekly" ? 7 : Value == "monthly" ? 4 : 12;
+        var span = (end - start).Ticks / count;
+        for (var i = 0; i < count; i++)
+        {
+            var bucketStart = start.AddTicks(span * i);
+            yield return (bucketStart.ToString(Value == "yearly" ? "MMM" : "MM/dd"), bucketStart, i == count - 1 ? end : start.AddTicks(span * (i + 1)));
+        }
+    }
 }

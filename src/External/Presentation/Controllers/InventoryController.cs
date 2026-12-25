@@ -139,10 +139,11 @@ public class InventoryController : ControllerBase
 
     [HttpGet("inputs")]
     [RequirePermission(PermissionCatalog.InventoryInputsRead, PermissionCatalog.InventoryStockRead)]
-    public async Task<IActionResult> GetInputs([FromQuery] long? productId, [FromQuery] int? supplierId,
-        [FromQuery] DateTime? from, [FromQuery] DateTime? to)
+    public async Task<ActionResult<PagedResultDto<StockInputDto>>> GetInputs(
+        [FromQuery] InventoryInputsQueryParams? query = null,
+        CancellationToken cancellationToken = default)
     {
-        return Ok(await _inventoryService.GetInputsAsync(productId, supplierId, from, to));
+        return Ok(await _inventoryService.GetInputsPagedAsync(query ?? new InventoryInputsQueryParams(), cancellationToken));
     }
 
     [HttpGet("inputs/recent")]

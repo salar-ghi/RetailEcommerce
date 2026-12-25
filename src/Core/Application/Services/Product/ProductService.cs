@@ -50,13 +50,23 @@ public class ProductService : IProductService
             includeContentBlocks: true);
     }
 
-    public async Task<PagedResultDto<ProductCardDto>> GetProductCardsPagedAsync(ProductCatalogQueryParams queryParams)
+    public async Task<ProductCatalogPagedResultDto> GetProductCardsPagedAsync(ProductCatalogQueryParams queryParams)
     {
         queryParams ??= new ProductCatalogQueryParams();
-        var (page, pageSize) = ProductCardQueryHelper.NormalizePagination(queryParams.Page, queryParams.PageSize);
+        var (page, pageSize) = ProductCardQueryHelper.NormalizePagination(queryParams.EffectivePage, queryParams.PageSize);
 
-        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted)
             .AsNoTracking();
+
+        var statusFilter = queryParams.Status?.Trim().ToLowerInvariant();
+        if (statusFilter == "inactive")
+        {
+            query = query.Where(product => !product.IsActive);
+        }
+        else if (statusFilter != "all")
+        {
+            query = query.Where(product => product.IsActive);
+        }
 
         HashSet<int>? allowedCategoryIds = null;
 
@@ -88,7 +98,7 @@ public class ProductService : IProductService
 
             if (allowedCategoryIds is { Count: 0 })
             {
-                return new PagedResultDto<ProductCardDto>
+                return new ProductCatalogPagedResultDto
                 {
                     Items = Array.Empty<ProductCardDto>(),
                     TotalCount = 0,
@@ -100,26 +110,104 @@ public class ProductService : IProductService
             query = query.Where(product => allowedCategoryIds!.Contains(product.CategoryId));
         }
 
+        if (!string.IsNullOrWhiteSpace(queryParams.Brands))
+        {
+            var brandIds = await ResolveBrandFilterIdsAsync(queryParams.Brands);
+            if (brandIds.Count == 0)
+            {
+                return new ProductCatalogPagedResultDto
+                {
+                    Items = Array.Empty<ProductCardDto>(),
+                    TotalCount = 0,
+                    Page = page,
+                    PageSize = pageSize
+                };
+            }
+
+            query = query.Where(product => brandIds.Contains(product.BrandId));
+        }
+
         query = ProductCardQueryHelper.ApplySearchFilter(query, queryParams.Search);
+        query = ProductCardQueryHelper.ApplyInStockFilter(query, queryParams.InStock);
+        query = ProductCardQueryHelper.ApplyPriceFilter(query, queryParams.MinPrice, queryParams.MaxPrice);
+
+        var (lowStockCount, outOfStockCount) = await ProductCardQueryHelper.ComputeStockHealthCountsAsync(query);
+
+        query = ProductCardQueryHelper.ApplyStockHealthFilter(query, queryParams.StockHealth);
 
         var totalCount = await query.CountAsync();
-        var pagedQuery = ProductCardQueryHelper.ApplySort(query, queryParams.Sort)
+        var pagedQuery = ProductCardQueryHelper.ApplySort(query, queryParams.EffectiveSort)
             .Skip((page - 1) * pageSize)
             .Take(pageSize);
 
         var items = await ProductCardQueryHelper.ProjectToProductCardsAsync(
             pagedQuery,
             _imageHelper,
-            includeContentBlocks: !queryParams.Page.HasValue && !queryParams.PageSize.HasValue);
+            includeContentBlocks: !queryParams.UseLeanProjection);
 
-        return new PagedResultDto<ProductCardDto>
+        return new ProductCatalogPagedResultDto
         {
             Items = items,
             TotalCount = totalCount,
             Page = page,
-            PageSize = pageSize
+            PageSize = pageSize,
+            LowStockCount = lowStockCount,
+            OutOfStockCount = outOfStockCount
         };
     }
+
+    private async Task<HashSet<int>> ResolveBrandFilterIdsAsync(string brandsParam)
+    {
+        var tokens = brandsParam
+            .Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+            .Where(t => !string.IsNullOrWhiteSpace(t))
+            .ToList();
+
+        var resolvedIds = new HashSet<int>();
+        var slugTokens = new List<string>();
+
+        foreach (var token in tokens)
+        {
+            if (int.TryParse(token, out var id) && id > 0)
+            {
+                resolvedIds.Add(id);
+            }
+            else
+            {
+                slugTokens.Add(token.Replace('-', ' ').Replace('_', ' ').Trim().ToLowerInvariant());
+            }
+        }
+
+        if (slugTokens.Count > 0)
+        {
+            var brandLookup = await ReferenceCacheHelper.GetOrCreateAsync(
+                "ref:brands:lookup",
+                () => _unitOfWork.Brands.GetAll(b => !b.IsDeleted)
+                    .AsNoTracking()
+                    .Select(b => new BrandLookupItem(b.Id, b.Name))
+                    .ToListAsync(),
+                _memoryCache,
+                _cacheService);
+
+            var slugSet = slugTokens.ToHashSet(StringComparer.OrdinalIgnoreCase);
+            foreach (var brand in brandLookup)
+            {
+                if (string.IsNullOrWhiteSpace(brand.Name))
+                    continue;
+
+                var normalizedName = brand.Name.Replace('-', ' ').Replace('_', ' ').Trim().ToLowerInvariant();
+                var slug = CategorySlugResolver.ToSlug(brand.Name);
+                if (slugSet.Contains(normalizedName) || slugSet.Contains(slug.Replace('-', ' ')))
+                {
+                    resolvedIds.Add(brand.Id);
+                }
+            }
+        }
+
+        return resolvedIds;
+    }
+
+    private sealed record BrandLookupItem(int Id, string Name);
 
     public async Task<ProductDto> GetProductByIdAsync(int id)
     {

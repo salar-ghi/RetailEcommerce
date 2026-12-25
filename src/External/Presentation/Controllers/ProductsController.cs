@@ -1,4 +1,5 @@
 
+using Application.Configuration;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.RateLimiting;
 using Microsoft.Extensions.Caching.Memory;
@@ -13,15 +14,7 @@ public class ProductController : ControllerBase
 {
     private const string ProductImageSubFolder = "images/products";
     private const long MaxUploadSizeBytes = 10 * 1024 * 1024;
-    private const string CreateProductIdempotencyCachePrefix = "idempotency:product:create:";
-    private static readonly TimeSpan CreateProductIdempotencyTtl = TimeSpan.FromMinutes(10);
-    private static readonly Dictionary<string, IdempotencyLockEntry> CreateProductLocks = new(StringComparer.Ordinal);
-
-    private sealed class IdempotencyLockEntry
-    {
-        public SemaphoreSlim Semaphore { get; } = new(1, 1);
-        public int RefCount { get; set; }
-    }
+    private const string CreateProductIdempotencyScope = "product:create";
 
     private readonly IProductService _productService;
     private readonly ProductAttributeService _attributeService;
@@ -229,63 +222,23 @@ public class ProductController : ControllerBase
     public async Task<IActionResult> CreateProduct(
         CreateProductRequest dto,
         [FromServices] IMemoryCache memoryCache,
+        [FromServices] IRedisCacheService? redisCache = null,
         CancellationToken cancellationToken = default)
     {
         var idempotencyKey = Request?.Headers["Idempotency-Key"].FirstOrDefault()?.Trim();
-        if (string.IsNullOrEmpty(idempotencyKey))
-        {
-            var createdWithoutKey = await CreateProductCoreAsync(dto);
-            return CreatedAtAction(nameof(GetProductById), new { id = createdWithoutKey.Id }, createdWithoutKey);
-        }
+        var userId = User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                     ?? User?.FindFirst("sub")?.Value;
 
-        var cacheKey = $"{CreateProductIdempotencyCachePrefix}{idempotencyKey}";
-        if (memoryCache.TryGetValue<ProductDto>(cacheKey, out var cached) && cached != null)
-        {
-            return CreatedAtAction(nameof(GetProductById), new { id = cached.Id }, cached);
-        }
+        var created = await IdempotencyHelper.ExecuteAsync(
+            CreateProductIdempotencyScope,
+            userId,
+            idempotencyKey,
+            () => CreateProductCoreAsync(dto),
+            memoryCache,
+            redisCache,
+            cancellationToken: cancellationToken);
 
-        IdempotencyLockEntry lockEntry;
-        lock (CreateProductLocks)
-        {
-            if (!CreateProductLocks.TryGetValue(cacheKey, out lockEntry!))
-            {
-                lockEntry = new IdempotencyLockEntry();
-                CreateProductLocks[cacheKey] = lockEntry;
-            }
-            lockEntry.RefCount++;
-        }
-
-        var acquired = false;
-        try
-        {
-            await lockEntry.Semaphore.WaitAsync(cancellationToken);
-            acquired = true;
-
-            if (memoryCache.TryGetValue<ProductDto>(cacheKey, out cached) && cached != null)
-            {
-                return CreatedAtAction(nameof(GetProductById), new { id = cached.Id }, cached);
-            }
-
-            var created = await CreateProductCoreAsync(dto);
-            memoryCache.Set(cacheKey, created, CreateProductIdempotencyTtl);
-            return CreatedAtAction(nameof(GetProductById), new { id = created.Id }, created);
-        }
-        finally
-        {
-            if (acquired)
-            {
-                lockEntry.Semaphore.Release();
-            }
-
-            lock (CreateProductLocks)
-            {
-                lockEntry.RefCount--;
-                if (lockEntry.RefCount == 0)
-                {
-                    CreateProductLocks.Remove(cacheKey);
-                }
-            }
-        }
+        return CreatedAtAction(nameof(GetProductById), new { id = created.Id }, created);
     }
 
     private async Task<ProductDto> CreateProductCoreAsync(CreateProductRequest dto)

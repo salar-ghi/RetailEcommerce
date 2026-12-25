@@ -116,6 +116,21 @@ public sealed class DiscountScopeJsonConverter : JsonConverter<DiscountScopeDto>
     }
 }
 
+public sealed class ScopeLabelItemDto
+{
+    public string Id { get; set; } = string.Empty;
+    public string Label { get; set; } = string.Empty;
+}
+
+public sealed class DiscountScopeLabelsDto
+{
+    public List<ScopeLabelItemDto> Categories { get; set; } = new();
+    public List<ScopeLabelItemDto> Brands { get; set; } = new();
+    public List<ScopeLabelItemDto> Products { get; set; } = new();
+    public List<ScopeLabelItemDto> Users { get; set; } = new();
+    public List<ScopeLabelItemDto> Roles { get; set; } = new();
+}
+
 public class PromotionDiscountDto
 {
     public int Id { get; set; }
@@ -136,6 +151,7 @@ public class PromotionDiscountDto
     public bool IsStackable { get; set; }
     public int Priority { get; set; }
     public DiscountScopeDto Scope { get; set; } = new();
+    public DiscountScopeLabelsDto ScopeLabels { get; set; } = new();
     public List<long> ProductIds { get; set; } = new();
     public List<int> CategoryIds { get; set; } = new();
     public List<int> BrandIds { get; set; } = new();

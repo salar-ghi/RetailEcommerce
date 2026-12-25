@@ -44,14 +44,18 @@ public class PromotionService : IPromotionService
 
     public async Task<IEnumerable<PromotionDiscountDto>> GetAllDiscountsAsync()
     {
-        var promotions = await _unitOfWork.Promotions.GetPromotionsWithDetailsAsync();
-        return promotions.Select(ToDiscountDto).ToList();
+        var promotions = (await _unitOfWork.Promotions.GetPromotionsWithDetailsAsync()).ToList();
+        var dtos = promotions.Select(ToDiscountDto).ToList();
+        await PopulateScopeLabelsAsync(dtos);
+        return dtos;
     }
 
     public async Task<PromotionDiscountDto> GetDiscountAsync(int discountId)
     {
         var promotion = await GetPromotionOrThrowAsync(discountId);
-        return ToDiscountDto(promotion);
+        var dto = ToDiscountDto(promotion);
+        await PopulateScopeLabelsAsync(new[] { dto });
+        return dto;
     }
 
     public async Task<PromotionDiscountDto> CreateDiscountAsync(CreateDiscountRequestDto request)
@@ -113,7 +117,9 @@ public class PromotionService : IPromotionService
         await _unitOfWork.SaveChangesAsync();
         await _cacheService.RemoveCachedDataAsync(ActivePromotionsKey);
 
-        return ToDiscountDto(promotion);
+        var createdDto = ToDiscountDto(promotion);
+        await PopulateScopeLabelsAsync(new[] { createdDto });
+        return createdDto;
     }
 
     public async Task<PromotionDiscountDto> UpdateDiscountAsync(int discountId, UpdateDiscountRequestDto request)
@@ -246,7 +252,9 @@ public class PromotionService : IPromotionService
         await _unitOfWork.SaveChangesAsync();
         await _cacheService.RemoveCachedDataAsync(ActivePromotionsKey);
 
-        return ToDiscountDto(promotion);
+        var updatedDto = ToDiscountDto(promotion);
+        await PopulateScopeLabelsAsync(new[] { updatedDto });
+        return updatedDto;
     }
 
     public async Task DeleteDiscountAsync(int discountId)
@@ -703,6 +711,92 @@ public class PromotionService : IPromotionService
         }
 
         return promotion;
+    }
+
+    private async Task PopulateScopeLabelsAsync(IReadOnlyCollection<PromotionDiscountDto> dtos)
+    {
+        if (dtos.Count == 0)
+        {
+            return;
+        }
+
+        var categoryIds = dtos.SelectMany(d => d.CategoryIds).Distinct().ToList();
+        var brandIds = dtos.SelectMany(d => d.BrandIds).Distinct().ToList();
+        var productIds = dtos.SelectMany(d => d.ProductIds).Distinct().ToList();
+        var userIds = dtos.SelectMany(d => d.UserIds).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).ToList();
+        var roleIds = dtos.SelectMany(d => d.RoleIds).Distinct().ToList();
+
+        var categoryLabels = categoryIds.Count == 0
+            ? new Dictionary<int, string>()
+            : await _unitOfWork.Categories
+                .GetAll(c => categoryIds.Contains(c.Id) && !c.IsDeleted)
+                .AsNoTracking()
+                .Select(c => new { c.Id, c.Name })
+                .ToDictionaryAsync(c => c.Id, c => c.Name ?? $"Category #{c.Id}");
+
+        var brandLabels = brandIds.Count == 0
+            ? new Dictionary<int, string>()
+            : await _unitOfWork.Brands
+                .GetAll(b => brandIds.Contains(b.Id) && !b.IsDeleted)
+                .AsNoTracking()
+                .Select(b => new { b.Id, b.Name })
+                .ToDictionaryAsync(b => b.Id, b => b.Name ?? $"Brand #{b.Id}");
+
+        var productLabels = productIds.Count == 0
+            ? new Dictionary<long, string>()
+            : await _unitOfWork.Products
+                .GetAll(p => productIds.Contains(p.Id) && !p.IsDeleted)
+                .AsNoTracking()
+                .Select(p => new { p.Id, p.Name })
+                .ToDictionaryAsync(p => p.Id, p => p.Name ?? $"Product #{p.Id}");
+
+        var userLabels = userIds.Count == 0
+            ? new Dictionary<string, string>(StringComparer.Ordinal)
+            : (await _unitOfWork.Users
+                .GetAll(u => userIds.Contains(u.Id) && !u.IsDeleted)
+                .AsNoTracking()
+                .Select(u => new { u.Id, u.FirstName, u.LastName, u.Username, u.PhoneNumber })
+                .ToListAsync())
+                .ToDictionary(
+                    u => u.Id,
+                    u =>
+                    {
+                        var fullName = $"{u.FirstName} {u.LastName}".Trim();
+                        if (!string.IsNullOrWhiteSpace(fullName))
+                            return string.IsNullOrWhiteSpace(u.PhoneNumber) ? fullName : $"{fullName} ({u.PhoneNumber})";
+                        return !string.IsNullOrWhiteSpace(u.Username) ? u.Username : (u.PhoneNumber ?? u.Id);
+                    },
+                    StringComparer.Ordinal);
+
+        var roleLabels = roleIds.Count == 0
+            ? new Dictionary<int, string>()
+            : await _unitOfWork.Roles
+                .GetAll(r => roleIds.Contains(r.Id) && !r.IsDeleted)
+                .AsNoTracking()
+                .Select(r => new { r.Id, r.Name })
+                .ToDictionaryAsync(r => r.Id, r => r.Name ?? $"Role #{r.Id}");
+
+        foreach (var dto in dtos)
+        {
+            dto.ScopeLabels = new DiscountScopeLabelsDto
+            {
+                Categories = dto.CategoryIds
+                    .Select(id => new ScopeLabelItemDto { Id = id.ToString(), Label = categoryLabels.TryGetValue(id, out var label) ? label : $"#{id}" })
+                    .ToList(),
+                Brands = dto.BrandIds
+                    .Select(id => new ScopeLabelItemDto { Id = id.ToString(), Label = brandLabels.TryGetValue(id, out var label) ? label : $"#{id}" })
+                    .ToList(),
+                Products = dto.ProductIds
+                    .Select(id => new ScopeLabelItemDto { Id = id.ToString(), Label = productLabels.TryGetValue(id, out var label) ? label : $"#{id}" })
+                    .ToList(),
+                Users = dto.UserIds
+                    .Select(id => new ScopeLabelItemDto { Id = id, Label = userLabels.TryGetValue(id, out var label) ? label : id })
+                    .ToList(),
+                Roles = dto.RoleIds
+                    .Select(id => new ScopeLabelItemDto { Id = id.ToString(), Label = roleLabels.TryGetValue(id, out var label) ? label : $"#{id}" })
+                    .ToList()
+            };
+        }
     }
 
     private static PromotionDiscountDto ToDiscountDto(Promotion promotion)

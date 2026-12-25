@@ -19,6 +19,7 @@ public interface IInventoryService
     Task<IEnumerable<InventoryStockDto>> GetStockAsync(long? productId = null, int? spaceId = null, int? zoneId = null, int? shelfId = null);
     Task<StockInputDto> RegisterInputAsync(InventoryInputDto dto);
     Task<IEnumerable<StockInputDto>> GetInputsAsync(long? productId = null, int? supplierId = null, DateTime? from = null, DateTime? to = null);
+    Task<PagedResultDto<StockInputDto>> GetInputsPagedAsync(InventoryInputsQueryParams query, CancellationToken cancellationToken = default);
     Task<IEnumerable<StockInputDto>> GetRecentInputsAsync(int limit = 10);
     Task<IEnumerable<StockInputDto>> GetExpiringInputsAsync(int days = 30);
     Task ReserveAsync(long stockId, int quantity);

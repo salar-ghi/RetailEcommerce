@@ -73,6 +73,95 @@ public class UserService : IUserService
         return _mapper.Map<IEnumerable<UserDto>>(users);
     }
 
+    public async Task<PagedResultDto<UserListItemDto>> GetUsersPagedAsync(
+        UserQueryParams query,
+        CancellationToken cancellationToken = default)
+    {
+        query ??= new UserQueryParams();
+        var page = query.ResolvedPage;
+        var pageSize = query.ResolvedPageSize;
+
+        var usersQuery = _unitOfWork.Users
+            .GetAll(u => !u.IsDeleted)
+            .AsNoTracking();
+
+        if (!string.IsNullOrWhiteSpace(query.Role))
+        {
+            var roleFilter = query.Role.Trim();
+            if (int.TryParse(roleFilter, out var roleId))
+            {
+                usersQuery = usersQuery.Where(u =>
+                    u.UserRoles.Any(ur => !ur.IsDeleted && ur.RoleId == roleId));
+            }
+            else
+            {
+                var roleLower = roleFilter.ToLower();
+                usersQuery = usersQuery.Where(u =>
+                    u.UserRoles.Any(ur => !ur.IsDeleted && ur.Role != null && !ur.Role.IsDeleted && ur.Role.Name.ToLower() == roleLower));
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            var search = query.Search.Trim().ToLower();
+            usersQuery = usersQuery.Where(u =>
+                (u.FirstName != null && u.FirstName.ToLower().Contains(search)) ||
+                (u.LastName != null && u.LastName.ToLower().Contains(search)) ||
+                (u.Username != null && u.Username.ToLower().Contains(search)) ||
+                (u.Email != null && u.Email.ToLower().Contains(search)) ||
+                (u.PhoneNumber != null && u.PhoneNumber.ToLower().Contains(search)));
+        }
+
+        var totalCount = await usersQuery.CountAsync(cancellationToken);
+
+        var rows = await usersQuery
+            .OrderByDescending(u => u.CreatedTime)
+            .ThenBy(u => u.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(u => new
+            {
+                u.Id,
+                u.FirstName,
+                u.LastName,
+                u.Username,
+                u.Email,
+                u.PhoneNumber,
+                u.IsActive,
+                u.IsAdmin,
+                u.CreatedTime,
+                Roles = u.UserRoles
+                    .Where(ur => !ur.IsDeleted && ur.Role != null && !ur.Role.IsDeleted)
+                    .Select(ur => new { ur.RoleId, ur.Role.Name })
+                    .ToList()
+            })
+            .ToListAsync(cancellationToken);
+
+        var items = rows.Select(u => new UserListItemDto
+        {
+            Id = u.Id,
+            FirstName = u.FirstName ?? string.Empty,
+            LastName = u.LastName ?? string.Empty,
+            FullName = $"{u.FirstName} {u.LastName}".Trim(),
+            Username = u.Username ?? string.Empty,
+            Email = u.Email ?? string.Empty,
+            PhoneNumber = u.PhoneNumber ?? string.Empty,
+            IsActive = u.IsActive,
+            IsAdmin = u.IsAdmin,
+            Roles = u.Roles.Select(r => r.Name).ToList(),
+            RoleIds = u.Roles.Select(r => r.RoleId).ToList(),
+            CreatedTime = u.CreatedTime
+        }).ToList();
+
+        return new PagedResultDto<UserListItemDto>
+        {
+            Items = items,
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
     public async Task<UserDto> GetUserByIdAsync(string id)
     {
         var user = await _unitOfWork.Users.GetByIdWithPermissionsAsync(id);

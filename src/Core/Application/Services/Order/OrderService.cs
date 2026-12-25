@@ -400,40 +400,34 @@ public class OrderService : IOrderService
     public async Task<IEnumerable<OrderDto>> GetOrdersByUserIdAsync(string userId) => await GetUserOrdersAsync(userId);
     public async Task<IEnumerable<OrderDto>> ListOrdersAsync() => _mapper.Map<IEnumerable<OrderDto>>(await _unitOfWork.Orders.GetAllAsync(q => q.Include(o => o.Customer).Include(o => o.Items).ThenInclude(i => i.Product).Include(o => o.Payments)));
 
-    public async Task<PagedResultDto<OrderListItemDto>> ListOrdersPagedAsync(
+    public async Task<OrderPagedResultDto> ListOrdersPagedAsync(
         OrderQueryParams query,
         CancellationToken cancellationToken = default)
     {
         query ??= new OrderQueryParams();
-        var page = query.Page is > 0 ? query.Page.Value : 1;
-        var pageSize = query.PageSize is > 0 ? Math.Clamp(query.PageSize.Value, 1, 100) : 20;
+        var page = query.ResolvedPage;
+        var pageSize = query.ResolvedPageSize;
 
-        var ordersQuery = _unitOfWork.Orders
+        var baseQuery = _unitOfWork.Orders
             .GetAll(o => !o.IsDeleted)
             .AsNoTracking();
 
         if (!string.IsNullOrWhiteSpace(query.Status))
         {
             var status = ParseOrderStatusFilter(query.Status);
-            ordersQuery = ordersQuery.Where(o => o.Status == status);
-        }
-
-        if (!string.IsNullOrWhiteSpace(query.Channel))
-        {
-            var channel = ParseOrderChannelFilter(query.Channel);
-            ordersQuery = ordersQuery.Where(o => o.Channel == channel);
+            baseQuery = baseQuery.Where(o => o.Status == status);
         }
 
         if (!string.IsNullOrWhiteSpace(query.BranchId))
         {
             var branchId = query.BranchId.Trim();
-            ordersQuery = ordersQuery.Where(o => o.BranchId == branchId);
+            baseQuery = baseQuery.Where(o => o.BranchId == branchId);
         }
 
         if (query.From.HasValue)
         {
             var from = query.From.Value;
-            ordersQuery = ordersQuery.Where(o => o.CreatedTime >= from);
+            baseQuery = baseQuery.Where(o => o.CreatedTime >= from);
         }
 
         if (query.To.HasValue)
@@ -442,25 +436,73 @@ public class OrderService : IOrderService
             if (to.TimeOfDay == TimeSpan.Zero)
             {
                 var toExclusive = to.Date.AddDays(1);
-                ordersQuery = ordersQuery.Where(o => o.CreatedTime < toExclusive);
+                baseQuery = baseQuery.Where(o => o.CreatedTime < toExclusive);
             }
             else
             {
-                ordersQuery = ordersQuery.Where(o => o.CreatedTime <= to);
+                baseQuery = baseQuery.Where(o => o.CreatedTime <= to);
             }
         }
 
         if (!string.IsNullOrWhiteSpace(query.Search))
         {
             var search = query.Search.Trim().ToLower();
-            ordersQuery = ordersQuery.Where(o =>
+            baseQuery = baseQuery.Where(o =>
                 o.Id.ToLower().Contains(search) ||
                 (o.Customer != null && (
                     (o.Customer.FirstName != null && o.Customer.FirstName.ToLower().Contains(search)) ||
                     (o.Customer.LastName != null && o.Customer.LastName.ToLower().Contains(search)) ||
                     (o.Customer.PhoneNumber != null && o.Customer.PhoneNumber.ToLower().Contains(search)) ||
                     (o.Customer.Email != null && o.Customer.Email.ToLower().Contains(search)))) ||
-                (o.AppliedPromotionCode != null && o.AppliedPromotionCode.ToLower().Contains(search)));
+                (o.AppliedPromotionCode != null && o.AppliedPromotionCode.ToLower().Contains(search)) ||
+                o.Items.Any(i => i.Product != null && i.Product.Name != null && i.Product.Name.ToLower().Contains(search)));
+        }
+
+        // Compute channel tab counts over the filtered query (before channel filter) in a single grouped query.
+        var channelGroups = await baseQuery
+            .GroupBy(o => new { o.Channel, o.Source })
+            .Select(g => new { g.Key.Channel, g.Key.Source, Count = g.Count() })
+            .ToListAsync(cancellationToken);
+
+        var channelCounts = new OrderChannelCountsDto();
+        foreach (var group in channelGroups)
+        {
+            channelCounts.All += group.Count;
+            switch (group.Channel)
+            {
+                case OrderChannel.Online:
+                    channelCounts.Online += group.Count;
+                    break;
+                case OrderChannel.PhysicalPos:
+                    channelCounts.PhysicalPos += group.Count;
+                    break;
+                case OrderChannel.Phone:
+                    channelCounts.Phone += group.Count;
+                    break;
+                case OrderChannel.Marketplace:
+                    channelCounts.Marketplace += group.Count;
+                    break;
+            }
+
+            if (group.Source == OrderSource.AdminManual)
+            {
+                channelCounts.Panel += group.Count;
+            }
+        }
+
+        var ordersQuery = baseQuery;
+        if (!string.IsNullOrWhiteSpace(query.Channel))
+        {
+            var normalizedChannel = query.Channel.Trim().Replace("-", "_").ToLowerInvariant();
+            if (normalizedChannel is "panel" or "admin" or "admin_manual" or "adminmanual")
+            {
+                ordersQuery = ordersQuery.Where(o => o.Source == OrderSource.AdminManual);
+            }
+            else if (normalizedChannel != "all")
+            {
+                var channel = ParseOrderChannelFilter(query.Channel);
+                ordersQuery = ordersQuery.Where(o => o.Channel == channel);
+            }
         }
 
         var totalCount = await ordersQuery.CountAsync(cancellationToken);
@@ -561,13 +603,405 @@ public class OrderService : IOrderService
             };
         }).ToList();
 
-        return new PagedResultDto<OrderListItemDto>
+        return new OrderPagedResultDto
         {
             Items = items,
             TotalCount = totalCount,
             Page = page,
-            PageSize = pageSize
+            PageSize = pageSize,
+            ChannelCounts = channelCounts
         };
+    }
+
+    public async Task<OrderAnalyticsDto> GetOrderAnalyticsAsync(
+        OrderAnalyticsQueryParams query,
+        CancellationToken cancellationToken = default)
+    {
+        query ??= new OrderAnalyticsQueryParams();
+        var now = DateTime.UtcNow;
+        var rangeKey = string.IsNullOrWhiteSpace(query.Range) ? "monthly" : query.Range.Trim().ToLowerInvariant();
+        var (start, end) = ResolveOrderAnalyticsBounds(rangeKey, query.From, query.To, now);
+
+        var ordersQuery = _unitOfWork.Orders
+            .GetAll(o => !o.IsDeleted && o.CreatedTime >= start && o.CreatedTime < end)
+            .AsNoTracking();
+
+        if (!string.IsNullOrWhiteSpace(query.Status))
+        {
+            var status = ParseOrderStatusFilter(query.Status);
+            ordersQuery = ordersQuery.Where(o => o.Status == status);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Channel))
+        {
+            var normalizedChannel = query.Channel.Trim().Replace("-", "_").ToLowerInvariant();
+            if (normalizedChannel is "panel" or "admin" or "admin_manual" or "adminmanual")
+            {
+                ordersQuery = ordersQuery.Where(o => o.Source == OrderSource.AdminManual);
+            }
+            else if (normalizedChannel != "all")
+            {
+                var channel = ParseOrderChannelFilter(query.Channel);
+                ordersQuery = ordersQuery.Where(o => o.Channel == channel);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.BranchId))
+        {
+            var branchId = query.BranchId.Trim();
+            ordersQuery = ordersQuery.Where(o => o.BranchId == branchId);
+        }
+
+        var rows = await ordersQuery
+            .Select(o => new
+            {
+                o.Id,
+                o.CustomerId,
+                o.CreatedTime,
+                o.Status,
+                o.Source,
+                o.Channel,
+                o.DiscountAmount,
+                o.TaxAmount,
+                o.ShippingAmount,
+                Subtotal = o.Items.Sum(i => (decimal?)(i.Quantity * i.UnitPrice)) ?? 0m,
+                HasCompletedPayment = o.Payments.Any(p => !p.IsDeleted && p.Status == PaymentStatus.Completed)
+            })
+            .ToListAsync(cancellationToken);
+
+        var orderIds = rows.Select(r => r.Id).ToHashSet(StringComparer.Ordinal);
+        var paymentRows = orderIds.Count == 0
+            ? new List<(PaymentMethod Method, decimal Amount)>()
+            : (await _unitOfWork.Payments
+                .GetAll(p => !p.IsDeleted && p.Status == PaymentStatus.Completed && orderIds.Contains(p.OrderId))
+                .AsNoTracking()
+                .GroupBy(p => p.Method)
+                .Select(g => new { Method = g.Key, Amount = g.Sum(p => p.Amount) })
+                .ToListAsync(cancellationToken))
+                .Select(x => (x.Method, x.Amount))
+                .ToList();
+
+        decimal FinalAmountOf(decimal subtotal, decimal discount, decimal tax, decimal shipping) =>
+            Math.Max(0m, Math.Max(0m, subtotal - discount) + tax + shipping);
+
+        var reportable = rows
+            .Where(r => r.Status is not (OrderStatus.Cancelled or OrderStatus.Rejected))
+            .ToList();
+        var returns = rows
+            .Where(r => r.Status is OrderStatus.Returned or OrderStatus.PartiallyReturned)
+            .ToList();
+        var cancelledCount = rows.Count(r => r.Status == OrderStatus.Cancelled);
+        var revenueRows = reportable
+            .Where(r => r.Status is not (OrderStatus.Returned or OrderStatus.PartiallyReturned)
+                        && (r.Status is OrderStatus.Completed or OrderStatus.Delivered || r.HasCompletedPayment))
+            .ToList();
+
+        var totalRevenue = revenueRows.Sum(r => FinalAmountOf(r.Subtotal, r.DiscountAmount, r.TaxAmount, r.ShippingAmount));
+        var channelCounts = new OrderChannelCountsDto
+        {
+            All = rows.Count,
+            Online = rows.Count(r => r.Channel == OrderChannel.Online),
+            PhysicalPos = rows.Count(r => r.Channel == OrderChannel.PhysicalPos),
+            Phone = rows.Count(r => r.Channel == OrderChannel.Phone),
+            Marketplace = rows.Count(r => r.Channel == OrderChannel.Marketplace),
+            Panel = rows.Count(r => r.Source == OrderSource.AdminManual)
+        };
+
+        var statusBreakdown = rows
+            .GroupBy(r => MapClientOrderStatus(r.Status))
+            .Select(g => new NamedValueDto(g.Key, g.Count()))
+            .OrderByDescending(x => x.Value)
+            .ToList();
+
+        var channelRevenue = revenueRows
+            .GroupBy(r => MapClientOrderChannel(r.Channel))
+            .Select(g => new NamedValueDto(g.Key, g.Sum(x => FinalAmountOf(x.Subtotal, x.DiscountAmount, x.TaxAmount, x.ShippingAmount))))
+            .OrderByDescending(x => x.Value)
+            .ToList();
+
+        var paymentMethods = paymentRows
+            .Select(p => new NamedValueDto(p.Method.ToString(), p.Amount))
+            .OrderByDescending(x => x.Value)
+            .ToList();
+
+        var totalDays = Math.Max(1, (int)Math.Ceiling((end - start).TotalDays));
+        var useMonthlyBuckets = totalDays > 90;
+        var trend = useMonthlyBuckets
+            ? rows
+                .GroupBy(r => new DateTime(r.CreatedTime.Year, r.CreatedTime.Month, 1, 0, 0, 0, DateTimeKind.Utc))
+                .OrderBy(g => g.Key)
+                .Select(g => new OrderAnalyticsTrendPointDto(
+                    g.Key.ToString("yyyy-MM"),
+                    g.Key,
+                    g.Count(),
+                    g.Where(r => r.Status is not (OrderStatus.Cancelled or OrderStatus.Rejected or OrderStatus.Returned or OrderStatus.PartiallyReturned)
+                                 && (r.Status is OrderStatus.Completed or OrderStatus.Delivered || r.HasCompletedPayment))
+                        .Sum(r => FinalAmountOf(r.Subtotal, r.DiscountAmount, r.TaxAmount, r.ShippingAmount)),
+                    g.Count(r => r.Status is OrderStatus.Returned or OrderStatus.PartiallyReturned)))
+                .ToList()
+            : rows
+                .GroupBy(r => r.CreatedTime.Date)
+                .OrderBy(g => g.Key)
+                .Select(g => new OrderAnalyticsTrendPointDto(
+                    g.Key.ToString("yyyy-MM-dd"),
+                    g.Key,
+                    g.Count(),
+                    g.Where(r => r.Status is not (OrderStatus.Cancelled or OrderStatus.Rejected or OrderStatus.Returned or OrderStatus.PartiallyReturned)
+                                 && (r.Status is OrderStatus.Completed or OrderStatus.Delivered || r.HasCompletedPayment))
+                        .Sum(r => FinalAmountOf(r.Subtotal, r.DiscountAmount, r.TaxAmount, r.ShippingAmount)),
+                    g.Count(r => r.Status is OrderStatus.Returned or OrderStatus.PartiallyReturned)))
+                .ToList();
+
+        return new OrderAnalyticsDto
+        {
+            Range = rangeKey,
+            StartDate = start,
+            EndDate = end,
+            TotalOrders = rows.Count,
+            ReportableOrders = reportable.Count,
+            TotalRevenue = Math.Round(totalRevenue, 2, MidpointRounding.AwayFromZero),
+            TotalDiscounts = Math.Round(reportable.Sum(r => r.DiscountAmount), 2, MidpointRounding.AwayFromZero),
+            TotalTax = Math.Round(reportable.Sum(r => r.TaxAmount), 2, MidpointRounding.AwayFromZero),
+            TotalShipping = Math.Round(reportable.Sum(r => r.ShippingAmount), 2, MidpointRounding.AwayFromZero),
+            AverageOrderValue = revenueRows.Count == 0 ? 0m : Math.Round(totalRevenue / revenueRows.Count, 2, MidpointRounding.AwayFromZero),
+            UniqueCustomers = reportable.Select(r => r.CustomerId).Where(id => !string.IsNullOrWhiteSpace(id)).Distinct(StringComparer.Ordinal).Count(),
+            ReturnCount = returns.Count,
+            ReturnRate = rows.Count == 0 ? 0m : Math.Round(returns.Count * 100m / rows.Count, 2, MidpointRounding.AwayFromZero),
+            CancelledCount = cancelledCount,
+            ChannelCounts = channelCounts,
+            StatusBreakdown = statusBreakdown,
+            ChannelRevenue = channelRevenue,
+            PaymentMethods = paymentMethods,
+            Trend = trend,
+            UpdatedAt = now
+        };
+    }
+
+    public async Task<CustomerSegmentsResponseDto> GetCustomerSegmentsAsync(
+        CustomerSegmentsQueryParams query,
+        CancellationToken cancellationToken = default)
+    {
+        query ??= new CustomerSegmentsQueryParams();
+        var page = query.ResolvedPage;
+        var pageSize = query.ResolvedPageSize;
+        var now = DateTime.UtcNow;
+
+        var ordersQuery = _unitOfWork.Orders
+            .GetAll(o => !o.IsDeleted
+                         && o.Status != OrderStatus.Cancelled
+                         && o.Status != OrderStatus.Rejected)
+            .AsNoTracking();
+
+        if (query.From.HasValue)
+        {
+            ordersQuery = ordersQuery.Where(o => o.CreatedTime >= query.From.Value);
+        }
+
+        if (query.To.HasValue)
+        {
+            var to = query.To.Value;
+            if (to.TimeOfDay == TimeSpan.Zero)
+            {
+                var toExclusive = to.Date.AddDays(1);
+                ordersQuery = ordersQuery.Where(o => o.CreatedTime < toExclusive);
+            }
+            else
+            {
+                ordersQuery = ordersQuery.Where(o => o.CreatedTime <= to);
+            }
+        }
+
+        var orderStats = await ordersQuery
+            .GroupBy(o => o.CustomerId)
+            .Select(g => new
+            {
+                CustomerId = g.Key,
+                OrderCount = g.Count(),
+                TotalSpent = g.Sum(o =>
+                    (o.Items.Sum(i => (decimal?)(i.Quantity * i.UnitPrice)) ?? 0m)
+                    - o.DiscountAmount + o.TaxAmount + o.ShippingAmount),
+                FirstOrderDate = g.Min(o => o.CreatedTime),
+                LastOrderDate = g.Max(o => o.CreatedTime)
+            })
+            .ToListAsync(cancellationToken);
+
+        var statsByCustomer = orderStats
+            .Where(s => !string.IsNullOrWhiteSpace(s.CustomerId))
+            .ToDictionary(s => s.CustomerId, StringComparer.Ordinal);
+
+        var allUsers = await _unitOfWork.Users
+            .GetAll(u => !u.IsDeleted)
+            .AsNoTracking()
+            .Select(u => new
+            {
+                u.Id,
+                u.FirstName,
+                u.LastName,
+                u.PhoneNumber,
+                u.Email
+            })
+            .ToListAsync(cancellationToken);
+
+        var userIds = allUsers.Select(u => u.Id).ToHashSet(StringComparer.Ordinal);
+        var allRows = new List<CustomerSegmentRowDto>(allUsers.Count + statsByCustomer.Count);
+
+        foreach (var u in allUsers)
+        {
+            statsByCustomer.TryGetValue(u.Id, out var stat);
+            var orderCount = stat?.OrderCount ?? 0;
+            var totalSpent = Math.Max(0m, stat?.TotalSpent ?? 0m);
+            var lastOrder = stat?.LastOrderDate;
+            var daysSince = lastOrder.HasValue ? Math.Max(0, (int)(now - lastOrder.Value).TotalDays) : (int?)null;
+
+            allRows.Add(new CustomerSegmentRowDto
+            {
+                CustomerId = u.Id,
+                Name = $"{u.FirstName} {u.LastName}".Trim(),
+                PhoneNumber = u.PhoneNumber ?? string.Empty,
+                Email = u.Email ?? string.Empty,
+                Segment = ClassifyCustomerSegment(orderCount, totalSpent, daysSince),
+                OrderCount = orderCount,
+                TotalSpent = Math.Round(totalSpent, 2, MidpointRounding.AwayFromZero),
+                AverageOrderValue = orderCount == 0 ? 0m : Math.Round(totalSpent / orderCount, 2, MidpointRounding.AwayFromZero),
+                FirstOrderDate = stat?.FirstOrderDate,
+                LastOrderDate = lastOrder,
+                DaysSinceLastOrder = daysSince
+            });
+        }
+
+        // Include orders referencing customer IDs not present in Users list (edge case for guest/legacy orders).
+        foreach (var (customerId, stat) in statsByCustomer)
+        {
+            if (userIds.Contains(customerId))
+                continue;
+
+            var totalSpent = Math.Max(0m, stat.TotalSpent);
+            var daysSince = Math.Max(0, (int)(now - stat.LastOrderDate).TotalDays);
+            allRows.Add(new CustomerSegmentRowDto
+            {
+                CustomerId = customerId,
+                Name = customerId,
+                Segment = ClassifyCustomerSegment(stat.OrderCount, totalSpent, daysSince),
+                OrderCount = stat.OrderCount,
+                TotalSpent = Math.Round(totalSpent, 2, MidpointRounding.AwayFromZero),
+                AverageOrderValue = stat.OrderCount == 0 ? 0m : Math.Round(totalSpent / stat.OrderCount, 2, MidpointRounding.AwayFromZero),
+                FirstOrderDate = stat.FirstOrderDate,
+                LastOrderDate = stat.LastOrderDate,
+                DaysSinceLastOrder = daysSince
+            });
+        }
+
+        var totalCustomers = allRows.Count;
+        var activeCustomers = allRows.Count(r => r.OrderCount > 0);
+        var totalRevenue = Math.Round(allRows.Sum(r => r.TotalSpent), 2, MidpointRounding.AwayFromZero);
+
+        var segmentDefinitions = new (string Key, string Label)[]
+        {
+            ("vip", "VIP"),
+            ("loyal", "Loyal"),
+            ("returning", "Returning"),
+            ("new", "New"),
+            ("at_risk", "At Risk"),
+            ("inactive", "No Orders")
+        };
+
+        var buckets = segmentDefinitions.Select(def =>
+        {
+            var matched = allRows.Where(r => r.Segment == def.Key).ToList();
+            var segRevenue = Math.Round(matched.Sum(r => r.TotalSpent), 2, MidpointRounding.AwayFromZero);
+            return new CustomerSegmentBucketDto
+            {
+                Key = def.Key,
+                Label = def.Label,
+                CustomerCount = matched.Count,
+                TotalRevenue = segRevenue,
+                AverageSpend = matched.Count == 0 ? 0m : Math.Round(segRevenue / matched.Count, 2, MidpointRounding.AwayFromZero),
+                SharePercent = totalCustomers == 0 ? 0m : Math.Round(matched.Count * 100m / totalCustomers, 2, MidpointRounding.AwayFromZero)
+            };
+        }).ToList();
+
+        IEnumerable<CustomerSegmentRowDto> filtered = allRows;
+        if (!string.IsNullOrWhiteSpace(query.Segment) && !string.Equals(query.Segment.Trim(), "all", StringComparison.OrdinalIgnoreCase))
+        {
+            var seg = query.Segment.Trim().ToLowerInvariant();
+            filtered = filtered.Where(r => r.Segment == seg);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            var term = query.Search.Trim();
+            filtered = filtered.Where(r =>
+                r.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                r.PhoneNumber.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                r.Email.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                r.CustomerId.Contains(term, StringComparison.OrdinalIgnoreCase));
+        }
+
+        var filteredList = filtered
+            .OrderByDescending(r => r.TotalSpent)
+            .ThenByDescending(r => r.OrderCount)
+            .ThenBy(r => r.Name)
+            .ToList();
+
+        return new CustomerSegmentsResponseDto
+        {
+            Items = filteredList.Skip((page - 1) * pageSize).Take(pageSize).ToList(),
+            TotalCount = filteredList.Count,
+            Page = page,
+            PageSize = pageSize,
+            TotalCustomers = totalCustomers,
+            ActiveCustomers = activeCustomers,
+            TotalRevenue = totalRevenue,
+            AverageLifetimeValue = activeCustomers == 0 ? 0m : Math.Round(totalRevenue / activeCustomers, 2, MidpointRounding.AwayFromZero),
+            Segments = buckets,
+            UpdatedAt = now
+        };
+    }
+
+    private static (DateTime Start, DateTime End) ResolveOrderAnalyticsBounds(
+        string rangeKey,
+        DateTime? from,
+        DateTime? to,
+        DateTime now)
+    {
+        if (from.HasValue || to.HasValue)
+        {
+            var start = from ?? now.Date.AddDays(-29);
+            var end = to.HasValue
+                ? (to.Value.TimeOfDay == TimeSpan.Zero ? to.Value.Date.AddDays(1) : to.Value)
+                : now.Date.AddDays(1);
+            return (start, end);
+        }
+
+        return rangeKey switch
+        {
+            "daily" or "today" or "1d" => (now.Date, now.Date.AddDays(1)),
+            "weekly" or "7d" => (now.Date.AddDays(-6), now.Date.AddDays(1)),
+            "30d" => (now.Date.AddDays(-29), now.Date.AddDays(1)),
+            "90d" or "quarterly" => (now.Date.AddDays(-89), now.Date.AddDays(1)),
+            "yearly" or "365d" or "1y" => (new DateTime(now.Year, 1, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(now.Year + 1, 1, 1, 0, 0, 0, DateTimeKind.Utc)),
+            _ => (new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc), new DateTime(now.Year, now.Month, 1, 0, 0, 0, DateTimeKind.Utc).AddMonths(1))
+        };
+    }
+
+    private static string ClassifyCustomerSegment(int orderCount, decimal totalSpent, int? daysSinceLastOrder)
+    {
+        if (orderCount <= 0)
+            return "inactive";
+
+        if (daysSinceLastOrder is > 90)
+            return "at_risk";
+
+        if (orderCount >= 6 || totalSpent >= 10_000_000m)
+            return "vip";
+
+        if (orderCount >= 4)
+            return "loyal";
+
+        if (orderCount >= 2)
+            return "returning";
+
+        return "new";
     }
 
     public async Task<IEnumerable<OrderDto>> ListReturnsAsync() => _mapper.Map<IEnumerable<OrderDto>>(await _unitOfWork.Orders.GetAllAsync(q => q.Where(o => !o.IsDeleted && (o.Status == OrderStatus.Returned || o.Status == OrderStatus.PartiallyReturned)).OrderByDescending(o => o.CreatedTime).Include(o => o.Customer).Include(o => o.Items).ThenInclude(i => i.Product).Include(o => o.Payments)));

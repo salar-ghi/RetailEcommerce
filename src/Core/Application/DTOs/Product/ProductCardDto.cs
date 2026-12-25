@@ -41,21 +41,62 @@ public sealed class ProductFilterSpecDto
     public string Value { get; set; } = string.Empty;
 }
 
+public sealed class ProductCatalogPagedResultDto : PagedResultDto<ProductCardDto>
+{
+    public int LowStockCount { get; set; }
+    public int OutOfStockCount { get; set; }
+}
+
 public sealed class ProductCatalogQueryParams
 {
     public int? Page { get; set; }
+    public int? PageIndex { get; set; }
     public int? PageSize { get; set; }
     public string? CategorySlug { get; set; }
     public int? CategoryId { get; set; }
+    public string? Brands { get; set; }
+    public bool? InStock { get; set; }
+    public decimal? MinPrice { get; set; }
+    public decimal? MaxPrice { get; set; }
+    public string? Status { get; set; }
+    public string? StockHealth { get; set; }
     public string? Search { get; set; }
     public string? Sort { get; set; }
+    public string? SortBy { get; set; }
+
+    [JsonIgnore]
+    public int? EffectivePage => Page ?? PageIndex;
+
+    [JsonIgnore]
+    public string? EffectiveSort => !string.IsNullOrWhiteSpace(SortBy) ? SortBy : Sort;
 
     [JsonIgnore]
     public bool HasQueryParameters =>
         Page.HasValue ||
+        PageIndex.HasValue ||
         PageSize.HasValue ||
         !string.IsNullOrWhiteSpace(CategorySlug) ||
         CategoryId.HasValue ||
+        !string.IsNullOrWhiteSpace(Brands) ||
+        InStock.HasValue ||
+        MinPrice.HasValue ||
+        MaxPrice.HasValue ||
+        !string.IsNullOrWhiteSpace(Status) ||
+        !string.IsNullOrWhiteSpace(StockHealth) ||
         !string.IsNullOrWhiteSpace(Search) ||
-        !string.IsNullOrWhiteSpace(Sort);
+        !string.IsNullOrWhiteSpace(Sort) ||
+        !string.IsNullOrWhiteSpace(SortBy);
+
+    [JsonIgnore]
+    public bool UseLeanProjection =>
+        Page.HasValue ||
+        PageIndex.HasValue ||
+        PageSize.HasValue ||
+        !string.IsNullOrWhiteSpace(Brands) ||
+        InStock.HasValue ||
+        MinPrice.HasValue ||
+        MaxPrice.HasValue ||
+        !string.IsNullOrWhiteSpace(Status) ||
+        !string.IsNullOrWhiteSpace(StockHealth) ||
+        !string.IsNullOrWhiteSpace(SortBy);
 }

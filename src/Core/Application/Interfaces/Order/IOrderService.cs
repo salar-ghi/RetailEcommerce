@@ -9,7 +9,9 @@ public interface IOrderService
     Task<OrderDto> GetOrderByIdAsync(string orderId);
     Task<IEnumerable<OrderDto>> GetUserOrdersAsync(string userId);
     Task<IEnumerable<OrderDto>> ListOrdersAsync();
-    Task<PagedResultDto<OrderListItemDto>> ListOrdersPagedAsync(OrderQueryParams query, CancellationToken cancellationToken = default);
+    Task<OrderPagedResultDto> ListOrdersPagedAsync(OrderQueryParams query, CancellationToken cancellationToken = default);
+    Task<OrderAnalyticsDto> GetOrderAnalyticsAsync(OrderAnalyticsQueryParams query, CancellationToken cancellationToken = default);
+    Task<CustomerSegmentsResponseDto> GetCustomerSegmentsAsync(CustomerSegmentsQueryParams query, CancellationToken cancellationToken = default);
     Task UpdateOrderStatusAsync(string orderId, OrderStatus status);
     Task<OrderDto> UpdateManualOrderAsync(string orderId, UpdateManualOrderRequest request);
     Task CancelOrderAsync(string orderId);

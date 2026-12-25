@@ -77,10 +77,18 @@ public class UserController : ControllerBase
 
     // User CRUD Operations
     [HttpGet("users")]
-    public async Task<IActionResult> GetAllUsers()
+    public async Task<IActionResult> GetAllUsers(
+        [FromQuery] UserQueryParams? query = null,
+        CancellationToken cancellationToken = default)
     {
         var (denied, _) = await RequirePermissionAsync(PermissionCatalog.UsersRead);
         if (denied != null) return denied;
+
+        if (query is { HasQueryParameters: true })
+        {
+            var pagedUsers = await _userService.GetUsersPagedAsync(query, cancellationToken);
+            return Ok(pagedUsers);
+        }
 
         var users = await _userService.GetAllUsersAsync();
         return Ok(users);

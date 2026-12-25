@@ -1,5 +1,7 @@
+using Application.Configuration;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc;
+using Microsoft.Extensions.Caching.Memory;
 using Presentation.Helpers;
 
 namespace Presentation.Controllers;
@@ -9,6 +11,8 @@ namespace Presentation.Controllers;
 [Authorize]
 public class OrderController : ControllerBase
 {
+    private const string CreateManualOrderIdempotencyScope = "order:admin:create";
+
     private readonly IOrderService _orderService;
     private readonly IHomeCacheService _homeCacheService;
     private readonly ICurrentUserService _currentUserService;
@@ -28,7 +32,7 @@ public class OrderController : ControllerBase
 
     [HttpGet("admin/orders")]
     [RequirePermission(PermissionCatalog.OrdersRead)]
-    public async Task<ActionResult<PagedResultDto<OrderListItemDto>>> ListOrders(
+    public async Task<ActionResult<OrderPagedResultDto>> ListOrders(
         [FromQuery] OrderQueryParams? query = null,
         CancellationToken cancellationToken = default)
     {
@@ -36,12 +40,53 @@ public class OrderController : ControllerBase
         return Ok(orders);
     }
 
+    [HttpGet("admin/orders/analytics")]
+    [RequirePermission(PermissionCatalog.OrdersRead)]
+    public async Task<ActionResult<OrderAnalyticsDto>> GetOrderAnalytics(
+        [FromQuery] OrderAnalyticsQueryParams? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        var analytics = await _orderService.GetOrderAnalyticsAsync(query ?? new OrderAnalyticsQueryParams(), cancellationToken);
+        return Ok(analytics);
+    }
+
+    [HttpGet("admin/customers/segments")]
+    [RequirePermission(PermissionCatalog.OrdersRead)]
+    public async Task<ActionResult<CustomerSegmentsResponseDto>> GetCustomerSegments(
+        [FromQuery] CustomerSegmentsQueryParams? query = null,
+        CancellationToken cancellationToken = default)
+    {
+        var segments = await _orderService.GetCustomerSegmentsAsync(query ?? new CustomerSegmentsQueryParams(), cancellationToken);
+        return Ok(segments);
+    }
+
     [HttpPost("admin/orders")]
     [RequirePermission(PermissionCatalog.OrdersWrite)]
-    public async Task<ActionResult<OrderDto>> CreateManualOrder([FromBody] CreateManualOrderRequest request)
+    public async Task<ActionResult<OrderDto>> CreateManualOrder(
+        [FromBody] CreateManualOrderRequest request,
+        [FromServices] IMemoryCache memoryCache,
+        [FromServices] IRedisCacheService? redisCache = null,
+        CancellationToken cancellationToken = default)
     {
-        var order = await _orderService.CreateManualOrderAsync(request);
-        await InvalidateHomeCacheAsync();
+        var idempotencyKey = Request?.Headers["Idempotency-Key"].FirstOrDefault()?.Trim();
+        var userId = _currentUserService.UserId
+                     ?? User?.FindFirst(System.Security.Claims.ClaimTypes.NameIdentifier)?.Value
+                     ?? User?.FindFirst("sub")?.Value;
+
+        var order = await IdempotencyHelper.ExecuteAsync(
+            CreateManualOrderIdempotencyScope,
+            userId,
+            idempotencyKey,
+            async () =>
+            {
+                var created = await _orderService.CreateManualOrderAsync(request);
+                await InvalidateHomeCacheAsync();
+                return created;
+            },
+            memoryCache,
+            redisCache,
+            cancellationToken: cancellationToken);
+
         return CreatedAtAction(nameof(GetOrderById), new { orderId = order.Id }, order);
     }
 

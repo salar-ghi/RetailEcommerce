@@ -23,6 +23,7 @@ public interface IUserService
 
     //***********
     Task<IEnumerable<UserDto>> GetAllUsersAsync();
+    Task<PagedResultDto<UserListItemDto>> GetUsersPagedAsync(UserQueryParams query, CancellationToken cancellationToken = default);
     Task<UserDto> GetUserByIdAsync(string id);
     Task<UserDto> UpdateUserAsync(UserDto userDto);
     Task DeleteUserAsync(string id);

@@ -162,11 +162,31 @@ public class StockInputDto
 
 public class InventorySummaryDto
 {
+    public int TotalSkus { get; set; }
+    public int TotalStockUnits { get; set; }
     public int TotalQuantity { get; set; }
     public int TotalReserved { get; set; }
     public int TotalAvailable { get; set; }
     public int LowStockCount { get; set; }
+    public int OutOfStockCount { get; set; }
+    public int ExpiringSoonCount { get; set; }
+    public int SpacesCount { get; set; }
     public int SpaceCount { get; set; }
     public int ZoneCount { get; set; }
     public int ShelfCount { get; set; }
+}
+
+public sealed class InventoryInputsQueryParams
+{
+    public long? ProductId { get; set; }
+    public int? SupplierId { get; set; }
+    public string? Search { get; set; }
+    public DateTime? From { get; set; }
+    public DateTime? To { get; set; }
+    public int? Page { get; set; }
+    public int? PageIndex { get; set; }
+    public int? PageSize { get; set; }
+
+    public int ResolvedPage => Page is > 0 ? Page.Value : (PageIndex is > 0 ? PageIndex.Value : 1);
+    public int ResolvedPageSize => PageSize is > 0 ? Math.Clamp(PageSize.Value, 1, 100) : 20;
 }

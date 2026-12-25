@@ -4,7 +4,7 @@ public interface IProductService
 {
     Task<IEnumerable<ProductDto>> GetAllProductsAsync();
     Task<IReadOnlyList<ProductCardDto>> GetAllProductCardsAsync();
-    Task<PagedResultDto<ProductCardDto>> GetProductCardsPagedAsync(ProductCatalogQueryParams query);
+    Task<ProductCatalogPagedResultDto> GetProductCardsPagedAsync(ProductCatalogQueryParams query);
     Task<ProductDto> GetProductByIdAsync(int id);
     Task<ProductDto> GetProductDetailByIdAsync(int id);
     Task<IEnumerable<ProductDto>> GetProductsByCategory(string categoryName);

@@ -26,20 +26,58 @@ public class InventoryService : IInventoryService
 
     public async Task<InventorySummaryDto> GetSummaryAsync()
     {
-        var stocks = await _unitOfWork.ProductStocks.GetAllAsync();
-        var spaces = await _unitOfWork.StorageSpaces.GetAllAsync(space => !space.IsDeleted);
-        var zones = await _unitOfWork.StorageZones.GetAllAsync(zone => !zone.IsDeleted && !zone.Space.IsDeleted);
-        var shelves = await _unitOfWork.Shelves.GetAllAsync(shelf => !shelf.IsDeleted && !shelf.Space.IsDeleted && (shelf.Zone == null || !shelf.Zone.IsDeleted));
+        var today = DateTime.UtcNow.Date;
+        var expiringUntil = today.AddDays(30);
+
+        var stockAgg = await _unitOfWork.ProductStocks
+            .GetAll(s => !s.IsDeleted)
+            .GroupBy(_ => 1)
+            .Select(g => new
+            {
+                TotalQuantity = g.Sum(s => s.Quantity),
+                TotalReserved = g.Sum(s => s.ReservedQuantity)
+            })
+            .FirstOrDefaultAsync();
+
+        var totalQuantity = stockAgg?.TotalQuantity ?? 0;
+        var totalReserved = stockAgg?.TotalReserved ?? 0;
+        var totalAvailable = Math.Max(0, totalQuantity - totalReserved);
+
+        var activeProductsQuery = _unitOfWork.Products.GetAll(p => !p.IsDeleted && p.IsActive);
+        var totalSkus = await activeProductsQuery.CountAsync();
+        var (lowStockCount, outOfStockCount) = await ProductCardQueryHelper.ComputeStockHealthCountsAsync(activeProductsQuery);
+
+        var expiringSoonCount = await _unitOfWork.ProductStocks
+            .GetAll(s => !s.IsDeleted
+                         && s.ProductInventoryBatchId != null
+                         && s.ProductInventoryBatch != null
+                         && !s.ProductInventoryBatch.IsDeleted
+                         && s.Product != null
+                         && !s.Product.IsDeleted
+                         && s.Product.HasExpirationDate
+                         && s.ProductInventoryBatch.ExpiryDate.HasValue
+                         && s.ProductInventoryBatch.ExpiryDate.Value.Date >= today
+                         && s.ProductInventoryBatch.ExpiryDate.Value.Date <= expiringUntil)
+            .CountAsync();
+
+        var spacesCount = await _unitOfWork.StorageSpaces.GetAll(space => !space.IsDeleted).CountAsync();
+        var zoneCount = await _unitOfWork.StorageZones.GetAll(zone => !zone.IsDeleted && !zone.Space.IsDeleted).CountAsync();
+        var shelfCount = await _unitOfWork.Shelves.GetAll(shelf => !shelf.IsDeleted && !shelf.Space.IsDeleted && (shelf.Zone == null || !shelf.Zone.IsDeleted)).CountAsync();
 
         return new InventorySummaryDto
         {
-            TotalQuantity = stocks.Sum(s => s.Quantity),
-            TotalReserved = stocks.Sum(s => s.ReservedQuantity),
-            TotalAvailable = stocks.Sum(s => s.AvailableQuantity),
-            LowStockCount = stocks.Count(s => s.AvailableQuantity <= s.ReorderThreshold),
-            SpaceCount = spaces.Count(),
-            ZoneCount = zones.Count(),
-            ShelfCount = shelves.Count()
+            TotalSkus = totalSkus,
+            TotalStockUnits = totalQuantity,
+            TotalQuantity = totalQuantity,
+            TotalReserved = totalReserved,
+            TotalAvailable = totalAvailable,
+            LowStockCount = lowStockCount,
+            OutOfStockCount = outOfStockCount,
+            ExpiringSoonCount = expiringSoonCount,
+            SpacesCount = spacesCount,
+            SpaceCount = spacesCount,
+            ZoneCount = zoneCount,
+            ShelfCount = shelfCount
         };
     }
 
@@ -410,6 +448,103 @@ public class InventoryService : IInventoryService
         if (from.HasValue) query = query.Where(s => s.ProductInventoryBatch.EffectiveDate >= from.Value);
         if (to.HasValue) query = query.Where(s => s.ProductInventoryBatch.EffectiveDate <= to.Value);
         return await query.OrderByDescending(s => s.ProductInventoryBatch.EffectiveDate).ThenByDescending(s => s.Id).Select(s => MapInput(s)).ToListAsync();
+    }
+
+    public async Task<PagedResultDto<StockInputDto>> GetInputsPagedAsync(
+        InventoryInputsQueryParams queryParams,
+        CancellationToken cancellationToken = default)
+    {
+        queryParams ??= new InventoryInputsQueryParams();
+        var page = queryParams.ResolvedPage;
+        var pageSize = queryParams.ResolvedPageSize;
+
+        var query = _unitOfWork.ProductStocks
+            .GetAll(s => !s.IsDeleted && s.ProductInventoryBatchId != null && s.ProductInventoryBatch != null && !s.ProductInventoryBatch.IsDeleted)
+            .AsNoTracking();
+
+        if (queryParams.ProductId.HasValue)
+        {
+            var productId = queryParams.ProductId.Value;
+            query = query.Where(s => s.ProductId == productId);
+        }
+
+        if (queryParams.SupplierId.HasValue)
+        {
+            var supplierId = queryParams.SupplierId.Value;
+            query = query.Where(s => s.ProductInventoryBatch!.SupplierId == supplierId);
+        }
+
+        if (queryParams.From.HasValue)
+        {
+            var from = queryParams.From.Value;
+            query = query.Where(s => s.ProductInventoryBatch!.EffectiveDate >= from);
+        }
+
+        if (queryParams.To.HasValue)
+        {
+            var to = queryParams.To.Value;
+            if (to.TimeOfDay == TimeSpan.Zero)
+            {
+                var toExclusive = to.Date.AddDays(1);
+                query = query.Where(s => s.ProductInventoryBatch!.EffectiveDate < toExclusive);
+            }
+            else
+            {
+                query = query.Where(s => s.ProductInventoryBatch!.EffectiveDate <= to);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(queryParams.Search))
+        {
+            var search = queryParams.Search.Trim().ToLower();
+            query = query.Where(s =>
+                (s.Product != null && s.Product.Name != null && s.Product.Name.ToLower().Contains(search)) ||
+                (s.ProductInventoryBatch!.BatchNumber != null && s.ProductInventoryBatch.BatchNumber.ToLower().Contains(search)) ||
+                (s.ProductInventoryBatch.Supplier != null && s.ProductInventoryBatch.Supplier.Name != null && s.ProductInventoryBatch.Supplier.Name.ToLower().Contains(search)) ||
+                (s.ProductInventoryBatch.Notes != null && s.ProductInventoryBatch.Notes.ToLower().Contains(search)));
+        }
+
+        var totalCount = await query.CountAsync(cancellationToken);
+
+        var items = await query
+            .OrderByDescending(s => s.ProductInventoryBatch!.EffectiveDate)
+            .ThenByDescending(s => s.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(s => new StockInputDto
+            {
+                Id = s.ProductInventoryBatchId ?? s.Id,
+                ProductId = s.ProductId,
+                ProductName = s.Product != null ? s.Product.Name : null,
+                BatchNumber = s.ProductInventoryBatch!.BatchNumber,
+                Quantity = s.ProductInventoryBatch.Quantity,
+                SoldQuantity = s.ProductInventoryBatch.SoldQuantity,
+                CostPrice = s.ProductInventoryBatch.CostPrice,
+                SalePrice = s.ProductInventoryBatch.SellingPrice,
+                Currency = s.ProductInventoryBatch.Currency,
+                PricingTier = s.ProductInventoryBatch.PricingTier,
+                SupplierId = s.ProductInventoryBatch.SupplierId,
+                SupplierName = s.ProductInventoryBatch.Supplier != null ? s.ProductInventoryBatch.Supplier.Name : null,
+                SpaceId = s.SpaceId,
+                SpaceName = s.Space != null ? s.Space.Name : null,
+                ZoneId = s.ZoneId,
+                ZoneName = s.Zone != null ? s.Zone.Name : null,
+                ShelfId = s.ShelfId,
+                ShelfCode = s.Shelf != null ? s.Shelf.Code : null,
+                ReceivedDate = s.ProductInventoryBatch.EffectiveDate,
+                ExpiryDate = s.ProductInventoryBatch.ExpiryDate,
+                Notes = s.ProductInventoryBatch.Notes ?? s.LocationNote,
+                CreatedAt = s.ProductInventoryBatch.CreatedTime
+            })
+            .ToListAsync(cancellationToken);
+
+        return new PagedResultDto<StockInputDto>
+        {
+            Items = items,
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
     }
 
     public async Task<IEnumerable<StockInputDto>> GetRecentInputsAsync(int limit = 10)

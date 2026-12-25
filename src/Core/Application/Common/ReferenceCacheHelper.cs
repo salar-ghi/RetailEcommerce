@@ -17,6 +17,7 @@ public static class ReferenceCacheKeys
     public static string CategoryById(int id) => $"ref:categories:id:{id}";
 
     public const string BrandsAll = "ref:brands:all";
+    public const string BrandsLookup = "ref:brands:lookup";
     public static string BrandById(int id) => $"ref:brands:id:{id}";
 
     public const string AttributeDefinitionsAll = "ref:attr-defs:all";
@@ -189,6 +190,7 @@ public static class ReferenceCacheHelper
                 memoryCache,
                 redisCache,
                 ReferenceCacheKeys.BrandsAll,
+                ReferenceCacheKeys.BrandsLookup,
                 ReferenceCacheKeys.CategoriesDetails,
                 ReferenceCacheKeys.BrandById(brandId.Value));
         }
@@ -197,6 +199,7 @@ public static class ReferenceCacheHelper
             memoryCache,
             redisCache,
             ReferenceCacheKeys.BrandsAll,
+            ReferenceCacheKeys.BrandsLookup,
             ReferenceCacheKeys.CategoriesDetails);
     }
 
