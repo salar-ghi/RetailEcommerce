@@ -83,6 +83,110 @@ public class AuthController : ControllerBase
             HttpContext.TraceIdentifier));
     }
 
+    [HttpPost("admin/login")]
+    public async Task<IActionResult> AdminLogin(LoginDto model)
+    {
+        var result = await _userService.AuthenticateAsync(model);
+        if (!result.IsSuccess)
+        {
+            return Unauthorized(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status401Unauthorized,
+                ErrorCode = ErrorCodes.Unauthorized,
+                Message = result.ErrorMessage,
+                TraceId = HttpContext.TraceIdentifier,
+                Path = HttpContext.Request.Path
+            });
+        }
+
+        if (!AdminPanelRoles.HasAdminPanelAccess(result.User?.Roles))
+        {
+            if (!string.IsNullOrWhiteSpace(result.RefreshToken))
+                await _userService.RevokeRefreshTokenAsync(result.RefreshToken);
+
+            return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+                ErrorCode = ErrorCodes.Forbidden,
+                Message = AdminPanelRoles.AccessDeniedMessage,
+                TraceId = HttpContext.TraceIdentifier,
+                Path = HttpContext.Request.Path
+            });
+        }
+
+        AppendRefreshTokenCookie(result.RefreshToken);
+        EnqueueStitchIfPresent(model?.AnonymousId, result.User?.Id);
+
+        return Ok(ApiResponse<object>.Ok(
+            new { Token = result.JwtToken, RefreshToken = result.RefreshToken, User = result.User },
+            "Admin login completed successfully.",
+            HttpContext.TraceIdentifier));
+    }
+
+    [HttpPost("admin/refresh")]
+    public async Task<IActionResult> AdminRefresh([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RefreshModel? model = null)
+    {
+        var refreshToken = !string.IsNullOrWhiteSpace(model?.RefreshToken)
+            ? model!.RefreshToken!.Trim()
+            : Request.Cookies[RefreshTokenCookieName];
+
+        if (string.IsNullOrWhiteSpace(refreshToken))
+        {
+            return BadRequest(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status400BadRequest,
+                ErrorCode = ErrorCodes.BadRequest,
+                Message = "Refresh token is required.",
+                TraceId = HttpContext.TraceIdentifier,
+                Path = HttpContext.Request.Path
+            });
+        }
+
+        var user = await _userService.ValidateRefreshTokenAsync(refreshToken);
+        if (user == null)
+        {
+            DeleteRefreshTokenCookie();
+            return Unauthorized(new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status401Unauthorized,
+                ErrorCode = ErrorCodes.Unauthorized,
+                Message = "Invalid or expired refresh token.",
+                TraceId = HttpContext.TraceIdentifier,
+                Path = HttpContext.Request.Path
+            });
+        }
+
+        var currentRoles = user.UserRoles?
+            .Where(ur => !ur.IsDeleted && ur.Role != null && !ur.Role.IsDeleted && !string.IsNullOrWhiteSpace(ur.Role.Name))
+            .Select(ur => ur.Role.Name.Trim())
+            .ToList();
+
+        if (!AdminPanelRoles.HasAdminPanelAccess(currentRoles))
+        {
+            await _userService.RevokeRefreshTokenAsync(refreshToken);
+            DeleteRefreshTokenCookie();
+            return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse
+            {
+                StatusCode = StatusCodes.Status403Forbidden,
+                ErrorCode = ErrorCodes.Forbidden,
+                Message = AdminPanelRoles.AccessDeniedMessage,
+                TraceId = HttpContext.TraceIdentifier,
+                Path = HttpContext.Request.Path
+            });
+        }
+
+        var newToken = _jwtTokenGenerator.GenerateJwtToken(user);
+        var newRefreshToken = await _userService.GenerateRefreshTokenAsync(user);
+        AppendRefreshTokenCookie(newRefreshToken);
+        EnqueueStitchIfPresent(null, user.Id);
+        var userDto = _userService.MapUserDto(user);
+
+        return Ok(ApiResponse<object>.Ok(
+            new { Token = newToken, RefreshToken = newRefreshToken, User = userDto },
+            "Admin session refreshed successfully.",
+            HttpContext.TraceIdentifier));
+    }
+
     [HttpPost("refresh")]
     public async Task<IActionResult> Refresh([FromBody(EmptyBodyBehavior = EmptyBodyBehavior.Allow)] RefreshModel? model = null)
     {
