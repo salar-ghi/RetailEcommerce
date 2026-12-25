@@ -1,24 +1,47 @@
+using Microsoft.Extensions.Caching.Memory;
+
 namespace Application.Services;
 
 public class AttributeDefinitionService
 {
     private readonly IUnitOfWork _unitOfWork;
+    private readonly IMemoryCache? _memoryCache;
+    private readonly IRedisCacheService? _cacheService;
 
-    public AttributeDefinitionService(IUnitOfWork unitOfWork)
+    public AttributeDefinitionService(
+        IUnitOfWork unitOfWork,
+        IMemoryCache? memoryCache = null,
+        IRedisCacheService? cacheService = null)
     {
         _unitOfWork = unitOfWork;
+        _memoryCache = memoryCache;
+        _cacheService = cacheService;
     }
 
     public async Task<IEnumerable<AttributeDefinitionDto>> GetAllAsync()
     {
-        var attributes = await _unitOfWork.AttributeDefinitions.GetActiveWithOptionsAsync();
-        return attributes.Select(ToDto);
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.AttributeDefinitionsAll,
+            async () =>
+            {
+                var attributes = await _unitOfWork.AttributeDefinitions.GetActiveWithOptionsAsync();
+                return attributes.Select(ToDto).ToList();
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<AttributeDefinitionDto> GetByIdAsync(int id)
     {
-        var attribute = await _unitOfWork.AttributeDefinitions.GetActiveWithOptionsAsync(id);
-        return attribute is null ? throw new KeyNotFoundException($"Attribute with ID {id} not found.") : ToDto(attribute);
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.AttributeDefinitionById(id),
+            async () =>
+            {
+                var attribute = await _unitOfWork.AttributeDefinitions.GetActiveWithOptionsAsync(id);
+                return attribute is null ? throw new KeyNotFoundException($"Attribute with ID {id} not found.") : ToDto(attribute);
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<AttributeDefinitionDto> CreateAsync(UpsertAttributeDefinitionDto request)
@@ -39,6 +62,7 @@ public class AttributeDefinitionService
         await _unitOfWork.SaveChangesAsync();
 
         await AssignToCategoryIfRequestedAsync(request, attribute.Id);
+        await ReferenceCacheHelper.InvalidateAttributeDefinitionsAsync(_memoryCache, _cacheService, attribute.Id);
         return ToDto(attribute);
     }
 
@@ -80,6 +104,7 @@ public class AttributeDefinitionService
         }
 
         await _unitOfWork.SaveChangesAsync();
+        await ReferenceCacheHelper.InvalidateAttributeDefinitionsAsync(_memoryCache, _cacheService, id);
         return ToDto(attribute);
     }
 
@@ -89,6 +114,7 @@ public class AttributeDefinitionService
         if (attribute is null) throw new KeyNotFoundException($"Attribute with ID {id} not found.");
         attribute.IsDeleted = true;
         await _unitOfWork.SaveChangesAsync();
+        await ReferenceCacheHelper.InvalidateAttributeDefinitionsAsync(_memoryCache, _cacheService, id);
     }
 
     private async Task AssignToCategoryIfRequestedAsync(UpsertAttributeDefinitionDto request, int attributeDefinitionId)
@@ -108,6 +134,7 @@ public class AttributeDefinitionService
             IsFilterable = request.IsFilterable
         });
         await _unitOfWork.SaveChangesAsync();
+        await ReferenceCacheHelper.InvalidateCategoryAttributeDefinitionsAsync(_memoryCache, _cacheService);
     }
 
     private static AttributeDefinition ToEntity(UpsertAttributeDefinitionDto request) => new()

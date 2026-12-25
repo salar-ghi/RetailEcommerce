@@ -69,6 +69,9 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.HasIndex(p => p.CategoryId);
         builder.HasIndex(p => new { p.CategoryId, p.Status, p.CreatedTime })
                .IsDescending(false, false, true);
+        builder.HasIndex(p => new { p.IsDeleted, p.IsActive, p.CategoryId, p.CreatedTime })
+               .IsDescending(false, false, false, true);
+        builder.HasIndex(p => new { p.IsDeleted, p.IsActive, p.BrandId });
     }
 }
 
@@ -84,6 +87,7 @@ public class ProductContentBlockConfiguration : IEntityTypeConfiguration<Product
         builder.Property(block => block.ImageUrl).HasMaxLength(500);
         builder.Property(block => block.Caption).HasMaxLength(1000);
         builder.HasIndex(block => new { block.ProductId, block.SortOrder });
+        builder.HasIndex(block => new { block.ProductId, block.IsDeleted, block.SortOrder });
     }
 }
 
@@ -105,6 +109,8 @@ public class ProductInventoryBatchConfiguration : IEntityTypeConfiguration<Produ
             .WithMany(p => p.Batches)
             .HasForeignKey(pa => pa.ProductId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(pa => new { pa.ProductId, pa.IsDeleted, pa.EffectiveDate });
     }
 }
 
@@ -189,6 +195,8 @@ public class ProductImageConfiguration : IEntityTypeConfiguration<ProductImage>
         builder.Property(pi => pi.Description).IsRequired(false).HasMaxLength(5000);
         builder.HasIndex(pi => pi.ProductId);
         builder.HasIndex(pi => new { pi.ProductId, pi.IsPrimary });
+        builder.HasIndex(pi => new { pi.ProductId, pi.IsDeleted, pi.IsPrimary })
+               .IsDescending(false, false, true);
     }
 }
 
@@ -250,6 +258,8 @@ public class ProductStockConfiguration : IEntityTypeConfiguration<ProductStock>
             .WithMany()
             .HasForeignKey(ps => ps.ProductVariantOptionId)
             .OnDelete(DeleteBehavior.NoAction);
+
+        builder.HasIndex(ps => new { ps.ProductId, ps.IsDeleted, ps.Quantity });
     }
 }
 

@@ -305,6 +305,7 @@ app.UseSwaggerUI(c =>
     c.RoutePrefix = string.Empty; // Serve Swagger UI at the root (optional)
 });
 
+app.UseServerTiming();
 app.UseGlobalExceptionHandling();
 var webRootPath = string.IsNullOrWhiteSpace(app.Environment.WebRootPath)
     ? Path.Combine(app.Environment.ContentRootPath, "wwwroot")

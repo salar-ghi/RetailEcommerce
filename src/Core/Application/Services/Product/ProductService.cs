@@ -44,7 +44,10 @@ public class ProductService : IProductService
             .OrderByDescending(product => product.CreatedTime)
             .ThenByDescending(product => product.Id);
 
-        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            query,
+            _imageHelper,
+            includeContentBlocks: true);
     }
 
     public async Task<PagedResultDto<ProductCardDto>> GetProductCardsPagedAsync(ProductCatalogQueryParams queryParams)
@@ -104,7 +107,10 @@ public class ProductService : IProductService
             .Skip((page - 1) * pageSize)
             .Take(pageSize);
 
-        var items = await ProductCardQueryHelper.ProjectToProductCardsAsync(pagedQuery, _imageHelper);
+        var items = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            pagedQuery,
+            _imageHelper,
+            includeContentBlocks: !queryParams.Page.HasValue && !queryParams.PageSize.HasValue);
 
         return new PagedResultDto<ProductCardDto>
         {
@@ -143,7 +149,7 @@ public class ProductService : IProductService
             var redisCached = await _cacheService.GetCachedDataAsync<ProductDto>(cacheKey);
             if (redisCached != null)
             {
-                _memoryCache?.Set(cacheKey, redisCached, ProductStockHelper.ProductDetailCacheTtl);
+                _memoryCache?.Set(cacheKey, redisCached, ProductStockHelper.ProductDetailL1CacheTtl);
                 return redisCached;
             }
         }
@@ -155,10 +161,10 @@ public class ProductService : IProductService
         var productDto = MapStorefrontDetailToDto(detail);
         NormalizeProductMediaPaths(productDto);
 
-        _memoryCache?.Set(cacheKey, productDto, ProductStockHelper.ProductDetailCacheTtl);
+        _memoryCache?.Set(cacheKey, productDto, ProductStockHelper.ProductDetailL1CacheTtl);
         if (_cacheService != null)
         {
-            await _cacheService.SetCachedDataAsync(cacheKey, productDto, ProductStockHelper.ProductDetailCacheTtl);
+            await _cacheService.SetCachedDataAsync(cacheKey, productDto, ProductStockHelper.ProductDetailL2CacheTtl);
         }
 
         return productDto;
@@ -219,7 +225,7 @@ public class ProductService : IProductService
                 product.Description,
                 CategoryName = product.Category != null ? product.Category.Name : string.Empty,
                 PrimaryImageUrl = product.Images
-                    .Where(image => !image.IsDeleted)
+                    .Where(image => !image.IsDeleted && image.ImageUrl != null && !image.ImageUrl.StartsWith("data:"))
                     .OrderByDescending(image => image.IsPrimary)
                     .Select(image => image.ImageUrl)
                     .FirstOrDefault(),
@@ -277,7 +283,7 @@ public class ProductService : IProductService
                 product.Description,
                 CategoryName = product.Category != null ? product.Category.Name : string.Empty,
                 PrimaryImageUrl = product.Images
-                    .Where(image => !image.IsDeleted)
+                    .Where(image => !image.IsDeleted && image.ImageUrl != null && !image.ImageUrl.StartsWith("data:"))
                     .OrderByDescending(image => image.IsPrimary)
                     .Select(image => image.ImageUrl)
                     .FirstOrDefault(),
@@ -338,7 +344,10 @@ public class ProductService : IProductService
             ? query.OrderByDescending(product => product.CreatedTime).ThenByDescending(product => product.Id)
             : query.OrderByDescending(product => product.Id);
 
-        var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(query.Take(clampedTake), _imageHelper);
+        var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            query.Take(clampedTake),
+            _imageHelper,
+            includeContentBlocks: true);
 
         if (orderByNewest)
         {
@@ -400,6 +409,7 @@ public class ProductService : IProductService
         await _unitOfWork.Products.AddAsync(product);
         await _unitOfWork.SaveChangesAsync();
         await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
+        await ReferenceCacheHelper.InvalidateCategoryProductCountsAsync(_memoryCache, _cacheService);
 
         var productDto = _mapper.Map<ProductDto>(product);
         NormalizeProductMediaPaths(productDto);
@@ -451,6 +461,7 @@ public class ProductService : IProductService
         await ApplyStorageUsageAsync(newStockQuantity - oldStockQuantity, resolvedLocation);
         await _unitOfWork.SaveChangesAsync();
         await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
+        await ReferenceCacheHelper.InvalidateCategoryProductCountsAsync(_memoryCache, _cacheService);
 
         var productDto = _mapper.Map<ProductDto>(product);
         NormalizeProductMediaPaths(productDto);
@@ -465,6 +476,7 @@ public class ProductService : IProductService
             await _unitOfWork.Products.DeleteAsync(product);
             await _unitOfWork.SaveChangesAsync();
             await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
+            await ReferenceCacheHelper.InvalidateCategoryProductCountsAsync(_memoryCache, _cacheService);
         }
     }
 
@@ -493,7 +505,10 @@ public class ProductService : IProductService
             .Skip((normalizedPage - 1) * normalizedPageSize)
             .Take(normalizedPageSize);
 
-        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            query,
+            _imageHelper,
+            includeContentBlocks: true);
     }
 
     public async Task<IReadOnlyList<ProductCardDto>> SearchProductsByPriceRangeAsync(decimal minPrice, decimal maxPrice, int page = 1, int pageSize = 24)
@@ -541,7 +556,10 @@ public class ProductService : IProductService
             .Skip((normalizedPage - 1) * normalizedPageSize)
             .Take(normalizedPageSize);
 
-        return await ProductCardQueryHelper.ProjectToProductCardsAsync(query, _imageHelper);
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            query,
+            _imageHelper,
+            includeContentBlocks: true);
     }
 
     public async Task<IEnumerable<ProductAttributeValueDto>> GetProductAttributeValuesAsync(long productId)
@@ -637,18 +655,22 @@ public class ProductService : IProductService
 
     private IQueryable<Product> BuildProductSummaryQuery() => _unitOfWork.Products.GetActiveProductsSummaryQuery();
 
-    private async Task<List<CategoryLookupItem>> LoadCategoryLookupAsync()
+    private Task<List<CategoryLookupItem>> LoadCategoryLookupAsync()
     {
-        return await _unitOfWork.Categories.GetAll(category => !category.IsDeleted)
-            .AsNoTracking()
-            .Select(category => new CategoryLookupItem(
-                category.Id,
-                category.Name,
-                category.Description,
-                category.ParentId,
-                category.ImageUrl,
-                category.CreatedTime))
-            .ToListAsync();
+        return ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.CategoriesLookup,
+            () => _unitOfWork.Categories.GetAll(category => !category.IsDeleted)
+                .AsNoTracking()
+                .Select(category => new CategoryLookupItem(
+                    category.Id,
+                    category.Name,
+                    category.Description,
+                    category.ParentId,
+                    category.ImageUrl,
+                    category.CreatedTime))
+                .ToListAsync(),
+            _memoryCache,
+            _cacheService);
     }
 
     private async Task<HashSet<int>> GetCategoryAndChildIdsByNameAsync(string categoryName)

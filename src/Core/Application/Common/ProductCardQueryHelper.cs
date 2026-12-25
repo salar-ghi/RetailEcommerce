@@ -190,9 +190,15 @@ public static class ProductCardQueryHelper
     public static async Task<List<ProductCardDto>> ProjectToProductCardsAsync(
         IQueryable<Product> query,
         IImageHelper imageHelper,
-        DateTime? utcNow = null)
+        DateTime? utcNow = null,
+        bool includeContentBlocks = false)
     {
         var newCutoff = (utcNow ?? DateTime.UtcNow).AddDays(-NewProductDaysWindow);
+
+        if (!includeContentBlocks)
+        {
+            return await ProjectToLeanProductCardsAsync(query, imageHelper, newCutoff);
+        }
 
         var rows = await query
             .AsNoTracking()
@@ -204,7 +210,7 @@ public static class ProductCardQueryHelper
                 p.CategoryId,
                 CategoryName = p.Category != null ? p.Category.Name : string.Empty,
                 CoverImage = p.Images
-                    .Where(i => !i.IsDeleted)
+                    .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
                     .OrderByDescending(i => i.IsPrimary)
                     .ThenBy(i => i.Id)
                     .Select(i => i.ImageUrl)
@@ -324,6 +330,184 @@ public static class ProductCardQueryHelper
                 HasIntroduction = blocks is { Count: > 0 },
                 IntroSummary = introSummary,
                 ContentBlocks = blocks
+            });
+        }
+
+        return cards;
+    }
+
+    /// <summary>
+    /// Lean catalog card projection: never loads ContentBlocks rows, attribute values,
+    /// or full batch history. Resolves the single active batch price/cost (or aggregate
+    /// weighted average) directly in SQL.
+    /// </summary>
+    private static async Task<List<ProductCardDto>> ProjectToLeanProductCardsAsync(
+        IQueryable<Product> query,
+        IImageHelper imageHelper,
+        DateTime newCutoff)
+    {
+        var rows = await query
+            .AsNoTracking()
+            .Select(p => new
+            {
+                Id = (int)p.Id,
+                p.Name,
+                BrandName = p.Brand != null ? p.Brand.Name : null,
+                p.CategoryId,
+                CategoryName = p.Category != null ? p.Category.Name : string.Empty,
+                CoverImage = p.Images
+                    .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
+                    .OrderByDescending(i => i.IsPrimary)
+                    .ThenBy(i => i.Id)
+                    .Select(i => i.ImageUrl)
+                    .FirstOrDefault(),
+                p.PricingStrategy,
+                FifoBatch = p.Batches
+                    .Where(b => !b.IsDeleted)
+                    .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
+                    .ThenByDescending(b => b.SellingPrice > 0 ? 1 : 0)
+                    .ThenBy(b => b.EffectiveDate)
+                    .ThenBy(b => b.CreatedTime)
+                    .ThenBy(b => b.Id)
+                    .Select(b => new { b.SellingPrice, b.CostPrice })
+                    .FirstOrDefault(),
+                LatestBatch = p.Batches
+                    .Where(b => !b.IsDeleted)
+                    .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
+                    .ThenByDescending(b => b.SellingPrice > 0 ? 1 : 0)
+                    .ThenByDescending(b => b.EffectiveDate)
+                    .ThenByDescending(b => b.CreatedTime)
+                    .ThenByDescending(b => b.Id)
+                    .Select(b => new { b.SellingPrice, b.CostPrice })
+                    .FirstOrDefault(),
+                HighestBatch = p.Batches
+                    .Where(b => !b.IsDeleted)
+                    .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
+                    .ThenByDescending(b => b.SellingPrice > 0 ? 1 : 0)
+                    .ThenByDescending(b => b.SellingPrice)
+                    .ThenByDescending(b => b.EffectiveDate)
+                    .Select(b => new { b.SellingPrice, b.CostPrice })
+                    .FirstOrDefault(),
+                LowestBatch = p.Batches
+                    .Where(b => !b.IsDeleted)
+                    .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
+                    .ThenByDescending(b => b.SellingPrice > 0 ? 1 : 0)
+                    .ThenBy(b => b.SellingPrice)
+                    .ThenBy(b => b.EffectiveDate)
+                    .Select(b => new { b.SellingPrice, b.CostPrice })
+                    .FirstOrDefault(),
+                AvgRemainingQty = p.Batches
+                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                    .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0,
+                AvgWeightedSelling = p.Batches
+                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                    .Sum(b => (decimal?)(b.SellingPrice * (b.Quantity - b.SoldQuantity))) ?? 0m,
+                AvgWeightedCost = p.Batches
+                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
+                    .Sum(b => (decimal?)(b.CostPrice * (b.Quantity - b.SoldQuantity))) ?? 0m,
+                AvgFallbackSelling = p.Batches
+                    .Where(b => !b.IsDeleted && b.SellingPrice > 0)
+                    .Select(b => (decimal?)b.SellingPrice)
+                    .Average() ?? 0m,
+                AvgFallbackCost = p.Batches
+                    .Where(b => !b.IsDeleted && b.SellingPrice > 0)
+                    .Select(b => (decimal?)b.CostPrice)
+                    .Average() ?? 0m,
+                HasIntroduction = p.ContentBlocks.Any(block => !block.IsDeleted),
+                Rating = p.Reviews
+                    .Where(r => !r.IsDeleted)
+                    .Select(r => (decimal?)r.Rating)
+                    .Average() ?? 0m,
+                ReviewCount = p.Reviews.Count(r => !r.IsDeleted),
+                StockQuantity = p.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
+                    ? (p.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
+                    : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
+                AvailabilityEnum = p.Availability,
+                HasStockTrackedBatches = p.Batches.Any(b => !b.IsDeleted && b.Quantity > 0),
+                Availability = p.Availability == ProductAvailability.Available ? "available"
+                    : p.Availability == ProductAvailability.Unavailable ? "unavailable"
+                    : p.Availability == ProductAvailability.Discontinued ? "discontinued"
+                    : p.Availability == ProductAvailability.OutOfStock ? "outofstock"
+                    : "draft",
+                IsNew = p.CreatedTime >= newCutoff,
+                CreatedAt = p.CreatedTime
+            })
+            .ToListAsync();
+
+        var cards = new List<ProductCardDto>(rows.Count);
+        foreach (var row in rows)
+        {
+            var normalizedStrategy = ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy);
+            decimal sellingPrice;
+            decimal costPrice;
+
+            if (normalizedStrategy == ProductPricingCalculator.StrategyAverage)
+            {
+                if (row.AvgRemainingQty > 0)
+                {
+                    sellingPrice = Math.Round(row.AvgWeightedSelling / row.AvgRemainingQty, 2, MidpointRounding.AwayFromZero);
+                    costPrice = Math.Round(row.AvgWeightedCost / row.AvgRemainingQty, 2, MidpointRounding.AwayFromZero);
+                }
+                else
+                {
+                    sellingPrice = Math.Round(row.AvgFallbackSelling, 2, MidpointRounding.AwayFromZero);
+                    costPrice = Math.Round(row.AvgFallbackCost, 2, MidpointRounding.AwayFromZero);
+                }
+            }
+            else
+            {
+                var selected = normalizedStrategy switch
+                {
+                    ProductPricingCalculator.StrategyLatest or ProductPricingCalculator.StrategyLifo => row.LatestBatch,
+                    ProductPricingCalculator.StrategyHighest => row.HighestBatch,
+                    ProductPricingCalculator.StrategyLowest => row.LowestBatch,
+                    _ => row.FifoBatch
+                };
+
+                sellingPrice = Math.Round(selected?.SellingPrice ?? 0m, 2, MidpointRounding.AwayFromZero);
+                costPrice = Math.Round(selected?.CostPrice ?? 0m, 2, MidpointRounding.AwayFromZero);
+            }
+
+            decimal price = sellingPrice;
+            decimal? discountPrice = null;
+            int? discountPercentage = null;
+
+            if (costPrice > sellingPrice && sellingPrice > 0m)
+            {
+                var pct = (int)Math.Round((costPrice - sellingPrice) * 100m / costPrice);
+                if (pct > 0)
+                {
+                    price = Math.Round(costPrice, 2, MidpointRounding.AwayFromZero);
+                    discountPrice = sellingPrice;
+                    discountPercentage = pct;
+                }
+            }
+
+            cards.Add(new ProductCardDto
+            {
+                Id = row.Id,
+                Name = row.Name,
+                BrandName = row.BrandName,
+                CategoryId = row.CategoryId,
+                CategoryName = row.CategoryName,
+                CoverImage = ResolveThumbnailUrl(row.CoverImage, imageHelper),
+                Price = price,
+                DiscountPrice = discountPrice,
+                DiscountPercentage = discountPercentage,
+                PricingStrategy = normalizedStrategy,
+                Rating = Math.Round(row.Rating, 2, MidpointRounding.AwayFromZero),
+                ReviewCount = row.ReviewCount,
+                StockQuantity = row.StockQuantity,
+                IsInStock = ProductStockHelper.ComputeIsInStock(
+                    row.AvailabilityEnum,
+                    row.StockQuantity,
+                    row.HasStockTrackedBatches),
+                Availability = row.Availability,
+                IsNew = row.IsNew,
+                CreatedAt = row.CreatedAt,
+                HasIntroduction = row.HasIntroduction,
+                IntroSummary = null,
+                ContentBlocks = null
             });
         }
 

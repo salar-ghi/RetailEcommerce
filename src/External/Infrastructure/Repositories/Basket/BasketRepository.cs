@@ -12,7 +12,6 @@ public class BasketRepository : Repository<Basket, long>, IBasketRepository
             .Include(b => b.Items.Where(i => !i.IsDeleted))
                 .ThenInclude(i => i.Product)
                     .ThenInclude(p => p.Images.Where(img => !img.IsDeleted))
-            .AsSplitQuery()
             .FirstOrDefaultAsync();
     }
 

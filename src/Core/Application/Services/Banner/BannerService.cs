@@ -1,4 +1,5 @@
 using Application.DTOs;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Application.Services;
 
@@ -11,15 +12,24 @@ public class BannerService : IBannerService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
     private readonly IImageHelper _imageHelper;
+    private readonly IMemoryCache? _memoryCache;
+    private readonly IRedisCacheService? _cacheService;
+    private readonly IHomeCacheService? _homeCacheService;
 
     public BannerService(
         IUnitOfWork unitOfWork,
         IMapper mapper,
-        IImageHelper imageHelper)
+        IImageHelper imageHelper,
+        IMemoryCache? memoryCache = null,
+        IRedisCacheService? cacheService = null,
+        IHomeCacheService? homeCacheService = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
         _imageHelper = imageHelper;
+        _memoryCache = memoryCache;
+        _cacheService = cacheService;
+        _homeCacheService = homeCacheService;
     }
 
     public async Task<int> CreateAsync(CreateBannerDto dto)
@@ -61,6 +71,7 @@ public class BannerService : IBannerService
         }
         await _unitOfWork.Banners.AddAsync(banner);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidateBannerCachesAsync(banner.Id);
         return banner.Id;
     }
 
@@ -74,45 +85,74 @@ public class BannerService : IBannerService
         banner.IsDeleted = true;
         await _unitOfWork.Banners.UpdateAsync(banner);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidateBannerCachesAsync(id);
     }
 
     public async Task<IEnumerable<BannerDto>> GetAllAsync()
     {
-        var banners = await _unitOfWork.Banners.GetAllWithPlacementsAsync();
-        var result = _mapper.Map<List<BannerDto>>(banners);
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.BannersAll,
+            async () =>
+            {
+                var banners = await _unitOfWork.Banners.GetAllWithPlacementsAsync();
+                var result = _mapper.Map<List<BannerDto>>(banners);
 
-        NormalizeBannerImagePaths(result);
+                NormalizeBannerImagePaths(result);
 
-        return result;
+                return result;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<BannerDto> GetByIdAsync(int id)
     {
-        var banner = await _unitOfWork.Banners.GetByIdWithPlacesAsync(id);
-        if (banner == null)
-            throw new KeyNotFoundException($"Banner with id {id} was not found.");
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.BannerById(id),
+            async () =>
+            {
+                var banner = await _unitOfWork.Banners.GetByIdWithPlacesAsync(id);
+                if (banner == null)
+                    throw new KeyNotFoundException($"Banner with id {id} was not found.");
 
-        var dto = _mapper.Map<BannerDto>(banner);
-        NormalizeBannerImagePath(dto);
+                var dto = _mapper.Map<BannerDto>(banner);
+                NormalizeBannerImagePath(dto);
 
-        return dto;
+                return dto;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<IEnumerable<BannerDto>> GetActiveAsync()
     {
-        var banners = await _unitOfWork.Banners.GetAllActiveAsync();
-        var result = _mapper.Map<List<BannerDto>>(banners);
-        NormalizeBannerImagePaths(result);
-        return result;
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.BannersActive,
+            async () =>
+            {
+                var banners = await _unitOfWork.Banners.GetAllActiveAsync();
+                var result = _mapper.Map<List<BannerDto>>(banners);
+                NormalizeBannerImagePaths(result);
+                return result;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<IEnumerable<BannerDto>> GetByPlacementAsync(BannerPageCode placementKey)
     {
-        var bannerQuery = await _unitOfWork.Banners
-            .GetActiveBannersByPlacementAsync(placementKey);
-        var banners = _mapper.Map<IEnumerable<BannerDto>>(bannerQuery).ToList();
-        NormalizeBannerImagePaths(banners);
-        return banners;
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.BannersByPlacement(placementKey),
+            async () =>
+            {
+                var bannerQuery = await _unitOfWork.Banners
+                    .GetActiveBannersByPlacementAsync(placementKey);
+                var banners = _mapper.Map<IEnumerable<BannerDto>>(bannerQuery).ToList();
+                NormalizeBannerImagePaths(banners);
+                return banners;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<BannerDto> UpdateStatusAsync(int id, bool isActive)
@@ -126,6 +166,7 @@ public class BannerService : IBannerService
 
         await _unitOfWork.Banners.UpdateAsync(banner);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidateBannerCachesAsync(id);
 
         var dto = _mapper.Map<BannerDto>(banner);
         NormalizeBannerImagePath(dto);
@@ -159,10 +200,21 @@ public class BannerService : IBannerService
             await UpdateBannerPlacementMapsAsync(banner, requestedPlacementIds);
 
         await _unitOfWork.SaveChangesAsync();
+        await InvalidateBannerCachesAsync(dto.Id);
         await DeleteReplacedBannerImagesAsync(
             new[] { oldImage, oldMobileImage },
             new[] { banner.ImageUrl, banner.MobileImageUrl },
             banner.Id);
+    }
+
+    private async Task InvalidateBannerCachesAsync(int bannerId)
+    {
+        await ReferenceCacheHelper.InvalidateBannersAsync(_memoryCache, _cacheService, bannerId: bannerId);
+        _homeCacheService?.Invalidate();
+        if (_homeCacheService != null)
+        {
+            await _homeCacheService.ClearDistributedAsync();
+        }
     }
 
     private static void ApplyBannerUpdates(Banner banner, UpdateBannerDto dto)

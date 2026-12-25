@@ -399,7 +399,178 @@ public class OrderService : IOrderService
     public async Task<IEnumerable<OrderDto>> GetUserOrdersAsync(string userId) => _mapper.Map<IEnumerable<OrderDto>>(await _unitOfWork.Orders.GetByUserIdAsync(userId));
     public async Task<IEnumerable<OrderDto>> GetOrdersByUserIdAsync(string userId) => await GetUserOrdersAsync(userId);
     public async Task<IEnumerable<OrderDto>> ListOrdersAsync() => _mapper.Map<IEnumerable<OrderDto>>(await _unitOfWork.Orders.GetAllAsync(q => q.Include(o => o.Customer).Include(o => o.Items).ThenInclude(i => i.Product).Include(o => o.Payments)));
-    public async Task<IEnumerable<OrderDto>> ListReturnsAsync() => _mapper.Map<IEnumerable<OrderDto>>(await _unitOfWork.Orders.GetAllAsync(q => q.Where(o => o.Status == OrderStatus.Returned || o.Status == OrderStatus.PartiallyReturned).Include(o => o.Customer).Include(o => o.Items).ThenInclude(i => i.Product).Include(o => o.Payments)));
+
+    public async Task<PagedResultDto<OrderListItemDto>> ListOrdersPagedAsync(
+        OrderQueryParams query,
+        CancellationToken cancellationToken = default)
+    {
+        query ??= new OrderQueryParams();
+        var page = query.Page is > 0 ? query.Page.Value : 1;
+        var pageSize = query.PageSize is > 0 ? Math.Clamp(query.PageSize.Value, 1, 100) : 20;
+
+        var ordersQuery = _unitOfWork.Orders
+            .GetAll(o => !o.IsDeleted)
+            .AsNoTracking();
+
+        if (!string.IsNullOrWhiteSpace(query.Status))
+        {
+            var status = ParseOrderStatusFilter(query.Status);
+            ordersQuery = ordersQuery.Where(o => o.Status == status);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Channel))
+        {
+            var channel = ParseOrderChannelFilter(query.Channel);
+            ordersQuery = ordersQuery.Where(o => o.Channel == channel);
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.BranchId))
+        {
+            var branchId = query.BranchId.Trim();
+            ordersQuery = ordersQuery.Where(o => o.BranchId == branchId);
+        }
+
+        if (query.From.HasValue)
+        {
+            var from = query.From.Value;
+            ordersQuery = ordersQuery.Where(o => o.CreatedTime >= from);
+        }
+
+        if (query.To.HasValue)
+        {
+            var to = query.To.Value;
+            if (to.TimeOfDay == TimeSpan.Zero)
+            {
+                var toExclusive = to.Date.AddDays(1);
+                ordersQuery = ordersQuery.Where(o => o.CreatedTime < toExclusive);
+            }
+            else
+            {
+                ordersQuery = ordersQuery.Where(o => o.CreatedTime <= to);
+            }
+        }
+
+        if (!string.IsNullOrWhiteSpace(query.Search))
+        {
+            var search = query.Search.Trim().ToLower();
+            ordersQuery = ordersQuery.Where(o =>
+                o.Id.ToLower().Contains(search) ||
+                (o.Customer != null && (
+                    (o.Customer.FirstName != null && o.Customer.FirstName.ToLower().Contains(search)) ||
+                    (o.Customer.LastName != null && o.Customer.LastName.ToLower().Contains(search)) ||
+                    (o.Customer.PhoneNumber != null && o.Customer.PhoneNumber.ToLower().Contains(search)) ||
+                    (o.Customer.Email != null && o.Customer.Email.ToLower().Contains(search)))) ||
+                (o.AppliedPromotionCode != null && o.AppliedPromotionCode.ToLower().Contains(search)));
+        }
+
+        var totalCount = await ordersQuery.CountAsync(cancellationToken);
+
+        var rows = await ordersQuery
+            .OrderByDescending(o => o.CreatedTime)
+            .ThenByDescending(o => o.Id)
+            .Skip((page - 1) * pageSize)
+            .Take(pageSize)
+            .Select(o => new
+            {
+                o.Id,
+                o.CustomerId,
+                CustomerFirstName = o.Customer != null ? o.Customer.FirstName : null,
+                CustomerLastName = o.Customer != null ? o.Customer.LastName : null,
+                CustomerPhone = o.Customer != null ? o.Customer.PhoneNumber : null,
+                o.CreatedTime,
+                o.Status,
+                o.Source,
+                o.Channel,
+                o.BranchId,
+                o.RegisterId,
+                o.CashierShiftId,
+                o.AppliedPromotionCode,
+                o.DiscountAmount,
+                o.TaxRate,
+                o.TaxAmount,
+                o.ShippingAmount,
+                Subtotal = o.Items.Sum(i => (decimal?)(i.Quantity * i.UnitPrice)) ?? 0m,
+                ItemCount = o.Items.Count(),
+                TotalItems = o.Items.Sum(i => (decimal?)i.Quantity) ?? 0m,
+                PaymentCount = o.Payments.Count(p => !p.IsDeleted),
+                PaidAmount = o.Payments
+                    .Where(p => !p.IsDeleted && p.Status == PaymentStatus.Completed)
+                    .Sum(p => (decimal?)p.Amount) ?? 0m,
+                HasPendingPayment = o.Payments.Any(p => !p.IsDeleted && p.Status != PaymentStatus.Completed),
+                HasFailedPayment = o.Payments.Any(p => !p.IsDeleted && p.Status == PaymentStatus.Failed),
+                PrimaryPaymentMethod = o.Payments
+                    .Where(p => !p.IsDeleted)
+                    .OrderByDescending(p => p.PaymentDate)
+                    .Select(p => (PaymentMethod?)p.Method)
+                    .FirstOrDefault(),
+                o.PaymentDate,
+                o.ShippingDate,
+                o.Notes
+            })
+            .ToListAsync(cancellationToken);
+
+        var items = rows.Select(row =>
+        {
+            var netSubtotal = Math.Max(0m, row.Subtotal - row.DiscountAmount);
+            var finalTotal = Math.Max(0m, netSubtotal + row.TaxAmount + row.ShippingAmount);
+            var customerName = $"{row.CustomerFirstName} {row.CustomerLastName}".Trim();
+
+            var paymentStatus = row.PaymentCount == 0
+                ? "unpaid"
+                : !row.HasPendingPayment
+                    ? "paid"
+                    : row.PaidAmount > 0m
+                        ? "partially_paid"
+                        : row.HasFailedPayment
+                            ? "failed"
+                            : "pending";
+
+            return new OrderListItemDto
+            {
+                Id = row.Id,
+                UserId = row.CustomerId,
+                CustomerId = row.CustomerId,
+                Customer = customerName,
+                CustomerPhone = row.CustomerPhone ?? string.Empty,
+                OrderDate = row.CreatedTime,
+                Date = row.CreatedTime.ToString("yyyy-MM-dd"),
+                Status = MapClientOrderStatus(row.Status),
+                Source = ToClientEnumString(row.Source.ToString()),
+                Channel = MapClientOrderChannel(row.Channel),
+                BranchId = row.BranchId,
+                RegisterId = row.RegisterId,
+                CashierShiftId = row.CashierShiftId,
+                AppliedPromotionCode = row.AppliedPromotionCode,
+                DiscountAmount = row.DiscountAmount,
+                TaxRate = row.TaxRate,
+                TaxAmount = row.TaxAmount,
+                ShippingAmount = row.ShippingAmount,
+                TotalAmount = finalTotal,
+                TotalPrice = finalTotal,
+                Total = row.Subtotal,
+                FinalTotal = finalTotal,
+                ItemCount = row.ItemCount,
+                TotalItems = row.TotalItems,
+                PaymentCount = row.PaymentCount,
+                PaidAmount = row.PaidAmount,
+                PaymentMethod = row.PrimaryPaymentMethod?.ToString() ?? string.Empty,
+                PaymentStatus = paymentStatus,
+                PaymentDate = row.PaymentDate,
+                ShippingDate = row.ShippingDate,
+                Notes = row.Notes ?? string.Empty
+            };
+        }).ToList();
+
+        return new PagedResultDto<OrderListItemDto>
+        {
+            Items = items,
+            TotalCount = totalCount,
+            Page = page,
+            PageSize = pageSize
+        };
+    }
+
+    public async Task<IEnumerable<OrderDto>> ListReturnsAsync() => _mapper.Map<IEnumerable<OrderDto>>(await _unitOfWork.Orders.GetAllAsync(q => q.Where(o => !o.IsDeleted && (o.Status == OrderStatus.Returned || o.Status == OrderStatus.PartiallyReturned)).OrderByDescending(o => o.CreatedTime).Include(o => o.Customer).Include(o => o.Items).ThenInclude(i => i.Product).Include(o => o.Payments)));
 
     public async Task UpdateOrderStatusAsync(string orderId, OrderStatus status)
     {
@@ -699,6 +870,7 @@ public class OrderService : IOrderService
     private static OrderStatus ParseClientOrderStatus(string status) => status.Trim().Replace("-", "_").ToLowerInvariant() switch
     {
         "pending" => OrderStatus.Pending,
+        "pending_payment" or "pendingpayment" => OrderStatus.PendingPayment,
         "approved" => OrderStatus.Processing,
         "processing" => OrderStatus.Processing,
         "rejected" => OrderStatus.Rejected,
@@ -707,9 +879,55 @@ public class OrderService : IOrderService
         "completed" => OrderStatus.Completed,
         "cancelled" or "canceled" => OrderStatus.Cancelled,
         "returned" => OrderStatus.Returned,
-        "partially_returned" => OrderStatus.PartiallyReturned,
+        "partially_returned" or "partiallyreturned" => OrderStatus.PartiallyReturned,
         _ => throw new ArgumentException($"Unsupported order status '{status}'.")
     };
+
+    private static OrderStatus ParseOrderStatusFilter(string status)
+    {
+        if (Enum.TryParse<OrderStatus>(status.Trim(), ignoreCase: true, out var parsed) &&
+            Enum.IsDefined(typeof(OrderStatus), parsed))
+        {
+            return parsed;
+        }
+
+        return ParseClientOrderStatus(status);
+    }
+
+    private static OrderChannel ParseOrderChannelFilter(string channel)
+    {
+        var normalized = channel.Trim().Replace("-", "_").ToLowerInvariant();
+        return normalized switch
+        {
+            "online" or "storefront" => OrderChannel.Online,
+            "physical_pos" or "physicalpos" or "pos" or "in_store" or "instore" => OrderChannel.PhysicalPos,
+            "phone" or "call" or "telephone" => OrderChannel.Phone,
+            "marketplace" or "market" => OrderChannel.Marketplace,
+            _ => throw new ArgumentException($"Unsupported order channel '{channel}'.")
+        };
+    }
+
+    private static string MapClientOrderStatus(OrderStatus status) => status switch
+    {
+        OrderStatus.Processing => "approved",
+        OrderStatus.Pending => "pending",
+        OrderStatus.Rejected => "rejected",
+        OrderStatus.Shipped => "shipped",
+        OrderStatus.Delivered or OrderStatus.Completed => "delivered",
+        _ => ToClientEnumString(status.ToString())
+    };
+
+    private static string MapClientOrderChannel(OrderChannel channel) => channel switch
+    {
+        OrderChannel.Online => "online",
+        OrderChannel.PhysicalPos => "physical_pos",
+        OrderChannel.Phone => "phone",
+        OrderChannel.Marketplace => "marketplace",
+        _ => "online"
+    };
+
+    private static string ToClientEnumString(string value) =>
+        string.Concat(value.Select((c, i) => i > 0 && char.IsUpper(c) ? "_" + char.ToLowerInvariant(c) : char.ToLowerInvariant(c).ToString()));
 
     private static OrderSource ResolveOrderSource(string? channel) => (channel ?? string.Empty).Trim().ToLowerInvariant() switch
     {

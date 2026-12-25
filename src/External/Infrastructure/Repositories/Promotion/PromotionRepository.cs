@@ -1,3 +1,10 @@
+using System.Data;
+using System.Data.Common;
+using System.Diagnostics;
+using Application.Common;
+using Domain.Enums;
+using Microsoft.EntityFrameworkCore.Storage;
+
 namespace Infrastructure.Repositories;
 
 public class PromotionRepository : Repository<Promotion, int>, IPromotionRepository
@@ -6,6 +13,14 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
 
     public async Task<IEnumerable<Promotion>> GetActivePromotionsAsync()
     {
+        if (_context.Database.IsSqlServer())
+        {
+            return await ExecutePromotionBatchAsync(
+                "p.IsEnabled = 1 AND @utcNow >= p.StartDate AND @utcNow <= p.EndDate",
+                "p.Id ASC",
+                cmd => AddParameter(cmd, "@utcNow", DbType.DateTime, DateTime.UtcNow));
+        }
+
         return await QueryWithDetails(asNoTracking: true)
             .Where(p => p.IsEnabled && DateTime.UtcNow >= p.StartDate && DateTime.UtcNow <= p.EndDate)
             .ToListAsync();
@@ -13,6 +28,11 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
 
     public async Task<IEnumerable<Promotion>> GetPromotionsWithDetailsAsync()
     {
+        if (_context.Database.IsSqlServer())
+        {
+            return await ExecutePromotionBatchAsync("1 = 1", "p.CreatedTime DESC");
+        }
+
         return await QueryWithDetails(asNoTracking: true)
             .OrderByDescending(p => p.CreatedTime)
             .ToListAsync();
@@ -20,6 +40,15 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
 
     public async Task<Promotion> GetPromotionWithDetailsAsync(int promotionId, bool asNoTracking = true)
     {
+        if (asNoTracking && _context.Database.IsSqlServer())
+        {
+            var results = await ExecutePromotionBatchAsync(
+                "p.Id = @promotionId",
+                "p.Id ASC",
+                cmd => AddParameter(cmd, "@promotionId", DbType.Int32, promotionId));
+            return results.FirstOrDefault()!;
+        }
+
         return await QueryWithDetails(asNoTracking)
             .FirstOrDefaultAsync(p => p.Id == promotionId);
     }
@@ -27,6 +56,20 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
     public async Task<Promotion> GetPromotionByCodeAsync(string code, bool asNoTracking = true)
     {
         var normalizedCode = NormalizeCode(code);
+        if (asNoTracking && _context.Database.IsSqlServer())
+        {
+            if (string.IsNullOrEmpty(normalizedCode))
+            {
+                return null!;
+            }
+
+            var results = await ExecutePromotionBatchAsync(
+                "p.PromotionCode = @code",
+                "p.Id ASC",
+                cmd => AddParameter(cmd, "@code", DbType.String, normalizedCode));
+            return results.FirstOrDefault()!;
+        }
+
         return await QueryWithDetails(asNoTracking)
             .FirstOrDefaultAsync(p => p.Code == normalizedCode);
     }
@@ -160,6 +203,282 @@ public class PromotionRepository : Repository<Promotion, int>, IPromotionReposit
 
         return Math.Max(redemptions.Count, orderPromotions.Count);
     }
+
+    private async Task<List<Promotion>> ExecutePromotionBatchAsync(
+        string whereClause,
+        string orderByClause,
+        Action<DbCommand>? configureParameters = null)
+    {
+        if (_context.Database.CurrentTransaction is not null)
+        {
+            return await ExecutePromotionBatchCoreAsync(whereClause, orderByClause, configureParameters);
+        }
+
+        var strategy = _context.Database.CreateExecutionStrategy();
+        return await strategy.ExecuteAsync(() => ExecutePromotionBatchCoreAsync(whereClause, orderByClause, configureParameters));
+    }
+
+    private async Task<List<Promotion>> ExecutePromotionBatchCoreAsync(
+        string whereClause,
+        string orderByClause,
+        Action<DbCommand>? configureParameters)
+    {
+        var sql = $"""
+            DECLARE @Matched TABLE (Id int PRIMARY KEY);
+            INSERT INTO @Matched (Id)
+            SELECT p.Id
+            FROM dbo.Promotions p
+            WHERE {whereClause};
+
+            IF NOT EXISTS (SELECT 1 FROM @Matched)
+                RETURN;
+
+            SELECT p.Id, p.PromotionCode, p.Name, p.Description, p.StartDate, p.EndDate,
+                   p.IsEnabled, p.Scope, p.Channel, p.MaxDiscountAmount, p.PerUserMaxUsage,
+                   p.IsStackable, p.Priority, p.CreatedBy, p.CreatedTime, p.ModifiedBy, p.ModifiedTime, p.IsDeleted
+            FROM dbo.Promotions p
+            INNER JOIN @Matched m ON m.Id = p.Id
+            ORDER BY {orderByClause};
+
+            SELECT c.Id, c.PromotionId, c.Type, c.Value, c.CreatedBy, c.CreatedTime, c.ModifiedBy, c.ModifiedTime, c.IsDeleted
+            FROM dbo.PromotionConditions c
+            INNER JOIN @Matched m ON m.Id = c.PromotionId;
+
+            SELECT d.Id, d.PromotionId, d.Type, d.Value, d.MaxUsage, d.UsedCount, d.CreatedBy, d.CreatedTime, d.ModifiedBy, d.ModifiedTime, d.IsDeleted
+            FROM dbo.Discounts d
+            INNER JOIN @Matched m ON m.Id = d.PromotionId;
+
+            SELECT pp.PromotionId, pp.ProductId
+            FROM dbo.ProductPromotions pp
+            INNER JOIN @Matched m ON m.Id = pp.PromotionId;
+
+            SELECT cp.PromotionId, cp.CategoryId
+            FROM dbo.CategoryPromotions cp
+            INNER JOIN @Matched m ON m.Id = cp.PromotionId;
+
+            SELECT bp.PromotionId, bp.BrandId
+            FROM dbo.BrandPromotions bp
+            INNER JOIN @Matched m ON m.Id = bp.PromotionId;
+
+            SELECT up.PromotionId, up.UserId
+            FROM dbo.UserPromotions up
+            INNER JOIN @Matched m ON m.Id = up.PromotionId;
+
+            SELECT rp.PromotionId, rp.RoleId
+            FROM dbo.RolePromotions rp
+            INNER JOIN @Matched m ON m.Id = rp.PromotionId;
+
+            SELECT br.PromotionId, br.BranchId
+            FROM dbo.BranchPromotions br
+            INNER JOIN @Matched m ON m.Id = br.PromotionId;
+            """;
+
+        var connection = _context.Database.GetDbConnection();
+        var shouldClose = connection.State != ConnectionState.Open;
+        if (shouldClose)
+        {
+            await _context.Database.OpenConnectionAsync();
+        }
+
+        var stopwatch = Stopwatch.StartNew();
+        try
+        {
+            await using var command = connection.CreateCommand();
+            command.CommandText = sql;
+            command.CommandType = CommandType.Text;
+            command.Transaction = _context.Database.CurrentTransaction?.GetDbTransaction();
+
+            var timeout = _context.Database.GetCommandTimeout();
+            if (timeout.HasValue)
+            {
+                command.CommandTimeout = timeout.Value;
+            }
+
+            configureParameters?.Invoke(command);
+
+            var promotions = new List<Promotion>();
+            var map = new Dictionary<int, Promotion>();
+
+            await using var reader = await command.ExecuteReaderAsync();
+            while (await reader.ReadAsync())
+            {
+                var promotion = new Promotion
+                {
+                    Id = reader.GetInt32(0),
+                    Code = reader.IsDBNull(1) ? string.Empty : reader.GetString(1),
+                    Name = reader.IsDBNull(2) ? string.Empty : reader.GetString(2),
+                    Description = reader.IsDBNull(3) ? null! : reader.GetString(3),
+                    StartDate = reader.GetDateTime(4),
+                    EndDate = reader.GetDateTime(5),
+                    IsEnabled = reader.GetBoolean(6),
+                    Scope = ParseEnum(reader.IsDBNull(7) ? null : reader.GetString(7), PromotionScope.All),
+                    Channel = ParseEnum(reader.IsDBNull(8) ? null : reader.GetString(8), PromotionChannel.All),
+                    MaxDiscountAmount = reader.IsDBNull(9) ? null : reader.GetDecimal(9),
+                    PerUserMaxUsage = reader.IsDBNull(10) ? null : reader.GetInt32(10),
+                    IsStackable = reader.GetBoolean(11),
+                    Priority = reader.GetInt32(12),
+                    CreatedBy = reader.IsDBNull(13) ? null : reader.GetString(13),
+                    CreatedTime = reader.GetDateTime(14),
+                    ModifiedBy = reader.IsDBNull(15) ? string.Empty : reader.GetString(15),
+                    ModifiedTime = reader.GetDateTime(16),
+                    IsDeleted = reader.GetBoolean(17)
+                };
+
+                promotions.Add(promotion);
+                map[promotion.Id] = promotion;
+            }
+
+            if (promotions.Count == 0)
+            {
+                return promotions;
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var promoId = reader.GetInt32(1);
+                    if (map.TryGetValue(promoId, out var promo))
+                    {
+                        promo.Conditions.Add(new PromotionCondition
+                        {
+                            Id = reader.GetInt32(0),
+                            PromotionId = promoId,
+                            Type = ParseEnum(reader.IsDBNull(2) ? null : reader.GetString(2), default(ConditionType)),
+                            Value = reader.IsDBNull(3) ? string.Empty : reader.GetString(3),
+                            CreatedBy = reader.IsDBNull(4) ? null : reader.GetString(4),
+                            CreatedTime = reader.GetDateTime(5),
+                            ModifiedBy = reader.IsDBNull(6) ? string.Empty : reader.GetString(6),
+                            ModifiedTime = reader.GetDateTime(7),
+                            IsDeleted = reader.GetBoolean(8)
+                        });
+                    }
+                }
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var promoId = reader.GetInt32(1);
+                    if (map.TryGetValue(promoId, out var promo))
+                    {
+                        promo.Discounts.Add(new Discount
+                        {
+                            Id = reader.GetInt32(0),
+                            PromotionId = promoId,
+                            Type = ParseEnum(reader.IsDBNull(2) ? null : reader.GetString(2), default(DiscountType)),
+                            Value = reader.GetDecimal(3),
+                            MaxUsage = reader.IsDBNull(4) ? null : reader.GetInt32(4),
+                            UsedCount = reader.GetInt32(5),
+                            CreatedBy = reader.IsDBNull(6) ? null : reader.GetString(6),
+                            CreatedTime = reader.GetDateTime(7),
+                            ModifiedBy = reader.IsDBNull(8) ? string.Empty : reader.GetString(8),
+                            ModifiedTime = reader.GetDateTime(9),
+                            IsDeleted = reader.GetBoolean(10)
+                        });
+                    }
+                }
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var promoId = reader.GetInt32(0);
+                    if (map.TryGetValue(promoId, out var promo))
+                    {
+                        promo.Products.Add(new ProductPromotion { PromotionId = promoId, ProductId = reader.GetInt64(1) });
+                    }
+                }
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var promoId = reader.GetInt32(0);
+                    if (map.TryGetValue(promoId, out var promo))
+                    {
+                        promo.Categories.Add(new CategoryPromotion { PromotionId = promoId, CategoryId = reader.GetInt32(1) });
+                    }
+                }
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var promoId = reader.GetInt32(0);
+                    if (map.TryGetValue(promoId, out var promo))
+                    {
+                        promo.Brands.Add(new BrandPromotion { PromotionId = promoId, BrandId = reader.GetInt32(1) });
+                    }
+                }
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var promoId = reader.GetInt32(0);
+                    if (map.TryGetValue(promoId, out var promo))
+                    {
+                        promo.Users.Add(new UserPromotion { PromotionId = promoId, UserId = reader.GetString(1) });
+                    }
+                }
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var promoId = reader.GetInt32(0);
+                    if (map.TryGetValue(promoId, out var promo))
+                    {
+                        promo.Roles.Add(new RolePromotion { PromotionId = promoId, RoleId = reader.GetInt32(1) });
+                    }
+                }
+            }
+
+            if (await reader.NextResultAsync())
+            {
+                while (await reader.ReadAsync())
+                {
+                    var promoId = reader.GetInt32(0);
+                    if (map.TryGetValue(promoId, out var promo))
+                    {
+                        promo.Branches.Add(new BranchPromotion { PromotionId = promoId, BranchId = reader.GetString(1) });
+                    }
+                }
+            }
+
+            return promotions;
+        }
+        finally
+        {
+            stopwatch.Stop();
+            RequestDbTimingContext.Record(stopwatch.Elapsed);
+            if (shouldClose)
+            {
+                await _context.Database.CloseConnectionAsync();
+            }
+        }
+    }
+
+    private static void AddParameter(DbCommand command, string name, DbType type, object value)
+    {
+        var parameter = command.CreateParameter();
+        parameter.ParameterName = name;
+        parameter.DbType = type;
+        parameter.Value = value;
+        command.Parameters.Add(parameter);
+    }
+
+    private static TEnum ParseEnum<TEnum>(string? value, TEnum fallback) where TEnum : struct, Enum =>
+        !string.IsNullOrWhiteSpace(value) && Enum.TryParse<TEnum>(value, ignoreCase: true, out var parsed)
+            ? parsed
+            : fallback;
 
     private IQueryable<Promotion> QueryWithDetails(bool asNoTracking)
     {

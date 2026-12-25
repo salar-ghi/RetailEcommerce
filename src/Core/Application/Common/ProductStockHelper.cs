@@ -8,7 +8,9 @@ namespace Application.Common;
 
 public static class ProductStockHelper
 {
-    public static readonly TimeSpan ProductDetailCacheTtl = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan ProductDetailL1CacheTtl = TimeSpan.FromSeconds(60);
+    public static readonly TimeSpan ProductDetailL2CacheTtl = TimeSpan.FromMinutes(5);
+    public static readonly TimeSpan ProductDetailCacheTtl = ProductDetailL2CacheTtl;
 
     public static string GetProductCacheKey(long productId) => $"product:{productId}";
 
@@ -84,6 +86,10 @@ public static class ProductStockHelper
         IMemoryCache? memoryCache = null)
     {
         homeCacheService?.Invalidate();
+        if (homeCacheService != null)
+        {
+            await homeCacheService.ClearDistributedAsync();
+        }
 
         var productKey = GetProductCacheKey(productId);
         var detailKey = GetProductDetailCacheKey(productId);

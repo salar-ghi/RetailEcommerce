@@ -1,5 +1,6 @@
 using Application.DTOs;
 using Application.Helper;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Application.Services;
 
@@ -8,37 +9,63 @@ public class BrandService
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
     private readonly IImageHelper _imageHelper;
+    private readonly IMemoryCache? _memoryCache;
+    private readonly IRedisCacheService? _cacheService;
+    private readonly IHomeCacheService? _homeCacheService;
 
-    public BrandService(IUnitOfWork unitOfWork, IMapper mapper, IImageHelper imageHelper)
+    public BrandService(
+        IUnitOfWork unitOfWork,
+        IMapper mapper,
+        IImageHelper imageHelper,
+        IMemoryCache? memoryCache = null,
+        IRedisCacheService? cacheService = null,
+        IHomeCacheService? homeCacheService = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
         _imageHelper = imageHelper;
+        _memoryCache = memoryCache;
+        _cacheService = cacheService;
+        _homeCacheService = homeCacheService;
     }
 
     public async Task<IEnumerable<BrandDto>> GetAllBrandsAsync()
     {
-        var brands = await _unitOfWork.Brands.GetAllWithCategoryAsync();
-        var brandDtos = _mapper.Map<List<BrandDto>>(brands);
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.BrandsAll,
+            async () =>
+            {
+                var brands = await _unitOfWork.Brands.GetAllWithCategoryAsync();
+                var brandDtos = _mapper.Map<List<BrandDto>>(brands);
 
-        foreach (var dto in brandDtos)
-        {
-            if (string.IsNullOrWhiteSpace(dto.Logo))
-                continue;
+                foreach (var dto in brandDtos)
+                {
+                    if (string.IsNullOrWhiteSpace(dto.Logo))
+                        continue;
 
-            dto.Logo = NormalizeStoredPath(dto.Logo);
-        }
+                    dto.Logo = NormalizeStoredPath(dto.Logo);
+                }
 
-        return brandDtos;
+                return brandDtos;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<BrandDto> GetBrandByIdAsync(int id)
     {
-        var brand = await GetBrandWithCategoriesAsync(id, asNoTracking: true);
-        if (brand == null) throw new KeyNotFoundException($"Brand with ID {id} not found.");
-        var dto = _mapper.Map<BrandDto>(brand);
-        dto.Logo = NormalizeStoredPath(dto.Logo);
-        return dto;
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.BrandById(id),
+            async () =>
+            {
+                var brand = await GetBrandWithCategoriesAsync(id, asNoTracking: true);
+                if (brand == null) throw new KeyNotFoundException($"Brand with ID {id} not found.");
+                var dto = _mapper.Map<BrandDto>(brand);
+                dto.Logo = NormalizeStoredPath(dto.Logo);
+                return dto;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task AddBrandAsync(BrandDto brandDto)
@@ -71,6 +98,7 @@ public class BrandService
         }
         await _unitOfWork.Brands.AddAsync(brand);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidateBrandCachesAsync(brand.Id);
     }
 
     public async Task<BrandDto> UpdateBrandAsync(BrandUpdateDto brandDto)
@@ -107,6 +135,7 @@ public class BrandService
         _mapper.Map(brandDto, brand);
         UpdateBrandCategories(brand, brandDto);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidateBrandCachesAsync(brand.Id);
 
         var updatedBrand = await GetBrandWithCategoriesAsync(brandDto.Id, asNoTracking: true)
             ?? throw new KeyNotFoundException($"Brand with ID {brandDto.Id} not found.");
@@ -135,19 +164,40 @@ public class BrandService
         {
             await _unitOfWork.Brands.DeleteAsync(brand);
             await _unitOfWork.SaveChangesAsync();
+            await InvalidateBrandCachesAsync(id);
         }
     }
 
     public async Task<IEnumerable<BrandDto>> SearchBrandsByNameAsync(string name)
     {
         var brands = await _unitOfWork.Brands.SearchByNameAsync(name);
-        return _mapper.Map<IEnumerable<BrandDto>>(brands);
+        var dtos = _mapper.Map<List<BrandDto>>(brands);
+        foreach (var dto in dtos)
+        {
+            dto.Logo = NormalizeStoredPath(dto.Logo);
+        }
+        return dtos;
     }
 
     public async Task<IEnumerable<BrandDto>> SearchBrandsByDescriptionAsync(string description)
     {
         var brands = await _unitOfWork.Brands.SearchByDescriptionAsync(description);
-        return _mapper.Map<IEnumerable<BrandDto>>(brands);
+        var dtos = _mapper.Map<List<BrandDto>>(brands);
+        foreach (var dto in dtos)
+        {
+            dto.Logo = NormalizeStoredPath(dto.Logo);
+        }
+        return dtos;
+    }
+
+    private async Task InvalidateBrandCachesAsync(int brandId)
+    {
+        await ReferenceCacheHelper.InvalidateBrandsAsync(_memoryCache, _cacheService, brandId);
+        _homeCacheService?.Invalidate();
+        if (_homeCacheService != null)
+        {
+            await _homeCacheService.ClearDistributedAsync();
+        }
     }
 
     private static void UpdateBrandCategories(Brand brand, BrandUpdateDto brandDto)

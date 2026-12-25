@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261221101500_AddDurableBaskets";
+    public override string LastMigrationId => "20261225050000_AddRemoteDbPerformanceIndexes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2857,6 +2857,12 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CustomerId", "CreatedTime")
                     .IsDescending(false, true);
 
+                b.HasIndex("IsDeleted", "CreatedTime")
+                    .IsDescending(false, true);
+
+                b.HasIndex("IsDeleted", "Status", "CreatedTime")
+                    .IsDescending(false, false, true);
+
                 b.ToTable("Orders");
             });
 
@@ -3303,6 +3309,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CategoryId", "Status", "CreatedTime")
                     .IsDescending(false, false, true);
 
+                b.HasIndex("IsDeleted", "IsActive", "BrandId");
+
+                b.HasIndex("IsDeleted", "IsActive", "CategoryId", "CreatedTime")
+                    .IsDescending(false, false, false, true);
+
                 b.ToTable("Products");
             });
 
@@ -3414,6 +3425,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("ProductId", "AttributeDefinitionId");
 
+                b.HasIndex("ProductId", "IsDeleted");
+
                 b.ToTable("ProductAttributeValues");
             });
 
@@ -3471,6 +3484,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("ProductId", "SortOrder");
+
+                b.HasIndex("ProductId", "IsDeleted", "SortOrder");
 
                 b.ToTable("ProductContentBlocks");
             });
@@ -3577,6 +3592,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("ProductId", "IsPrimary");
 
+                b.HasIndex("ProductId", "IsDeleted", "IsPrimary")
+                    .IsDescending(false, false, true);
+
                 b.ToTable("ProductImages");
             });
 
@@ -3648,7 +3666,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.HasIndex("ProductId");
+                b.HasIndex("ProductId", "IsDeleted", "EffectiveDate");
 
                 b.HasIndex("SupplierId");
 
@@ -3915,8 +3933,6 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
-                b.HasIndex("ProductId");
-
                 b.HasIndex("ProductInventoryBatchId");
 
                 b.HasIndex("ProductVariantOptionId");
@@ -3928,6 +3944,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("WarehouseId");
 
                 b.HasIndex("ZoneId");
+
+                b.HasIndex("ProductId", "IsDeleted", "Quantity");
 
                 b.ToTable("ProductStocks");
             });

@@ -165,6 +165,7 @@ public class InventoryController : ControllerBase
     {
         var created = await _inventoryService.RegisterInputAsync(dto);
         _homeCacheService.Invalidate();
+        await _homeCacheService.ClearDistributedAsync();
         return Ok(created);
     }
 
@@ -174,6 +175,7 @@ public class InventoryController : ControllerBase
     {
         await _inventoryService.ReserveAsync(stockId, quantity);
         _homeCacheService.Invalidate();
+        await _homeCacheService.ClearDistributedAsync();
         return NoContent();
     }
 
@@ -183,6 +185,7 @@ public class InventoryController : ControllerBase
     {
         await _inventoryService.ReleaseReservationAsync(stockId, quantity);
         _homeCacheService.Invalidate();
+        await _homeCacheService.ClearDistributedAsync();
         return NoContent();
     }
 }

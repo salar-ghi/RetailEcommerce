@@ -220,6 +220,7 @@ public class AppDbContext : DbContext
             builder.Property(v => v.AttributeOptionIds).HasMaxLength(1000);
             builder.Property(v => v.DecimalValue).HasPrecision(18, 2);
             builder.HasIndex(v => v.ProductId);
+            builder.HasIndex(v => new { v.ProductId, v.IsDeleted });
             builder.HasIndex(v => new { v.ProductId, v.AttributeDefinitionId });
             builder.HasOne(v => v.Product).WithMany(p => p.AttributeValues).HasForeignKey(v => v.ProductId).OnDelete(DeleteBehavior.Cascade);
             builder.HasOne(v => v.AttributeDefinition).WithMany().HasForeignKey(v => v.AttributeDefinitionId).OnDelete(DeleteBehavior.Cascade);

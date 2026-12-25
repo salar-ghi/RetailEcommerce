@@ -9,7 +9,8 @@ public static class DependencyInjection
 {
     public static IServiceCollection AddApplicationServices(this IServiceCollection services, IConfiguration configuration)
     {
-        var connectionString = configuration.GetConnectionString("DefaultConnection");
+        var connectionString = NormalizeSqlConnectionString(configuration.GetConnectionString("DefaultConnection"));
+        services.AddSingleton<DbQueryTimingInterceptor>();
         services.AddDbContext<AppDbContext>((serviceProvider, options) =>
         {
             options.UseSqlServer(connectionString,
@@ -17,10 +18,12 @@ public static class DependencyInjection
                 {
                     sqlOptions.EnableRetryOnFailure(
                         maxRetryCount: 3,
-                        maxRetryDelay: TimeSpan.FromMilliseconds(10),
+                        maxRetryDelay: TimeSpan.FromSeconds(1),
                         errorNumbersToAdd: null);
                 });
-            options.AddInterceptors(serviceProvider.GetRequiredService<AuditInterceptor>());
+            options.AddInterceptors(
+                serviceProvider.GetRequiredService<AuditInterceptor>(),
+                serviceProvider.GetRequiredService<DbQueryTimingInterceptor>());
             options.EnableThreadSafetyChecks(true);
             options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
         });
@@ -224,5 +227,37 @@ public static class DependencyInjection
         services.AddHostedService<ActivityIngestionWorker>();
         services.AddHostedService<ActivityRollupWorker>();
         return services;
+    }
+
+    public static string? NormalizeSqlConnectionString(string? connectionString)
+    {
+        if (string.IsNullOrWhiteSpace(connectionString))
+        {
+            return connectionString;
+        }
+
+        try
+        {
+            var builder = new Microsoft.Data.SqlClient.SqlConnectionStringBuilder(connectionString)
+            {
+                Pooling = true
+            };
+
+            if (builder.MinPoolSize < 5)
+            {
+                builder.MinPoolSize = 5;
+            }
+
+            if (builder.MaxPoolSize < 100)
+            {
+                builder.MaxPoolSize = 100;
+            }
+
+            return builder.ConnectionString;
+        }
+        catch (ArgumentException)
+        {
+            return connectionString;
+        }
     }
 }

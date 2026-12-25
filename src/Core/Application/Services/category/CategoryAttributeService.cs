@@ -1,6 +1,7 @@
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.RegularExpressions;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Application.Services;
 
@@ -8,23 +9,67 @@ public class CategoryAttributeService
 {
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
+    private readonly IMemoryCache? _memoryCache;
+    private readonly IRedisCacheService? _cacheService;
 
-    public CategoryAttributeService(IUnitOfWork unitOfWork, IMapper mapper)
+    public CategoryAttributeService(
+        IUnitOfWork unitOfWork,
+        IMapper mapper,
+        IMemoryCache? memoryCache = null,
+        IRedisCacheService? cacheService = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
+        _memoryCache = memoryCache;
+        _cacheService = cacheService;
     }
 
     public async Task<IEnumerable<CategoryAttributeDefinitionDto>> GetCategoryAttributeDefinitionsAsync(int categoryId)
     {
-        var attributes = await _unitOfWork.CategoryAttributeDefinitions.GetActiveByCategoryIdAsync(categoryId);
-        return attributes.Select(ToCategoryAttributeDefinitionDto);
+        var version = await ReferenceCacheHelper.GetVersionAsync(
+            _memoryCache,
+            _cacheService,
+            ReferenceCacheKeys.CategoryAttributeDefinitionsVersion);
+
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.CategoryAttributeDefinitionsByCategory(categoryId, version),
+            async () =>
+            {
+                var attributes = await _unitOfWork.CategoryAttributeDefinitions.GetActiveByCategoryIdAsync(categoryId);
+                return attributes.Select(ToCategoryAttributeDefinitionDto).ToList();
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<IEnumerable<CategoryAttributeDefinitionDto>> GetCategoryAttributeDefinitionsAsync(IEnumerable<int> categoryIds)
     {
-        var attributes = await _unitOfWork.CategoryAttributeDefinitions.GetActiveByCategoryIdsAsync(categoryIds);
-        return attributes.Select(ToCategoryAttributeDefinitionDto);
+        var distinctIds = categoryIds?.Distinct().OrderBy(id => id).ToList() ?? new List<int>();
+        if (distinctIds.Count == 0)
+        {
+            return Array.Empty<CategoryAttributeDefinitionDto>();
+        }
+
+        if (distinctIds.Count == 1)
+        {
+            return await GetCategoryAttributeDefinitionsAsync(distinctIds[0]);
+        }
+
+        var version = await ReferenceCacheHelper.GetVersionAsync(
+            _memoryCache,
+            _cacheService,
+            ReferenceCacheKeys.CategoryAttributeDefinitionsVersion);
+
+        var cacheKey = $"ref:cat-attr-defs:v{version}:cats:{string.Join(",", distinctIds)}";
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            cacheKey,
+            async () =>
+            {
+                var attributes = await _unitOfWork.CategoryAttributeDefinitions.GetActiveByCategoryIdsAsync(distinctIds);
+                return attributes.Select(ToCategoryAttributeDefinitionDto).ToList();
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<CategoryAttributeDefinitionDto> AssignCategoryAttributeDefinitionAsync(int categoryId, AssignCategoryAttributeDefinitionDto request)
@@ -47,6 +92,7 @@ public class CategoryAttributeService
 
         await _unitOfWork.CategoryAttributeDefinitions.AddAsync(categoryAttribute);
         await _unitOfWork.SaveChangesAsync();
+        await ReferenceCacheHelper.InvalidateCategoryAttributeDefinitionsAsync(_memoryCache, _cacheService);
 
         var created = await _unitOfWork.CategoryAttributeDefinitions.GetActiveWithAttributeDefinitionAsync(categoryAttribute.Id);
         return ToCategoryAttributeDefinitionDto(created ?? categoryAttribute);
@@ -62,6 +108,7 @@ public class CategoryAttributeService
         row.IsVisibleOnProductPage = request.IsVisibleOnProductPage;
         row.IsFilterable = request.IsFilterable;
         await _unitOfWork.SaveChangesAsync();
+        await ReferenceCacheHelper.InvalidateCategoryAttributeDefinitionsAsync(_memoryCache, _cacheService);
 
         return ToCategoryAttributeDefinitionDto(row);
     }
@@ -73,6 +120,7 @@ public class CategoryAttributeService
 
         row.IsDeleted = true;
         await _unitOfWork.SaveChangesAsync();
+        await ReferenceCacheHelper.InvalidateCategoryAttributeDefinitionsAsync(_memoryCache, _cacheService);
     }
 
     public async Task<IReadOnlyList<ResolvedCategoryAttributeDto>> BulkSyncCategoryAttributesAsync(
@@ -84,7 +132,7 @@ public class CategoryAttributeService
 
         var preparedItems = PrepareBulkItems(request.Items);
 
-        return await _unitOfWork.ExecuteInTransactionAsync<IReadOnlyList<ResolvedCategoryAttributeDto>>(async ct =>
+        var synced = await _unitOfWork.ExecuteInTransactionAsync<IReadOnlyList<ResolvedCategoryAttributeDto>>(async ct =>
         {
             var ancestorIds = await _unitOfWork.Categories.GetCategoryAndAncestorIdsAsync(categoryId, ct);
             if (ancestorIds.Count == 0)
@@ -212,6 +260,9 @@ public class CategoryAttributeService
 
             return results;
         }, cancellationToken);
+
+        await ReferenceCacheHelper.InvalidateAttributeDefinitionsAsync(_memoryCache, _cacheService);
+        return synced;
     }
 
     public async Task<IEnumerable<CategoryAttributeDto>> GetAllAttributesAsync()

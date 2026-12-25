@@ -1,3 +1,5 @@
+using Microsoft.Extensions.Caching.Memory;
+
 namespace Application.Services;
 
 public class CategoryService
@@ -7,6 +9,9 @@ public class CategoryService
     private readonly IImageHelper _imageHelper;
     private readonly IBannerService? _bannerService;
     private readonly CategoryAttributeService? _categoryAttributeService;
+    private readonly IMemoryCache? _memoryCache;
+    private readonly IRedisCacheService? _cacheService;
+    private readonly IHomeCacheService? _homeCacheService;
 
     public CategoryService(
         IUnitOfWork unitOfWork,
@@ -14,13 +19,19 @@ public class CategoryService
         IMapper mapper,
         IImageHelper imageHelper,
         IBannerService? bannerService = null,
-        CategoryAttributeService? categoryAttributeService = null)
+        CategoryAttributeService? categoryAttributeService = null,
+        IMemoryCache? memoryCache = null,
+        IRedisCacheService? cacheService = null,
+        IHomeCacheService? homeCacheService = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
         _imageHelper = imageHelper;
         _bannerService = bannerService;
         _categoryAttributeService = categoryAttributeService;
+        _memoryCache = memoryCache;
+        _cacheService = cacheService;
+        _homeCacheService = homeCacheService;
     }
 
     public async Task<CategoryPageDataDto> GetCategoryPageDataAsync(
@@ -42,16 +53,7 @@ public class CategoryService
             return result;
         }
 
-        var allCategories = await _unitOfWork.Categories.GetAll(c => !c.IsDeleted)
-            .AsNoTracking()
-            .Select(c => new CategoryLookupItem(
-                c.Id,
-                c.Name,
-                c.Description,
-                c.ParentId,
-                c.ImageUrl,
-                c.CreatedTime))
-            .ToListAsync();
+        var allCategories = await LoadCategoryLookupAsync();
 
         var (matchedCategory, categoryIds) = CategorySlugResolver.Resolve(allCategories, categorySearch);
 
@@ -84,11 +86,14 @@ public class CategoryService
             .Skip((normalizedPage - 1) * normalizedPageSize)
             .Take(normalizedPageSize);
 
-        var productCards = await ProductCardQueryHelper.ProjectToProductCardsAsync(pagedQuery, _imageHelper);
+        var productCards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            pagedQuery,
+            _imageHelper,
+            includeContentBlocks: true);
         await ProductCardQueryHelper.AttachFilterableSpecsAsync(productCards, _unitOfWork.Products);
         result.Products = productCards;
 
-        var categoryAttributeService = _categoryAttributeService ?? new CategoryAttributeService(_unitOfWork, _mapper);
+        var categoryAttributeService = _categoryAttributeService ?? new CategoryAttributeService(_unitOfWork, _mapper, _memoryCache, _cacheService);
         var defs = await categoryAttributeService.GetCategoryAttributeDefinitionsAsync(categoryIds);
         result.AttributeDefinitions = defs.DistinctBy(a => a.Id).ToList();
 
@@ -113,60 +118,114 @@ public class CategoryService
         return ProductCardQueryHelper.NormalizeStoredPath(value, _imageHelper);
     }
 
+    private Task<List<CategoryLookupItem>> LoadCategoryLookupAsync()
+    {
+        return ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.CategoriesLookup,
+            () => _unitOfWork.Categories.GetAll(c => !c.IsDeleted)
+                .AsNoTracking()
+                .Select(c => new CategoryLookupItem(
+                    c.Id,
+                    c.Name,
+                    c.Description,
+                    c.ParentId,
+                    c.ImageUrl,
+                    c.CreatedTime))
+                .ToListAsync(),
+            _memoryCache,
+            _cacheService);
+    }
+
     public async Task<IEnumerable<CategoryDto>> GetAllCategoriesAsync()
     {
-        var categories = await _unitOfWork.Categories.GetAllAsync();
-        var dtos = _mapper.Map<List<CategoryDto>>(categories);
-        foreach (var dto in dtos)
-        {
-            dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
-        }
-        return dtos;
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.CategoriesAll,
+            async () =>
+            {
+                var categories = await _unitOfWork.Categories.GetAllAsync();
+                var dtos = _mapper.Map<List<CategoryDto>>(categories);
+                foreach (var dto in dtos)
+                {
+                    dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
+                }
+                return dtos;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<List<CategoryDetailsDto>> GetAllCategoriesWithDetailsAsync()
     {
-        var data = _unitOfWork.Categories.GetAll(z => z.IsDeleted == false).AsNoTracking();
-        var categories = await data
-            .ProjectToType<CategoryDetailsDto>(_mapper.Config)
-            .OrderBy(z => z.Name)
-            .ToListAsync();
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.CategoriesDetails,
+            async () =>
+            {
+                var data = _unitOfWork.Categories.GetAll(z => z.IsDeleted == false).AsNoTracking();
+                var categories = await data
+                    .ProjectToType<CategoryDetailsDto>(_mapper.Config)
+                    .OrderBy(z => z.Name)
+                    .ToListAsync();
 
-        foreach (var dto in categories)
-        {
-            if (string.IsNullOrWhiteSpace(dto.Image))
-                continue;
+                foreach (var dto in categories)
+                {
+                    if (!string.IsNullOrWhiteSpace(dto.Image))
+                    {
+                        dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
+                    }
 
-            dto.Image = NormalizeStoredPath(dto.Image)!;
-        }
+                    if (dto.Brands != null)
+                    {
+                        foreach (var brand in dto.Brands)
+                        {
+                            brand.Logo = NormalizeStoredPath(brand.Logo);
+                        }
+                    }
+                }
 
-        return categories;
+                return categories;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<List<CategoryDto>> GetCategoriesWithProductCount()
     {
-        var categories = await _unitOfWork.Categories.GetAllAsync();
-        var productCounts = await _unitOfWork.Products.GetProductCountsGroupedByCategoryAsync();
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.CategoriesWithCounts,
+            async () =>
+            {
+                var categories = await _unitOfWork.Categories.GetAllAsync();
+                var productCounts = await _unitOfWork.Products.GetProductCountsGroupedByCategoryAsync();
 
-        return categories.Select(category => new CategoryDto
-        {
-            Id = category.Id,
-            Name = category.Name,
-            Description = category.Description,
-            ParentId = category.ParentId,
-            Image = NormalizeStoredPath(category.ImageUrl) ?? string.Empty,
-            ProductCount = productCounts.TryGetValue(category.Id, out var count) ? count : 0,
-            CreatedAt = category.CreatedTime
-        }).ToList();
+                return categories.Select(category => new CategoryDto
+                {
+                    Id = category.Id,
+                    Name = category.Name,
+                    Description = category.Description,
+                    ParentId = category.ParentId,
+                    Image = NormalizeStoredPath(category.ImageUrl) ?? string.Empty,
+                    ProductCount = productCounts.TryGetValue(category.Id, out var count) ? count : 0,
+                    CreatedAt = category.CreatedTime
+                }).ToList();
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<CategoryDto> GetCategoryByIdAsync(int id)
     {
-        var category = await _unitOfWork.Categories.GetByIdAsync(id);
-        if (category == null) throw new KeyNotFoundException($"Category with ID {id} not found.");
-        var dto = _mapper.Map<CategoryDto>(category);
-        dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
-        return dto;
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.CategoryById(id),
+            async () =>
+            {
+                var category = await _unitOfWork.Categories.GetByIdAsync(id);
+                if (category == null) throw new KeyNotFoundException($"Category with ID {id} not found.");
+                var dto = _mapper.Map<CategoryDto>(category);
+                dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
+                return dto;
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task AddCategoryAsync(CategoryDto categoryDto)
@@ -189,6 +248,7 @@ public class CategoryService
         var category = _mapper.Map<Category>(categoryDto);
         await _unitOfWork.Categories.AddAsync(category);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidateCategoryCachesAsync(category.Id);
     }
 
     public async Task UpdateCategoryAsync(CategoryDto categoryDto)
@@ -225,6 +285,7 @@ public class CategoryService
         _mapper.Map(categoryDto, category);
         await _unitOfWork.Categories.UpdateAsync(category);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidateCategoryCachesAsync(category.Id);
     }
 
     public async Task DeleteCategoryAsync(int id)
@@ -234,19 +295,40 @@ public class CategoryService
         {
             await _unitOfWork.Categories.DeleteAsync(category);
             await _unitOfWork.SaveChangesAsync();
+            await InvalidateCategoryCachesAsync(id);
         }
     }
 
     public async Task<IEnumerable<CategoryDto>> SearchCategoriesByNameAsync(string name)
     {
         var categories = await _unitOfWork.Categories.SearchByNameAsync(name);
-        return _mapper.Map<IEnumerable<CategoryDto>>(categories);
+        var dtos = _mapper.Map<List<CategoryDto>>(categories);
+        foreach (var dto in dtos)
+        {
+            dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
+        }
+        return dtos;
     }
 
     public async Task<IEnumerable<CategoryDto>> SearchCategoriesByDescriptionAsync(string description)
     {
         var categories = await _unitOfWork.Categories.SearchByDescriptionAsync(description);
-        return _mapper.Map<IEnumerable<CategoryDto>>(categories);
+        var dtos = _mapper.Map<List<CategoryDto>>(categories);
+        foreach (var dto in dtos)
+        {
+            dto.Image = NormalizeStoredPath(dto.Image) ?? string.Empty;
+        }
+        return dtos;
+    }
+
+    private async Task InvalidateCategoryCachesAsync(int categoryId)
+    {
+        await ReferenceCacheHelper.InvalidateCategoriesAsync(_memoryCache, _cacheService, categoryId);
+        _homeCacheService?.Invalidate();
+        if (_homeCacheService != null)
+        {
+            await _homeCacheService.ClearDistributedAsync();
+        }
     }
 
     private static string NormalizeName(string name, string parameterName)

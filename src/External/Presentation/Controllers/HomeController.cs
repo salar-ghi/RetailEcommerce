@@ -31,7 +31,8 @@ public class HomeController : ControllerBase
     {
         var normalizedDevice = _homeCacheService.NormalizeDevice(device);
 
-        if (_homeCacheService.TryGet<HomeIndexDto>(normalizedDevice, out var cached) && cached is not null)
+        var cached = await _homeCacheService.GetAsync<HomeIndexDto>(normalizedDevice);
+        if (cached is not null)
         {
             return Ok(cached);
         }
@@ -77,7 +78,7 @@ public class HomeController : ControllerBase
                     Products: perfumeProducts),
             });
 
-        _homeCacheService.Set(normalizedDevice, model);
+        await _homeCacheService.SetAsync(normalizedDevice, model);
 
         return Ok(model);
     }

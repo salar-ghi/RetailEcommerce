@@ -28,9 +28,11 @@ public class OrderController : ControllerBase
 
     [HttpGet("admin/orders")]
     [RequirePermission(PermissionCatalog.OrdersRead)]
-    public async Task<ActionResult<IEnumerable<OrderDto>>> ListOrders()
+    public async Task<ActionResult<PagedResultDto<OrderListItemDto>>> ListOrders(
+        [FromQuery] OrderQueryParams? query = null,
+        CancellationToken cancellationToken = default)
     {
-        var orders = await _orderService.ListOrdersAsync();
+        var orders = await _orderService.ListOrdersPagedAsync(query ?? new OrderQueryParams(), cancellationToken);
         return Ok(orders);
     }
 
@@ -39,7 +41,7 @@ public class OrderController : ControllerBase
     public async Task<ActionResult<OrderDto>> CreateManualOrder([FromBody] CreateManualOrderRequest request)
     {
         var order = await _orderService.CreateManualOrderAsync(request);
-        _homeCacheService.Invalidate();
+        await InvalidateHomeCacheAsync();
         return CreatedAtAction(nameof(GetOrderById), new { orderId = order.Id }, order);
     }
 
@@ -57,7 +59,7 @@ public class OrderController : ControllerBase
     {
         request.OrderId = orderId;
         await _orderService.CreateReturnAsync(request);
-        _homeCacheService.Invalidate();
+        await InvalidateHomeCacheAsync();
         return NoContent();
     }
 
@@ -89,7 +91,7 @@ public class OrderController : ControllerBase
 
         request.UserId = actorId;
         var checkout = await _orderService.CreateStorefrontOrderCheckoutAsync(request, cancellationToken);
-        _homeCacheService.Invalidate();
+        await InvalidateHomeCacheAsync();
         return CreatedAtAction(nameof(GetOrder), new { userId = actorId, orderId = checkout.Order.Id }, checkout);
     }
 
@@ -150,7 +152,7 @@ public class OrderController : ControllerBase
     public async Task<IActionResult> UpdateOrderStatus(string orderId, [FromBody] UpdateOrderStatusRequest request)
     {
         await _orderService.UpdateOrderStatusAsync(orderId, request.Status);
-        _homeCacheService.Invalidate();
+        await InvalidateHomeCacheAsync();
         return NoContent();
     }
 
@@ -169,7 +171,13 @@ public class OrderController : ControllerBase
         }
 
         await _orderService.CancelOrderAsync(orderId);
-        _homeCacheService.Invalidate();
+        await InvalidateHomeCacheAsync();
         return NoContent();
+    }
+
+    private async Task InvalidateHomeCacheAsync()
+    {
+        _homeCacheService.Invalidate();
+        await _homeCacheService.ClearDistributedAsync();
     }
 }

@@ -1,14 +1,27 @@
-﻿namespace Application.Services;
+using Microsoft.Extensions.Caching.Memory;
+
+namespace Application.Services;
 
 public class BannerPlacementService : IBannerPlacementService
 {
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
+    private readonly IMemoryCache? _memoryCache;
+    private readonly IRedisCacheService? _cacheService;
+    private readonly IHomeCacheService? _homeCacheService;
 
-    public BannerPlacementService(IUnitOfWork unitOfWork, IMapper mapper)
+    public BannerPlacementService(
+        IUnitOfWork unitOfWork,
+        IMapper mapper,
+        IMemoryCache? memoryCache = null,
+        IRedisCacheService? cacheService = null,
+        IHomeCacheService? homeCacheService = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
+        _memoryCache = memoryCache;
+        _cacheService = cacheService;
+        _homeCacheService = homeCacheService;
     }
 
 
@@ -37,18 +50,34 @@ public class BannerPlacementService : IBannerPlacementService
         }
 
         await _unitOfWork.SaveChangesAsync();
+        await InvalidatePlacementCachesAsync();
     }
 
     public async Task<IEnumerable<BannerPlacementDto>> GetAllAsync()
     {
-        var placements = await _unitOfWork.BannerPlacements.GetAllAsync();
-        return _mapper.Map<IEnumerable<BannerPlacementDto>>(placements);
+        return await ReferenceCacheHelper.GetOrCreateAsync(
+            ReferenceCacheKeys.BannerPlacementsAll,
+            async () =>
+            {
+                var placements = await _unitOfWork.BannerPlacements.GetAllAsync();
+                return _mapper.Map<List<BannerPlacementDto>>(placements);
+            },
+            _memoryCache,
+            _cacheService);
     }
 
     public async Task<BannerPlacementDto?> GetByIdAsync(int id)
     {
-        var placement = await _unitOfWork.BannerPlacements.GetByIdAsync(id);
-        return _mapper.Map<BannerPlacementDto>(placement);
+        var cached = await ReferenceCacheHelper.GetOrCreateAsync<BannerPlacementDto?>(
+            ReferenceCacheKeys.BannerPlacementById(id),
+            async () =>
+            {
+                var placement = await _unitOfWork.BannerPlacements.GetByIdAsync(id);
+                return placement == null ? null : _mapper.Map<BannerPlacementDto>(placement);
+            },
+            _memoryCache,
+            _cacheService);
+        return cached;
     }
 
     public async Task<BannerPlacementDto> CreateAsync(CreateBannerPlacementDto dto)
@@ -60,6 +89,7 @@ public class BannerPlacementService : IBannerPlacementService
         var placement = _mapper.Map<BannerPlacement>(dto);
         await _unitOfWork.BannerPlacements.AddAsync(placement);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidatePlacementCachesAsync(placement.Id);
         return _mapper.Map<BannerPlacementDto>(placement);
     }
 
@@ -72,5 +102,16 @@ public class BannerPlacementService : IBannerPlacementService
         // Check if used by banners before delete, or cascade
         await _unitOfWork.BannerPlacements.DeleteAsync(placement);
         await _unitOfWork.SaveChangesAsync();
+        await InvalidatePlacementCachesAsync(id);
+    }
+
+    private async Task InvalidatePlacementCachesAsync(int? placementId = null)
+    {
+        await ReferenceCacheHelper.InvalidateBannersAsync(_memoryCache, _cacheService, placementId: placementId);
+        _homeCacheService?.Invalidate();
+        if (_homeCacheService != null)
+        {
+            await _homeCacheService.ClearDistributedAsync();
+        }
     }
 }

@@ -84,6 +84,10 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
         builder.HasIndex(o => o.CustomerId);
         builder.HasIndex(o => new { o.CustomerId, o.CreatedTime })
                .IsDescending(false, true);
+        builder.HasIndex(o => new { o.IsDeleted, o.CreatedTime })
+               .IsDescending(false, true);
+        builder.HasIndex(o => new { o.IsDeleted, o.Status, o.CreatedTime })
+               .IsDescending(false, false, true);
     }
 }
 
