@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225090000_UpgradeProductReviewsModeration";
+    public override string LastMigrationId => "20261225104500_AddProductReorderLevelAndQuantityUnit";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -3269,6 +3269,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.Property<string>("PricingStrategy")
                     .HasColumnType("nvarchar(max)");
+
+                b.Property<string>("QuantityUnit")
+                    .HasMaxLength(32)
+                    .HasColumnType("nvarchar(32)");
+
+                b.Property<int?>("ReorderLevel")
+                    .HasColumnType("int");
 
                 b.Property<string>("SalesUnitMode")
                     .HasColumnType("nvarchar(max)");

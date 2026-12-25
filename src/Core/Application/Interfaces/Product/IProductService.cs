@@ -9,6 +9,7 @@ public interface IProductService
     Task<ProductCatalogPagedResultDto> GetProductCardsPagedSlimAsync(ProductCatalogQueryParams query) => GetProductCardsPagedAsync(query);
     Task<ProductDto> GetProductByIdAsync(int id);
     Task<ProductDto> GetProductDetailByIdAsync(int id);
+    Task<ProductDto> GetProductAdminDetailByIdAsync(int id) => GetProductByIdAsync(id);
     Task<IEnumerable<ProductDto>> GetProductsByCategory(string categoryName);
     Task<IEnumerable<ProductDto>> GetDiscountedProductsAsync(int take = 10);
     Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeCategoryProductsAsync(string categoryName, int take = 10, bool orderByNewest = false);

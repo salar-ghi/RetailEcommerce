@@ -12,6 +12,7 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.Property(p => p.SalesUnitPackWeight).HasPrecision(18, 2);
         builder.Property(p => p.IsTaxExempt).HasDefaultValue(false);
         builder.Property(p => p.HasExpirationDate).HasDefaultValue(false);
+        builder.Property(p => p.QuantityUnit).HasMaxLength(32);
         builder.HasOne(p => p.Category)
                .WithMany(c => c.Products)
                .HasForeignKey(p => p.CategoryId);

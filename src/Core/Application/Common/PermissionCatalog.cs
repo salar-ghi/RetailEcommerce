@@ -77,6 +77,11 @@ public static class PermissionCatalog
     public const string FinanceBranchesUpdate = "finance.branches.update";
     public const string FinanceReportsRead = "finance.reports.read";
 
+    public const string SuppliersRead = "suppliers.suppliers.read";
+    public const string SuppliersWrite = "suppliers.suppliers.write";
+    public const string SuppliersUpdate = "suppliers.suppliers.update";
+    public const string SuppliersDelete = "suppliers.suppliers.delete";
+
     //public const string CatalogProductsRead = "catalog.products.read";
     //public const string CatalogProductsWrite = "catalog.products.write";
     //public const string CatalogProductsUpdate = "catalog.products.update";

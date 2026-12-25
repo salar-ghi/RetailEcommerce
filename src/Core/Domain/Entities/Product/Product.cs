@@ -14,6 +14,8 @@ public class Product : BaseModel<long>
     public int? SpaceId { get; set; }
     public int? ZoneId { get; set; }
     public int? ShelfId { get; set; }
+    public int? ReorderLevel { get; set; }
+    public string? QuantityUnit { get; set; }
     public string StorageLocationNote { get; set; }
     public int CategoryId { get; set; }
     [ForeignKey(nameof(CategoryId))]

@@ -239,16 +239,56 @@ public class ProductService : IProductService
 
     public async Task<ProductDto> GetProductByIdAsync(int id)
     {
-        var product = await BuildProductSummaryQuery()
-            .FirstOrDefaultAsync(product => product.Id == id);
+        var product = await _unitOfWork.Products.GetProductDetailsByIdAsync(id);
 
         if (product == null)
             throw new KeyNotFoundException($"Product with ID {id} not found.");
 
         var productDto = _mapper.Map<ProductDto>(product);
+        await PopulateFallbackLocationNamesAsync(productDto);
         NormalizeProductMediaPaths(productDto);
 
         return productDto;
+    }
+
+    public async Task<ProductDto> GetProductAdminDetailByIdAsync(int id)
+    {
+        var product = await _unitOfWork.Products.GetProductDetailsByIdAsync(id);
+        if (product == null)
+            throw new KeyNotFoundException($"Product with ID {id} not found.");
+
+        var productDto = _mapper.Map<ProductDto>(product);
+        await PopulateFallbackLocationNamesAsync(productDto);
+        NormalizeProductMediaPaths(productDto);
+        return productDto;
+    }
+
+    private async Task PopulateFallbackLocationNamesAsync(ProductDto productDto)
+    {
+        var stock = productDto.Stock;
+        if (stock == null)
+            return;
+
+        if (stock.SpaceId.HasValue && string.IsNullOrWhiteSpace(stock.SpaceName))
+        {
+            var space = await _unitOfWork.StorageSpaces.GetByIdAsync(stock.SpaceId.Value);
+            if (space != null)
+                stock.SpaceName = space.Name;
+        }
+
+        if (stock.ZoneId.HasValue && string.IsNullOrWhiteSpace(stock.ZoneName))
+        {
+            var zone = await _unitOfWork.StorageZones.GetByIdAsync(stock.ZoneId.Value);
+            if (zone != null)
+                stock.ZoneName = zone.Name;
+        }
+
+        if (stock.ShelfId.HasValue && string.IsNullOrWhiteSpace(stock.ShelfCode))
+        {
+            var shelf = await _unitOfWork.Shelves.GetByIdAsync(stock.ShelfId.Value);
+            if (shelf != null)
+                stock.ShelfCode = shelf.Code;
+        }
     }
 
     public async Task<ProductDto> GetProductDetailByIdAsync(int id)
@@ -612,7 +652,9 @@ public class ProductService : IProductService
         await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
         await ReferenceCacheHelper.InvalidateCategoryProductCountsAsync(_memoryCache, _cacheService);
 
-        var productDto = _mapper.Map<ProductDto>(product);
+        var refreshed = await _unitOfWork.Products.GetProductDetailsByIdAsync(id) ?? product;
+        var productDto = _mapper.Map<ProductDto>(refreshed);
+        await PopulateFallbackLocationNamesAsync(productDto);
         NormalizeProductMediaPaths(productDto);
         return productDto;
     }
@@ -1193,6 +1235,10 @@ public class ProductService : IProductService
         product.Status = Enum.TryParse<ProductStatus>(dto.Status, true, out var status) ? status : ProductStatus.Active;
         product.Availability = Enum.TryParse<ProductAvailability>(dto.Availability, true, out var availability) ? availability : ProductAvailability.Draft;
         product.StorageLocationNote = dto.Location ?? dto.Stock?.Location ?? product.StorageLocationNote ?? string.Empty;
+        product.ReorderLevel = dto.ReorderLevel ?? dto.Stock?.ReorderThreshold;
+        product.QuantityUnit = string.IsNullOrWhiteSpace(dto.Stock?.QuantityUnit)
+            ? product.QuantityUnit
+            : dto.Stock.QuantityUnit.Trim();
         product.SpaceId = resolvedLocation.SpaceId;
         product.ZoneId = resolvedLocation.ZoneId;
         product.ShelfId = resolvedLocation.ShelfId;
@@ -1307,7 +1353,10 @@ public class ProductService : IProductService
     private static void ReplaceSupplier(Product product, int supplierId)
     {
         product.Suppliers.Clear();
-        product.Suppliers.Add(new ProductSupplier { SupplierId = supplierId });
+        if (supplierId > 0)
+        {
+            product.Suppliers.Add(new ProductSupplier { SupplierId = supplierId });
+        }
     }
 
     private static void ReplaceBatchesAndStock(
@@ -1357,8 +1406,8 @@ public class ProductService : IProductService
                         ProductInventoryBatch = batch,
                         Quantity = remainingQuantity,
                         ReservedQuantity = 0,
-                        ReorderThreshold = stock?.ReorderThreshold ?? 0,
-                        MinimumStockLevel = stock?.ReorderThreshold ?? 0,
+                        ReorderThreshold = stock?.ReorderThreshold ?? product.ReorderLevel ?? 0,
+                        MinimumStockLevel = stock?.ReorderThreshold ?? product.ReorderLevel ?? 0,
                         WarehouseId = stock?.WarehouseId,
                         SpaceId = resolvedLocation.SpaceId,
                         ZoneId = resolvedLocation.ZoneId,
@@ -1536,8 +1585,8 @@ public class ProductService : IProductService
             ProductInventoryBatch = batch,
             Quantity = stock.Quantity.Value,
             ReservedQuantity = 0,
-            ReorderThreshold = stock.ReorderThreshold ?? 0,
-            MinimumStockLevel = stock.ReorderThreshold ?? 0,
+            ReorderThreshold = stock.ReorderThreshold ?? product.ReorderLevel ?? 0,
+            MinimumStockLevel = stock.ReorderThreshold ?? product.ReorderLevel ?? 0,
             WarehouseId = stock.WarehouseId,
             SpaceId = resolvedLocation.SpaceId,
             ZoneId = resolvedLocation.ZoneId,

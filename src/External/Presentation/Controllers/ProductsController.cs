@@ -233,6 +233,19 @@ public class ProductController : ControllerBase
         return HttpCachingHelper.OkWithPublicCacheOrNotModified(this, product);
     }
 
+    [Authorize]
+    [PrivateNoStore]
+    [RequirePermission(
+        PermissionCatalog.CatalogProductsRead,
+        PermissionCatalog.CatalogProductsWrite,
+        PermissionCatalog.CatalogProductsUpdate)]
+    [HttpGet("products/{id}/admin-detail")]
+    public async Task<IActionResult> GetProductAdminDetailById(int id)
+    {
+        var product = await _productService.GetProductAdminDetailByIdAsync(id);
+        return Ok(product);
+    }
+
     [HttpPost("products")]
     [RequirePermission(PermissionCatalog.CatalogProductsWrite)]
     public async Task<IActionResult> CreateProduct(

@@ -1,7 +1,11 @@
-﻿namespace Presentation.Controllers;
+using Microsoft.AspNetCore.Authorization;
+using Presentation.Helpers;
+
+namespace Presentation.Controllers;
 
 [Route("api/[controller]")]
 [ApiController]
+[Authorize]
 public class SupplierController : ControllerBase
 {
     private readonly SupplierService _supplierService;
@@ -12,14 +16,7 @@ public class SupplierController : ControllerBase
         _currentUserService = currentUserService ?? throw new ArgumentNullException(nameof(currentUserService));
     }
 
-
-    //[HttpGet("suppliers")]
-    //public async Task<IActionResult> GetAllSuppliers()
-    //{
-    //    var suppliers = await _supplierService.GetAllSuppliersAsync();
-    //    return Ok(suppliers);
-    //}
-
+    [Authorize(Roles = "Admin,Manager,Accountant")]
     [HttpGet("suppliers")]
     public async Task<ActionResult<IEnumerable<SupplierDto>>> GetAllSuppliers()
     {
@@ -27,20 +24,20 @@ public class SupplierController : ControllerBase
         return Ok(suppliers);
     }
 
-    //[HttpPost("approve")]
-    [Authorize]
+    [RequirePermission(PermissionCatalog.SuppliersUpdate, PermissionCatalog.SuppliersWrite)]
     [HttpPut("suppliers/{id}/approve")]
     public async Task<ActionResult<SupplierDto>> ApproveSupplier([FromRoute] int id)
     {
-        var request = new ApproveSupplierDto 
+        var request = new ApproveSupplierDto
         {
             Id = id,
         };
-        
+
         var supplier = await _supplierService.ApproveSupplierAsync(request);
         return Ok(supplier);
     }
 
+    [RequirePermission(PermissionCatalog.SuppliersUpdate, PermissionCatalog.SuppliersWrite)]
     [HttpPut("suppliers/{id}/status")]
     public async Task<ActionResult<SupplierDto>> ToggleSupplierStatus([FromRoute] int id, [FromBody] ToggleSupplierStatusDto request)
     {
@@ -60,6 +57,7 @@ public class SupplierController : ControllerBase
         return Ok(supplier);
     }
 
+    [Authorize(Roles = "Admin,Manager,Accountant")]
     [HttpGet("suppliers/{id}")]
     public async Task<IActionResult> GetSupplierById(int id)
     {
@@ -67,6 +65,7 @@ public class SupplierController : ControllerBase
         return Ok(supplier);
     }
 
+    [RequirePermission(PermissionCatalog.SuppliersWrite)]
     [HttpPost("suppliers")]
     public async Task<IActionResult> AddSupplier(SupplierRegistrationDto supplierDto)
     {
@@ -78,6 +77,7 @@ public class SupplierController : ControllerBase
         return Ok(result.Value);
     }
 
+    [RequirePermission(PermissionCatalog.SuppliersWrite)]
     [HttpPost("register-new")]
     public async Task<ActionResult<SupplierDto>> RegisterNewSupplier(SupplierRegistrationDto supplierDto)
     {
@@ -89,6 +89,7 @@ public class SupplierController : ControllerBase
         return Ok(new { result.Value });
     }
 
+    [RequirePermission(PermissionCatalog.SuppliersUpdate, PermissionCatalog.SuppliersWrite)]
     [HttpPut("suppliers/{id}")]
     public async Task<IActionResult> UpdateSupplier(int id, UpdateSupplierStatusDto supplierDto)
     {
@@ -110,6 +111,7 @@ public class SupplierController : ControllerBase
         return Ok(supplier);
     }
 
+    [RequirePermission(PermissionCatalog.SuppliersDelete, PermissionCatalog.SuppliersWrite)]
     [HttpDelete("suppliers/{id}")]
     public async Task<IActionResult> DeleteSupplier(int id)
     {
@@ -117,6 +119,7 @@ public class SupplierController : ControllerBase
         return NoContent();
     }
 
+    [Authorize(Roles = "Admin,Manager,Accountant")]
     [HttpGet("suppliers/search/name")]
     public async Task<IActionResult> SearchSuppliersByName(string name)
     {
@@ -124,11 +127,11 @@ public class SupplierController : ControllerBase
         return Ok(suppliers);
     }
 
+    [Authorize(Roles = "Admin,Manager,Accountant")]
     [HttpGet("suppliers/search/contact")]
     public async Task<IActionResult> SearchSuppliersByContactInfo(string contactInfo)
     {
         var suppliers = await _supplierService.SearchSuppliersByContactInfoAsync(contactInfo);
         return Ok(suppliers);
     }
-
 }

@@ -18,13 +18,17 @@ public class ProductMappingProfile : IRegister
                 s.Batches))
             .Map(d => d.CategoryName, s => s.Category != null ? s.Category.Name : null)
             .Map(d => d.BrandName, s => s.Brand != null ? s.Brand.Name : null)
-            .Map(d => d.SupplierId, s => s.Suppliers.Any() ? s.Suppliers.First().SupplierId : 0)
-            .Map(d => d.SupplierName, s => s.Suppliers.Any() && s.Suppliers.First().Supplier != null ? s.Suppliers.First().Supplier.Name : null)
+            .Map(d => d.SupplierId, s => ResolveSupplierId(s))
+            .Map(d => d.SupplierName, s => ResolveSupplierName(s))
             .Map(d => d.Images, s => s.Images.Where(i => !i.IsDeleted).Select(i => i.ImageUrl).ToList())
             .Map(d => d.CoverImage, s => s.Images.Where(i => !i.IsDeleted).OrderByDescending(i => i.IsPrimary).Select(i => i.ImageUrl).FirstOrDefault())
             .Map(d => d.Location, s => s.StorageLocationNote)
-            .Map(d => d.ReorderLevel, s => s.Stocks.Any(st => !st.IsDeleted) ? (int?)s.Stocks.First(st => !st.IsDeleted).ReorderThreshold : null)
-            .Map(d => d.Stock, s => s.Stocks.FirstOrDefault(st => !st.IsDeleted))
+            .Map(d => d.ReorderLevel, s => s.Stocks.Any(st => !st.IsDeleted && st.ReorderThreshold > 0)
+                ? (int?)s.Stocks.First(st => !st.IsDeleted && st.ReorderThreshold > 0).ReorderThreshold
+                : s.ReorderLevel ?? (s.Stocks.Any(st => !st.IsDeleted) ? (int?)s.Stocks.First(st => !st.IsDeleted).ReorderThreshold : null))
+            .Map(d => d.Stock, s => s.Stocks.Any(st => !st.IsDeleted)
+                ? MapStockDto(s.Stocks.First(st => !st.IsDeleted), s)
+                : BuildFallbackStockDto(s))
             .Map(d => d.Prices, s => s.Batches
                 .Where(b => !b.IsDeleted)
                 .OrderBy(b => b.EffectiveDate)
@@ -54,7 +58,7 @@ public class ProductMappingProfile : IRegister
             .Map(d => d.ShelfCode, s => s.Shelf != null ? s.Shelf.Code : null)
             .Map(d => d.WarehouseName, s => s.Warehouse != null ? s.Warehouse.Name : null)
             .Map(d => d.Location, s => s.LocationNote)
-            .Map(d => d.QuantityUnit, _ => "piece");
+            .Map(d => d.QuantityUnit, s => s.Product != null && !string.IsNullOrWhiteSpace(s.Product.QuantityUnit) ? s.Product.QuantityUnit : "piece");
         config.NewConfig<ProductInventoryBatch, BatchDto>()
             .Map(d => d.Id, s => (int)s.Id)
             .Map(d => d.Amount, s => s.SellingPrice);
@@ -94,5 +98,51 @@ public class ProductMappingProfile : IRegister
         config.NewConfig<ProductUnitPrice, ProductUnitPriceDto>();
         config.NewConfig<ProductUnitPriceDto, ProductUnitPrice>()
             .Ignore(d => d.Product);
+    }
+
+    private static int ResolveSupplierId(Product product) =>
+        product.Suppliers?.FirstOrDefault(ps => !ps.IsDeleted)?.SupplierId ?? 0;
+
+    private static string? ResolveSupplierName(Product product) =>
+        product.Suppliers?.FirstOrDefault(ps => !ps.IsDeleted && ps.Supplier != null)?.Supplier?.Name;
+
+    private static StockDto MapStockDto(ProductStock stock, Product product) => new()
+    {
+        Quantity = stock.Quantity,
+        ReorderThreshold = stock.ReorderThreshold > 0 ? stock.ReorderThreshold : product.ReorderLevel,
+        SpaceId = stock.SpaceId ?? product.SpaceId,
+        SpaceName = stock.Space?.Name,
+        ZoneId = stock.ZoneId ?? product.ZoneId,
+        ZoneName = stock.Zone?.Name,
+        ShelfId = stock.ShelfId ?? product.ShelfId,
+        ShelfCode = stock.Shelf?.Code,
+        WarehouseId = stock.WarehouseId,
+        WarehouseName = stock.Warehouse?.Name,
+        Location = !string.IsNullOrWhiteSpace(stock.LocationNote) ? stock.LocationNote : product.StorageLocationNote,
+        QuantityUnit = !string.IsNullOrWhiteSpace(product.QuantityUnit) ? product.QuantityUnit : "piece"
+    };
+
+    private static StockDto? BuildFallbackStockDto(Product product)
+    {
+        if (!product.SpaceId.HasValue &&
+            !product.ZoneId.HasValue &&
+            !product.ShelfId.HasValue &&
+            !product.ReorderLevel.HasValue &&
+            string.IsNullOrWhiteSpace(product.QuantityUnit) &&
+            string.IsNullOrWhiteSpace(product.StorageLocationNote))
+        {
+            return null;
+        }
+
+        return new StockDto
+        {
+            Quantity = 0,
+            ReorderThreshold = product.ReorderLevel,
+            SpaceId = product.SpaceId,
+            ZoneId = product.ZoneId,
+            ShelfId = product.ShelfId,
+            Location = product.StorageLocationNote,
+            QuantityUnit = !string.IsNullOrWhiteSpace(product.QuantityUnit) ? product.QuantityUnit : "piece"
+        };
     }
 }
