@@ -137,6 +137,7 @@ public static class DependencyInjection
         services.AddScoped<IUserService, UserService>();
         services.AddScoped<IBannerService, BannerService>();
         services.AddScoped<IBannerPlacementService, BannerPlacementService>();
+        services.AddScoped<IHomeService, HomeService>();
 
         services.AddScoped<IProductService, ProductService>();
         services.AddScoped<ProductAttributeService>();
@@ -228,6 +229,7 @@ public static class DependencyInjection
                 sp.GetRequiredService<IOptions<PaymentGatewaysOptions>>(),
                 sp.GetService<ILogger<ZarinpalGatewayProvider>>()));
         services.AddHostedService<DatabaseSeederHostedService>();
+        services.AddHostedService<HomeCacheWarmupService>();
         services.AddHostedService<ExpiredOrderReservationWorker>();
         services.AddHostedService<ActivityIngestionWorker>();
         services.AddHostedService<IdentityStitchWorker>();

@@ -285,7 +285,7 @@ public class MediaController : ControllerBase
             return (
                 "images/products/introduction",
                 sanitizedCustomPrefix ?? "product-introduction",
-                new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+                new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f));
         }
 
         if (normalizedEntity is "product" or "products" ||
@@ -294,7 +294,7 @@ public class MediaController : ControllerBase
             return (
                 "images/products",
                 sanitizedCustomPrefix ?? "product",
-                new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+                new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f));
         }
 
         if (normalizedEntity == "banner-mobile")
@@ -302,7 +302,7 @@ public class MediaController : ControllerBase
             return (
                 "images/banners",
                 sanitizedCustomPrefix ?? "banner-mobile",
-                new ImageSaveOptions(MaxWidth: 900, MaxHeight: 900, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+                new ImageSaveOptions(MaxWidth: 800, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f));
         }
 
         if (normalizedEntity is "banner-desktop" or "banner" or "banners" ||
@@ -312,7 +312,7 @@ public class MediaController : ControllerBase
             return (
                 "images/banners",
                 sanitizedCustomPrefix ?? bannerPrefix,
-                new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+                new ImageSaveOptions(MaxWidth: 1400, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f));
         }
 
         if (normalizedEntity is "category" or "categories" ||
@@ -321,7 +321,7 @@ public class MediaController : ControllerBase
             return (
                 "images/categories",
                 sanitizedCustomPrefix ?? "category",
-                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f));
         }
 
         if (normalizedEntity is "brand" or "brands" ||
@@ -330,13 +330,13 @@ public class MediaController : ControllerBase
             return (
                 "images/brands",
                 sanitizedCustomPrefix ?? "brand",
-                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f));
         }
 
         return (
             "images/misc",
             sanitizedCustomPrefix ?? "media",
-            new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 75f));
+            new ImageSaveOptions(MaxWidth: 1400, MaxHeight: 1400, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f));
     }
 
     private static string? SanitizePrefix(string? value)

@@ -5,6 +5,8 @@ namespace Application.Services;
 
 public class ProductService : IProductService
 {
+    private const int MaxHomeSectionTake = 20;
+
     private readonly IMapper _mapper;
     private readonly IUnitOfWork _unitOfWork;
     private readonly IImageHelper _imageHelper;
@@ -359,7 +361,7 @@ public class ProductService : IProductService
         int take = 10,
         bool orderByNewest = false)
     {
-        var clampedTake = Math.Clamp(take, 1, 12);
+        var clampedTake = Math.Clamp(take, 1, MaxHomeSectionTake);
         var categoryIds = await GetCategoryAndChildIdsByNameAsync(categoryName);
         if (categoryIds.Count == 0)
             return Array.Empty<HomeProductSummaryDto>();
@@ -423,7 +425,7 @@ public class ProductService : IProductService
 
     public async Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeDiscountedProductsAsync(int take = 10)
     {
-        var clampedTake = Math.Clamp(take, 1, 12);
+        var clampedTake = Math.Clamp(take, 1, MaxHomeSectionTake);
 
         var rows = await _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
             .AsNoTracking()
@@ -505,7 +507,7 @@ public class ProductService : IProductService
         bool includeContentBlocks,
         bool includeIntroSummary)
     {
-        var clampedTake = Math.Clamp(take, 1, 12);
+        var clampedTake = Math.Clamp(take, 1, MaxHomeSectionTake);
         var categoryIds = await GetCategoryAndChildIdsByNameAsync(categoryName);
         if (categoryIds.Count == 0)
             return Array.Empty<ProductCardDto>();
@@ -547,7 +549,7 @@ public class ProductService : IProductService
 
     private async Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsInternalAsync(int take, bool includeIntroSummary)
     {
-        var clampedTake = Math.Clamp(take, 1, 12);
+        var clampedTake = Math.Clamp(take, 1, MaxHomeSectionTake);
 
         var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
             .AsNoTracking()
@@ -570,6 +572,23 @@ public class ProductService : IProductService
             .ThenByDescending(card => card.Id)
             .Take(clampedTake)
             .ToList();
+    }
+
+    public async Task<IReadOnlyList<ProductCardDto>> GetHomeNewestProductCardsSlimAsync(int take = 10)
+    {
+        var clampedTake = Math.Clamp(take, 1, MaxHomeSectionTake);
+
+        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+            .AsNoTracking()
+            .OrderByDescending(product => product.CreatedTime)
+            .ThenByDescending(product => product.Id)
+            .Take(clampedTake);
+
+        return await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            query,
+            _imageHelper,
+            includeContentBlocks: false,
+            includeIntroSummary: true);
     }
 
     public async Task<ProductDto> AddProductAsync(CreateProductRequest dto)

@@ -18,6 +18,7 @@ public interface IProductService
     Task<IReadOnlyList<ProductCardDto>> GetHomeCategoryProductCardsSlimAsync(string categoryName, int take = 10, bool orderByNewest = false) => GetHomeCategoryProductCardsAsync(categoryName, take, orderByNewest);
     Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsAsync(int take = 10);
     Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsSlimAsync(int take = 10) => GetHomeDiscountedProductCardsAsync(take);
+    Task<IReadOnlyList<ProductCardDto>> GetHomeNewestProductCardsSlimAsync(int take = 10) => Task.FromResult<IReadOnlyList<ProductCardDto>>(Array.Empty<ProductCardDto>());
 
     Task<ProductDto> AddProductAsync(CreateProductRequest dto);
     Task<ProductDto> UpdateProductAsync(int id, UpdateProductRequest dto);

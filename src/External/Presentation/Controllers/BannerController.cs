@@ -123,7 +123,7 @@ public class BannerController : ControllerBase
                 request.Image,
                 BannerImageSubFolder,
                 "banner-desktop",
-                new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                new ImageSaveOptions(MaxWidth: 1400, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f),
                 cancellationToken);
             desktopUrl = saved.Url;
         }
@@ -135,7 +135,7 @@ public class BannerController : ControllerBase
                 request.MobileImage,
                 BannerImageSubFolder,
                 "banner-mobile",
-                new ImageSaveOptions(MaxWidth: 900, MaxHeight: 900, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                new ImageSaveOptions(MaxWidth: 800, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f),
                 cancellationToken);
             mobileUrl = savedMobile.Url;
         }
@@ -203,7 +203,7 @@ public class BannerController : ControllerBase
                 request.Image,
                 BannerImageSubFolder,
                 "banner-desktop",
-                new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                new ImageSaveOptions(MaxWidth: 1400, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f),
                 cancellationToken);
             desktopUrl = saved.Url;
         }
@@ -215,7 +215,7 @@ public class BannerController : ControllerBase
                 request.MobileImage,
                 BannerImageSubFolder,
                 "banner-mobile",
-                new ImageSaveOptions(MaxWidth: 900, MaxHeight: 900, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                new ImageSaveOptions(MaxWidth: 800, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f),
                 cancellationToken);
             mobileUrl = savedMobile.Url;
         }

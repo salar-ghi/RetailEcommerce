@@ -1,6 +1,3 @@
-using System.Security.Cryptography;
-using System.Text.Json;
-using System.Text.Json.Serialization;
 using Microsoft.AspNetCore.Mvc.Filters;
 
 namespace Presentation.Helpers;
@@ -12,19 +9,12 @@ namespace Presentation.Helpers;
 public static class HttpCachingHelper
 {
     public const string PublicCacheControlValue = "public, max-age=30, stale-while-revalidate=60";
+    public const string HomePublicCacheControlValue = "public, max-age=60, stale-while-revalidate=300";
     public const string PrivateNoStoreValue = "private, no-store";
-
-    private static readonly JsonSerializerOptions ETagJsonOptions = new(JsonSerializerDefaults.Web)
-    {
-        DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
-        Converters = { new JsonStringEnumConverter() }
-    };
 
     public static string ComputeETag<T>(T payload)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, ETagJsonOptions);
-        var hash = SHA256.HashData(bytes);
-        return $"\"{Convert.ToHexString(hash.AsSpan(0, 16)).ToLowerInvariant()}\"";
+        return ETagHelper.ComputeETag(payload);
     }
 
     public static bool IsNotModified(HttpRequest? request, string eTag)
@@ -67,13 +57,15 @@ public static class HttpCachingHelper
     public static IActionResult OkWithPublicCacheOrNotModified<T>(
         ControllerBase controller,
         T payload,
-        string? eTag = null)
+        string? eTag = null,
+        string? cacheControl = null)
     {
         var resolvedETag = string.IsNullOrWhiteSpace(eTag) ? ComputeETag(payload) : eTag;
+        var resolvedCacheControl = string.IsNullOrWhiteSpace(cacheControl) ? PublicCacheControlValue : cacheControl;
         var response = controller.Response;
         if (response is not null)
         {
-            response.Headers.CacheControl = PublicCacheControlValue;
+            response.Headers.CacheControl = resolvedCacheControl;
             response.Headers.ETag = resolvedETag;
         }
 

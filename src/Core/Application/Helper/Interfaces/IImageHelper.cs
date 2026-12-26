@@ -9,7 +9,7 @@ public sealed record ImageSaveOptions(
     int? MaxHeight = null,
     bool GenerateThumbnail = true,
     int ThumbnailMaxSize = 400,
-    float Quality = 75f);
+    float Quality = 78f);
 
 public interface IImageHelper
 {

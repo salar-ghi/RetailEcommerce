@@ -1,3 +1,5 @@
+using Application.Common;
+
 namespace Application.Interfaces;
 
 public interface IHomeCacheService
@@ -8,10 +10,8 @@ public interface IHomeCacheService
     void Set<T>(string? device, T value, TimeSpan? ttl = null);
     void Invalidate();
 
-    async Task<T?> GetAsync<T>(string? device)
-    {
-        return TryGet<T>(device, out var value) ? value : default;
-    }
+    Task<T?> GetAsync<T>(string? device)
+        => Task.FromResult(TryGet<T>(device, out var value) ? value : default);
 
     Task SetAsync<T>(string? device, T value, TimeSpan? l1Ttl = null, TimeSpan? l2Ttl = null)
     {
@@ -20,4 +20,39 @@ public interface IHomeCacheService
     }
 
     Task ClearDistributedAsync() => Task.CompletedTask;
+
+    async Task InvalidateAsync(CancellationToken cancellationToken = default)
+    {
+        Invalidate();
+        await ClearDistributedAsync();
+    }
+
+    Task<HomeCacheEnvelope?> GetEnvelopeAsync(string? device, CancellationToken cancellationToken = default)
+        => Task.FromResult<HomeCacheEnvelope?>(null);
+
+    async Task<HomeCacheEnvelope> GetOrCreateEnvelopeAsync(
+        string? device,
+        Func<CancellationToken, Task<HomeIndexDto>> factory,
+        CancellationToken cancellationToken = default)
+    {
+        if (TryGet<HomeCacheEnvelope>(device, out var cachedEnvelope) && cachedEnvelope is not null)
+        {
+            return cachedEnvelope;
+        }
+
+        if (TryGet<HomeIndexDto>(device, out var legacyCached) && legacyCached is not null)
+        {
+            var wrapped = new HomeCacheEnvelope(legacyCached, ETagHelper.ComputeETag(legacyCached), DateTimeOffset.UtcNow);
+            Set(device, wrapped);
+            return wrapped;
+        }
+
+        var payload = await factory(cancellationToken);
+        var envelope = new HomeCacheEnvelope(payload, ETagHelper.ComputeETag(payload), DateTimeOffset.UtcNow);
+        await SetAsync(device, envelope);
+        return envelope;
+    }
+
+    Task<HomeCacheEnvelope> RefreshAsync(string? device, CancellationToken cancellationToken = default)
+        => Task.FromException<HomeCacheEnvelope>(new NotSupportedException("RefreshAsync is not implemented."));
 }

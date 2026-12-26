@@ -1143,12 +1143,12 @@ public sealed class ProductUrlImportService : IProductUrlImportService
         if (normalizedEntity is "banner" or "banners" or "banner-desktop" or "banner-mobile" ||
             normalizedFolder is "banner" or "banners" or "images/banners")
         {
-            var maxW = normalizedEntity == "banner-mobile" ? 900 : 1600;
-            var maxH = normalizedEntity == "banner-mobile" ? 900 : 1200;
+            var maxW = normalizedEntity == "banner-mobile" ? 800 : 1400;
+            var maxH = 1200;
             return (
                 "images/banners",
                 normalizedEntity == "banner-mobile" ? "banner-mobile" : "banner",
-                new ImageSaveOptions(MaxWidth: maxW, MaxHeight: maxH, GenerateThumbnail: true, ThumbnailMaxSize: 300, Quality: 82f));
+                new ImageSaveOptions(MaxWidth: maxW, MaxHeight: maxH, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f));
         }
 
         if (normalizedEntity is "product" or "products" or "")

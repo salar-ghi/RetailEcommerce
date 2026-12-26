@@ -91,7 +91,7 @@ public class CategoryController : ControllerBase
                 request.ImageFile,
                 CategoryImageSubFolder,
                 "category",
-                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f),
                 cancellationToken);
             imageUrl = saved.Url;
         }
@@ -141,7 +141,7 @@ public class CategoryController : ControllerBase
                 request.ImageFile,
                 CategoryImageSubFolder,
                 "category",
-                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400),
+                new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: 400, Quality: 78f),
                 cancellationToken);
             imageUrl = saved.Url;
         }

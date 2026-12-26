@@ -1,3 +1,6 @@
+using System.Collections.Concurrent;
+using System.Reflection;
+
 namespace Application.Common;
 
 public static class ProductCardQueryHelper
@@ -6,6 +9,7 @@ public static class ProductCardQueryHelper
     public const int DefaultPageSize = 20;
     public const int MaxPageSize = 100;
     public const int DefaultLowStockThreshold = 10;
+    public const int DefaultThumbnailSize = 400;
     private const int NewProductDaysWindow = 14;
 
     public static (int Page, int PageSize) NormalizePagination(int? page, int? pageSize)
@@ -25,11 +29,62 @@ public static class ProductCardQueryHelper
             return query;
         }
 
-        var normalizedSearch = search.Trim().ToLower();
+        var term = search.Trim();
+        if (IsInMemoryQueryProvider(query))
+        {
+            return query.Where(p =>
+                (p.Name != null && p.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                (p.Brand != null && p.Brand.Name != null && p.Brand.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                (p.Category != null && p.Category.Name != null && p.Category.Name.Contains(term, StringComparison.OrdinalIgnoreCase)));
+        }
+
         return query.Where(p =>
-            (p.Name != null && p.Name.ToLower().Contains(normalizedSearch)) ||
-            (p.Brand != null && p.Brand.Name != null && p.Brand.Name.ToLower().Contains(normalizedSearch)) ||
-            (p.Category != null && p.Category.Name != null && p.Category.Name.ToLower().Contains(normalizedSearch)));
+            (p.Name != null && p.Name.Contains(term)) ||
+            (p.Brand != null && p.Brand.Name != null && p.Brand.Name.Contains(term)) ||
+            (p.Category != null && p.Category.Name != null && p.Category.Name.Contains(term)));
+    }
+
+    private static readonly ConcurrentDictionary<Type, FieldInfo?> QueryCompilerFieldCache = new();
+    private static readonly ConcurrentDictionary<Type, FieldInfo?> DatabaseFieldCache = new();
+
+    private static bool IsInMemoryQueryProvider<T>(IQueryable<T> query)
+    {
+        if (query is EnumerableQuery)
+        {
+            return true;
+        }
+
+        var provider = query.Provider;
+        if (provider == null)
+        {
+            return false;
+        }
+
+        var providerType = provider.GetType();
+        var providerName = providerType.FullName;
+        if (!string.IsNullOrEmpty(providerName) &&
+            providerName.Contains("InMemory", StringComparison.Ordinal))
+        {
+            return true;
+        }
+
+        var compilerField = QueryCompilerFieldCache.GetOrAdd(
+            providerType,
+            static t => t.GetField("_queryCompiler", BindingFlags.Instance | BindingFlags.NonPublic));
+        if (compilerField?.GetValue(provider) is { } queryCompiler)
+        {
+            var databaseField = DatabaseFieldCache.GetOrAdd(
+                queryCompiler.GetType(),
+                static t => t.GetField("_database", BindingFlags.Instance | BindingFlags.NonPublic));
+            if (databaseField?.GetValue(queryCompiler) is { } database)
+            {
+                var databaseTypeName = database.GetType().FullName;
+                return !string.IsNullOrEmpty(databaseTypeName) &&
+                       databaseTypeName.Contains("InMemory", StringComparison.Ordinal);
+            }
+        }
+
+        return false;
     }
 
     public static IQueryable<Product> ApplyInStockFilter(IQueryable<Product> query, bool? inStock)
@@ -388,7 +443,7 @@ public static class ProductCardQueryHelper
                     blocks.Select(block => block.Text));
             }
 
-            var thumbUrl = ResolveThumbnailUrl(row.CoverImage, imageHelper);
+            var thumbUrl = await ResolveThumbnailUrlAsync(row.CoverImage, imageHelper);
 
             cards.Add(new ProductCardDto
             {
@@ -580,7 +635,7 @@ public static class ProductCardQueryHelper
                 }
             }
 
-            var thumbUrl = ResolveThumbnailUrl(row.CoverImage, imageHelper);
+            var thumbUrl = await ResolveThumbnailUrlAsync(row.CoverImage, imageHelper);
             var introSummary = includeIntroSummary
                 ? ProductContentBlockHelper.BuildIntroSummaryFromTexts(
                     row.IntroBlockText is not null ? new[] { row.IntroBlockText } : null,
@@ -673,6 +728,34 @@ public static class ProductCardQueryHelper
         }
 
         return imageHelper.GetThumbnailUrl(normalized) ?? normalized;
+    }
+
+    public static async Task<string?> ResolveThumbnailUrlAsync(string? rawImagePath, IImageHelper imageHelper)
+    {
+        var normalized = NormalizeStoredPath(rawImagePath, imageHelper);
+        if (string.IsNullOrWhiteSpace(normalized))
+        {
+            return null;
+        }
+
+        var thumb = imageHelper.GetThumbnailUrl(normalized);
+        if (!string.IsNullOrWhiteSpace(thumb) &&
+            !string.Equals(thumb, normalized, StringComparison.OrdinalIgnoreCase))
+        {
+            return thumb;
+        }
+
+        if (!Uri.TryCreate(normalized, UriKind.Absolute, out _) &&
+            !normalized.EndsWith(".svg", StringComparison.OrdinalIgnoreCase))
+        {
+            var ensured = await imageHelper.EnsureThumbnailAsync(normalized, DefaultThumbnailSize);
+            if (!string.IsNullOrWhiteSpace(ensured))
+            {
+                return ensured;
+            }
+        }
+
+        return thumb ?? normalized;
     }
 
     public static string? NormalizeStoredPath(string? value, IImageHelper imageHelper)

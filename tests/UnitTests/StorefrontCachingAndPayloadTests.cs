@@ -15,6 +15,7 @@ using Infrastructure.Caching;
 using Infrastructure.Data;
 using Infrastructure.Persistence;
 using Infrastructure.Repositories;
+using Infrastructure.Services;
 using Mapster;
 using MapsterMapper;
 using Microsoft.AspNetCore.Http;
@@ -26,6 +27,7 @@ using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 using Moq;
 using Presentation.Controllers;
 using Presentation.Helpers;
@@ -170,14 +172,16 @@ public class StorefrontCachingAndPayloadTests : IDisposable
     }
 
     [Fact]
-    public void HomeCacheService_DefaultL1Ttl_IsSixtySeconds()
+    public void HomeCacheService_DefaultL1Ttl_IsFiveMinutes()
     {
         var recordingCache = new RecordingMemoryCache();
         var cacheService = new HomeCacheService(recordingCache);
 
         cacheService.Set("desktop", new { ok = true });
 
-        Assert.Equal(TimeSpan.FromSeconds(60), recordingCache.LastAbsoluteExpirationRelativeToNow);
+        Assert.Equal(TimeSpan.FromMinutes(5), recordingCache.LastAbsoluteExpirationRelativeToNow);
+        Assert.Equal(TimeSpan.FromMinutes(2), HomeCacheService.SoftFreshWindow);
+        Assert.Equal(TimeSpan.FromMinutes(15), HomeCacheService.DefaultL2Ttl);
     }
 
     [Fact]
@@ -233,8 +237,22 @@ public class StorefrontCachingAndPayloadTests : IDisposable
         productService
             .Setup(x => x.GetHomeCategoryProductCardsSlimAsync("عطر و ادکلن", It.IsAny<int>(), It.IsAny<bool>()))
             .ReturnsAsync(Array.Empty<ProductCardDto>());
+        productService
+            .Setup(x => x.GetHomeNewestProductCardsSlimAsync(It.IsAny<int>()))
+            .ReturnsAsync(Array.Empty<ProductCardDto>());
 
-        var controller = new HomeController(bannerService.Object, productService.Object, homeCache, _imageHelperMock.Object)
+        var services = new ServiceCollection();
+        services.AddSingleton(bannerService.Object);
+        services.AddSingleton(productService.Object);
+        services.AddSingleton(_imageHelperMock.Object);
+        using var provider = services.BuildServiceProvider();
+
+        var homeService = new HomeService(
+            provider.GetRequiredService<IServiceScopeFactory>(),
+            _imageHelperMock.Object,
+            homeCache);
+
+        var controller = new HomeController(homeService, homeCache)
         {
             ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
         };
@@ -243,7 +261,7 @@ public class StorefrontCachingAndPayloadTests : IDisposable
         var ok = Assert.IsType<OkObjectResult>(firstResult);
         var model = Assert.IsType<HomeIndexDto>(ok.Value);
 
-        Assert.Equal("public, max-age=30, stale-while-revalidate=60", controller.Response.Headers.CacheControl.ToString());
+        Assert.Equal("public, max-age=60, stale-while-revalidate=300", controller.Response.Headers.CacheControl.ToString());
         var etag = controller.Response.Headers.ETag.ToString();
         Assert.False(string.IsNullOrWhiteSpace(etag));
 
@@ -269,7 +287,7 @@ public class StorefrontCachingAndPayloadTests : IDisposable
             var notModified = await controller.Index("desktop");
             var status = Assert.IsType<StatusCodeResult>(notModified);
             Assert.Equal(StatusCodes.Status304NotModified, status.StatusCode);
-            Assert.Equal("public, max-age=30, stale-while-revalidate=60", controller.Response.Headers.CacheControl.ToString());
+            Assert.Equal("public, max-age=60, stale-while-revalidate=300", controller.Response.Headers.CacheControl.ToString());
             Assert.Equal(etag, controller.Response.Headers.ETag.ToString());
         }
 

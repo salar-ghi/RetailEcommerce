@@ -8,7 +8,7 @@ namespace Infrastructure.Services;
 
 public class ImageHelper : IImageHelper
 {
-    private const float DefaultWebpQuality = 75f;
+    private const float DefaultWebpQuality = 78f;
     private const int DefaultThumbnailMaxSize = 400;
     private const long MaxUploadFileSizeBytes = 10 * 1024 * 1024; // 10 MB
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> FolderWriteLocks =
@@ -265,14 +265,28 @@ public class ImageHelper : IImageHelper
         if (sourceFullPath == null)
             return normalized;
 
-        var sourceBytes = await File.ReadAllBytesAsync(sourceFullPath);
-        var thumbBytes = TryGenerateThumbnailWebp(sourceBytes, maxSize, DefaultWebpQuality);
-        if (thumbBytes == null)
-            return normalized;
+        var thumbFolder = Path.GetDirectoryName(thumbFullPath)!;
+        Directory.CreateDirectory(thumbFolder);
 
-        Directory.CreateDirectory(Path.GetDirectoryName(thumbFullPath)!);
-        await File.WriteAllBytesAsync(thumbFullPath, thumbBytes);
-        return thumbRelativePath;
+        var folderLock = FolderWriteLocks.GetOrAdd(thumbFolder, _ => new SemaphoreSlim(1, 1));
+        await folderLock.WaitAsync();
+        try
+        {
+            if (File.Exists(thumbFullPath))
+                return thumbRelativePath;
+
+            var sourceBytes = await File.ReadAllBytesAsync(sourceFullPath);
+            var thumbBytes = TryGenerateThumbnailWebp(sourceBytes, maxSize, DefaultWebpQuality);
+            if (thumbBytes == null)
+                return normalized;
+
+            await File.WriteAllBytesAsync(thumbFullPath, thumbBytes);
+            return thumbRelativePath;
+        }
+        finally
+        {
+            folderLock.Release();
+        }
     }
 
     public Task DeleteImageAsync(string? imageUrl)
@@ -531,10 +545,10 @@ public class ImageHelper : IImageHelper
         var prefix = (imagePrefix ?? string.Empty).Trim().ToLowerInvariant();
 
         if (prefix.Contains("mobile"))
-            return new ImageSaveOptions(MaxWidth: 900, MaxHeight: 900, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+            return new ImageSaveOptions(MaxWidth: 800, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
 
         if (folder.Contains("banner"))
-            return new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+            return new ImageSaveOptions(MaxWidth: 1400, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
 
         if (folder.Contains("categor") || folder.Contains("brand"))
             return new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
@@ -542,7 +556,7 @@ public class ImageHelper : IImageHelper
         if (folder.Contains("product"))
             return new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
 
-        return new ImageSaveOptions(MaxWidth: 1600, MaxHeight: 1600, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+        return new ImageSaveOptions(MaxWidth: 1400, MaxHeight: 1400, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
     }
 
     private static async Task<ParsedImage?> ParseBase64ImageAsync(string dataUrl, ImageSaveOptions options)
