@@ -39,10 +39,6 @@ public class HomeController : ControllerBase
         {
             return HttpCachingHelper.OkWithPublicCacheOrNotModified(this, cached);
         }
-
-        // These service calls share the request-scoped UnitOfWork/DbContext, so they must not
-        // run in parallel. EF Core DbContext instances are not thread-safe and will throw
-        // if a second query starts before the previous query has completed.
         var topBanners = await _bannerService.GetByPlacementAsync(BannerPageCode.HOME_TOP);
         var bottomBanners = await _bannerService.GetByPlacementAsync(BannerPageCode.HOME_BOTTOM);
         var digitalProducts = SanitizeSummaryCards(await _productService.GetHomeCategoryProductCardsSlimAsync(DigitalCategoryName, SectionProductCount));
