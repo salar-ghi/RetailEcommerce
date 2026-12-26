@@ -1,3 +1,4 @@
+using Infrastructure.Diagnostics;
 using Infrastructure.Persistence;
 using Infrastructure.Services;
 using Mapster;
@@ -10,6 +11,8 @@ public static class DependencyInjection
     public static IServiceCollection AddApplicationServices(this IServiceCollection services, IConfiguration configuration)
     {
         var connectionString = NormalizeSqlConnectionString(configuration.GetConnectionString("DefaultConnection"));
+        services.AddSingleton<DbTelemetryStore>();
+        services.AddSingleton<DbTelemetryInterceptor>();
         services.AddSingleton<DbQueryTimingInterceptor>();
         services.AddDbContext<AppDbContext>((serviceProvider, options) =>
         {
@@ -23,14 +26,14 @@ public static class DependencyInjection
                 });
             options.AddInterceptors(
                 serviceProvider.GetRequiredService<AuditInterceptor>(),
-                serviceProvider.GetRequiredService<DbQueryTimingInterceptor>());
+                serviceProvider.GetRequiredService<DbTelemetryInterceptor>());
             options.EnableThreadSafetyChecks(true);
             options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
         });
 
         // Dedicated pooled DbContextFactory for non-blocking activity batch writes & rollups
         // (isolated from request-scoped Order/Basket transactions and AuditInterceptor).
-        services.AddPooledDbContextFactory<ActivityDbContext>(options =>
+        services.AddPooledDbContextFactory<ActivityDbContext>((serviceProvider, options) =>
         {
             options.UseSqlServer(connectionString,
                 sqlServerOptionsAction: sqlOptions =>
@@ -40,6 +43,7 @@ public static class DependencyInjection
                         maxRetryDelay: TimeSpan.FromMilliseconds(50),
                         errorNumbersToAdd: null);
                 });
+            options.AddInterceptors(serviceProvider.GetRequiredService<DbTelemetryInterceptor>());
             options.UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking);
         });
 
@@ -66,7 +70,8 @@ public static class DependencyInjection
 
 
         services.AddMemoryCache();
-        services.AddSingleton<IRedisCacheService, RedisCacheService>();
+        services.AddSingleton<RedisCacheService>();
+        services.AddSingleton<IRedisCacheService>(sp => sp.GetRequiredService<RedisCacheService>());
         services.AddSingleton<IHomeCacheService, HomeCacheService>();
 
         var typeAdapterConfig = TypeAdapterConfig.GlobalSettings;
@@ -167,8 +172,6 @@ public static class DependencyInjection
 
         services.AddScoped<DatabaseSeeder>();
         services.AddScoped<MediaStorageMigrationService>();
-
-        services.AddScoped<RedisCacheService>();
 
         services.AddScoped<IImageHelper, ImageHelper>();
         services.Configure<CatalogImportOptions>(configuration.GetSection(CatalogImportOptions.SectionName));

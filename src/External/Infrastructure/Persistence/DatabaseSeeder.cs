@@ -150,6 +150,7 @@ public class DatabaseSeeder
         var now = DateTime.UtcNow;
         var user = await _context.Users
             .AsTracking()
+            .AsSplitQuery()
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .ThenInclude(r => r.RolePermissions)
@@ -310,34 +311,65 @@ public class DatabaseSeeder
                 new CategorySeedItem("برندهای محبوب"))
         };
 
-        foreach (var category in categoryTree)
+        var existingRows = await _context.Categories
+            .AsNoTracking()
+            .Where(c => !c.IsDeleted)
+            .Select(c => new { c.Id, c.Name, c.ParentId })
+            .ToListAsync();
+
+        var existingIdsByName = new Dictionary<string, int>(StringComparer.Ordinal);
+        foreach (var row in existingRows)
         {
-            await SeedCategoryAsync(category);
+            existingIdsByName.TryAdd(row.Name, row.Id);
         }
-    }
 
-    private async Task SeedCategoryAsync(CategorySeedItem categorySeed, int? parentId = null)
-    {
-        var category = await _context.Categories
-            .FirstOrDefaultAsync(c => c.Name == categorySeed.Name && !c.IsDeleted);
+        var currentLevel = new List<(CategorySeedItem Seed, int? ParentId)>(
+            categoryTree.Select(root => (root, (int?)null)));
 
-        if (category is null)
+        while (currentLevel.Count > 0)
         {
-            category = new Category
+            var pendingInserts = new List<(CategorySeedItem Seed, Category Entity)>();
+            foreach (var (seed, parentId) in currentLevel)
             {
-                Name = categorySeed.Name,
-                Description = categorySeed.Description,
-                ParentId = parentId,
-                ImageUrl = categorySeed.ImageUrl
-            };
+                if (!existingIdsByName.ContainsKey(seed.Name))
+                {
+                    var entity = new Category
+                    {
+                        Name = seed.Name,
+                        Description = seed.Description,
+                        ParentId = parentId,
+                        ImageUrl = seed.ImageUrl
+                    };
+                    _context.Categories.Add(entity);
+                    pendingInserts.Add((seed, entity));
+                }
+            }
 
-            _context.Categories.Add(category);
-            await _context.SaveChangesAsync();
-        }
+            if (pendingInserts.Count > 0)
+            {
+                await _context.SaveChangesAsync();
+                foreach (var (seed, entity) in pendingInserts)
+                {
+                    existingIdsByName.TryAdd(seed.Name, entity.Id);
+                }
+            }
 
-        foreach (var childCategory in categorySeed.Children)
-        {
-            await SeedCategoryAsync(childCategory, category.Id);
+            var nextLevel = new List<(CategorySeedItem Seed, int? ParentId)>();
+            foreach (var (seed, _) in currentLevel)
+            {
+                if (seed.Children.Count == 0)
+                    continue;
+
+                if (existingIdsByName.TryGetValue(seed.Name, out var parentId))
+                {
+                    foreach (var child in seed.Children)
+                    {
+                        nextLevel.Add((child, parentId));
+                    }
+                }
+            }
+
+            currentLevel = nextLevel;
         }
     }
 
@@ -358,7 +390,7 @@ public class DatabaseSeeder
 
     private async Task SeedBannerPlacementsAsync()
     {
-        var placements = new[]
+        var canonicalPlacements = new[]
         {
             new BannerPlacement
             {
@@ -402,29 +434,120 @@ public class DatabaseSeeder
             }
         };
 
-        foreach (var placement in placements)
-        {
-            await _context.Database.ExecuteSqlInterpolatedAsync($@"
-SET IDENTITY_INSERT [dbo].[BannerPlacement] ON;
+        var canonicalByCode = canonicalPlacements.ToDictionary(p => p.Code);
+        var desiredPlacements = new List<BannerPlacement>(canonicalPlacements);
+        var now = DateTime.UtcNow;
 
+        foreach (var enumCode in Enum.GetValues<BannerPageCode>())
+        {
+            if (!canonicalByCode.ContainsKey(enumCode))
+            {
+                desiredPlacements.Add(new BannerPlacement
+                {
+                    Name = enumCode.ToString().Replace("_", " "),
+                    Code = enumCode,
+                    CreatedTime = now,
+                    ModifiedTime = now
+                });
+            }
+        }
+
+        // Single round-trip fetch; write ONLY when rows are missing or changed.
+        var existingByCode = await _context.BannerPlacement
+            .AsTracking()
+            .ToDictionaryAsync(p => p.Code);
+
+        var missingCanonical = new List<BannerPlacement>();
+        var missingAutoId = new List<BannerPlacement>();
+        var hasUpdates = false;
+
+        foreach (var target in desiredPlacements)
+        {
+            if (existingByCode.TryGetValue(target.Code, out var existing))
+            {
+                var changed =
+                    !string.Equals(existing.Name, target.Name, StringComparison.Ordinal) ||
+                    !string.Equals(existing.RecommendedSize, target.RecommendedSize, StringComparison.Ordinal) ||
+                    existing.IsDeleted;
+
+                if (changed)
+                {
+                    existing.Name = target.Name;
+                    existing.RecommendedSize = target.RecommendedSize;
+                    existing.IsDeleted = false;
+                    existing.ModifiedTime = DateTime.UtcNow;
+                    hasUpdates = true;
+                }
+            }
+            else if (target.Id > 0)
+            {
+                missingCanonical.Add(target);
+            }
+            else
+            {
+                missingAutoId.Add(target);
+            }
+        }
+
+        if (missingCanonical.Count > 0)
+        {
+            if (_context.Database.IsSqlServer())
+            {
+                var valuesSql = new List<string>(missingCanonical.Count);
+                var parameters = new List<object>(missingCanonical.Count * 9);
+                var pIdx = 0;
+
+                foreach (var placement in missingCanonical)
+                {
+                    valuesSql.Add($"({{{pIdx}}}, {{{pIdx + 1}}}, {{{pIdx + 2}}}, {{{pIdx + 3}}}, {{{pIdx + 4}}}, {{{pIdx + 5}}}, {{{pIdx + 6}}}, {{{pIdx + 7}}}, {{{pIdx + 8}}})");
+                    parameters.Add(placement.Id);
+                    parameters.Add(placement.Name);
+                    parameters.Add(placement.Code.ToString());
+                    parameters.Add((object?)placement.RecommendedSize ?? string.Empty);
+                    parameters.Add((object?)placement.CreatedBy ?? DBNull.Value);
+                    parameters.Add(placement.CreatedTime);
+                    parameters.Add(placement.ModifiedBy);
+                    parameters.Add(placement.ModifiedTime);
+                    parameters.Add(placement.IsDeleted);
+                    pIdx += 9;
+                }
+
+                var sql = $@"
+SET IDENTITY_INSERT [dbo].[BannerPlacement] ON;
 MERGE [dbo].[BannerPlacement] AS target
-USING (VALUES ({placement.Id}, {placement.Name}, {placement.Code.ToString()}, {placement.RecommendedSize}, {placement.CreatedBy}, {placement.CreatedTime}, {placement.ModifiedBy}, {placement.ModifiedTime}, {placement.IsDeleted}))
+USING (VALUES {string.Join(", ", valuesSql)})
     AS source ([Id], [Name], [Code], [RecommendedSize], [CreatedBy], [CreatedTime], [ModifiedBy], [ModifiedTime], [IsDeleted])
 ON target.[Code] = source.[Code]
 WHEN MATCHED THEN
     UPDATE SET
         [Name] = source.[Name],
-        [RecommendedSize] = source.[RecommendedSize],
-        [CreatedBy] = source.[CreatedBy],
-        [CreatedTime] = source.[CreatedTime],
+        [RecommendedSize] = NULLIF(source.[RecommendedSize], N''),
         [ModifiedBy] = source.[ModifiedBy],
         [ModifiedTime] = source.[ModifiedTime],
         [IsDeleted] = source.[IsDeleted]
 WHEN NOT MATCHED BY TARGET THEN
     INSERT ([Id], [Name], [Code], [RecommendedSize], [CreatedBy], [CreatedTime], [ModifiedBy], [ModifiedTime], [IsDeleted])
-    VALUES (source.[Id], source.[Name], source.[Code], source.[RecommendedSize], source.[CreatedBy], source.[CreatedTime], source.[ModifiedBy], source.[ModifiedTime], source.[IsDeleted]);
+    VALUES (source.[Id], source.[Name], source.[Code], NULLIF(source.[RecommendedSize], N''), source.[CreatedBy], source.[CreatedTime], source.[ModifiedBy], source.[ModifiedTime], source.[IsDeleted]);
+SET IDENTITY_INSERT [dbo].[BannerPlacement] OFF;";
 
-SET IDENTITY_INSERT [dbo].[BannerPlacement] OFF;");
+                await _context.Database.ExecuteSqlRawAsync(sql, parameters.ToArray());
+            }
+            else
+            {
+                await _context.BannerPlacement.AddRangeAsync(missingCanonical);
+                hasUpdates = true;
+            }
+        }
+
+        if (missingAutoId.Count > 0)
+        {
+            await _context.BannerPlacement.AddRangeAsync(missingAutoId);
+            hasUpdates = true;
+        }
+
+        if (hasUpdates)
+        {
+            await _context.SaveChangesAsync();
         }
     }
 }

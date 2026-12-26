@@ -20,18 +20,23 @@ public class MediaStorageMigrationService
     private readonly IImageHelper _imageHelper;
     private readonly IWebHostEnvironment _env;
     private readonly ILogger<MediaStorageMigrationService> _logger;
+    private readonly IConfiguration? _configuration;
 
     public MediaStorageMigrationService(
         AppDbContext dbContext,
         IImageHelper imageHelper,
         IWebHostEnvironment env,
-        ILogger<MediaStorageMigrationService> logger)
+        ILogger<MediaStorageMigrationService> logger,
+        IConfiguration? configuration = null)
     {
         _dbContext = dbContext;
         _imageHelper = imageHelper;
         _env = env;
         _logger = logger;
+        _configuration = configuration;
     }
+
+    public bool IsRunOnStartupEnabled => _configuration?.GetValue<bool>("MediaMigration:RunOnStartup") ?? false;
 
     public async Task<MediaMigrationReport> MigrateAsync(CancellationToken cancellationToken = default)
     {
@@ -96,8 +101,14 @@ public class MediaStorageMigrationService
         var converted = 0;
 
         // AppDbContext defaults to QueryTrackingBehavior.NoTracking, so migration updates MUST use AsTracking().
+        // Only fetch rows that contain Base64 blobs or unnormalized paths rather than downloading entire tables.
         var banners = await _dbContext.Banners
             .AsTracking()
+            .Where(b =>
+                (b.ImageUrl != null && b.ImageUrl != "" &&
+                 (b.ImageUrl.Contains("data:") || b.ImageUrl.StartsWith("/") || b.ImageUrl.Contains("\\") || b.ImageUrl.Length > 260 || !b.ImageUrl.Contains("."))) ||
+                (b.MobileImageUrl != null && b.MobileImageUrl != "" &&
+                 (b.MobileImageUrl.Contains("data:") || b.MobileImageUrl.StartsWith("/") || b.MobileImageUrl.Contains("\\") || b.MobileImageUrl.Length > 260 || !b.MobileImageUrl.Contains("."))))
             .ToListAsync(cancellationToken);
 
         foreach (var banner in banners)
@@ -127,6 +138,8 @@ public class MediaStorageMigrationService
 
         var categories = await _dbContext.Categories
             .AsTracking()
+            .Where(c => c.ImageUrl != null && c.ImageUrl != "" &&
+                        (c.ImageUrl.Contains("data:") || c.ImageUrl.StartsWith("/") || c.ImageUrl.Contains("\\") || c.ImageUrl.Length > 260 || !c.ImageUrl.Contains(".")))
             .ToListAsync(cancellationToken);
 
         foreach (var category in categories)
@@ -146,6 +159,8 @@ public class MediaStorageMigrationService
 
         var brands = await _dbContext.Brands
             .AsTracking()
+            .Where(b => b.ImageUrl != null && b.ImageUrl != "" &&
+                        (b.ImageUrl.Contains("data:") || b.ImageUrl.StartsWith("/") || b.ImageUrl.Contains("\\") || b.ImageUrl.Length > 260 || !b.ImageUrl.Contains(".")))
             .ToListAsync(cancellationToken);
 
         foreach (var brand in brands)
@@ -165,6 +180,8 @@ public class MediaStorageMigrationService
 
         var productImages = await _dbContext.ProductImages
             .AsTracking()
+            .Where(pi => pi.ImageUrl != null && pi.ImageUrl != "" &&
+                         (pi.ImageUrl.Contains("data:") || pi.ImageUrl.StartsWith("/") || pi.ImageUrl.Contains("\\") || pi.ImageUrl.Length > 260 || !pi.ImageUrl.Contains(".")))
             .ToListAsync(cancellationToken);
 
         foreach (var productImage in productImages)
@@ -184,7 +201,8 @@ public class MediaStorageMigrationService
 
         var contentBlocks = await _dbContext.ProductContentBlocks
             .AsTracking()
-            .Where(block => block.ImageUrl != null && block.ImageUrl != "")
+            .Where(block => block.ImageUrl != null && block.ImageUrl != "" &&
+                            (block.ImageUrl.Contains("data:") || block.ImageUrl.StartsWith("/") || block.ImageUrl.Contains("\\") || block.ImageUrl.Length > 260 || !block.ImageUrl.Contains(".")))
             .ToListAsync(cancellationToken);
 
         foreach (var block in contentBlocks)

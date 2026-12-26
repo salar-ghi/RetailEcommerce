@@ -35,7 +35,7 @@ public sealed class FinanceService : IFinanceService
     }
 
     public Task EnsureDefaultsAsync(CancellationToken cancellationToken = default) =>
-        _unitOfWork.Finance.EnsureDefaultsSeededAsync(FinanceDefaults.TenantId, forceVerify: true, cancellationToken);
+        _unitOfWork.Finance.EnsureDefaultsSeededAsync(FinanceDefaults.TenantId, forceVerify: false, cancellationToken);
 
     private Task EnsureDefaultsForTenantAsync(string tenantId, CancellationToken cancellationToken) =>
         _unitOfWork.Finance.EnsureDefaultsSeededAsync(

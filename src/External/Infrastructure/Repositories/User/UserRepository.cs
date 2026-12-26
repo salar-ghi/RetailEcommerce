@@ -7,6 +7,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
     public async Task<IEnumerable<User>> SearchByUsernameAsync(string username)
     {
         return await _context.Users
+            .AsSplitQuery()
             .Include(u => u.UserPermissions)
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
@@ -19,6 +20,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
     public async Task<IEnumerable<User>> SearchByEmailAsync(string email)
     {
         return await _context.Users
+            .AsSplitQuery()
             .Include(u => u.UserPermissions)
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
@@ -45,6 +47,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
     {
         return await _context.Users
             .AsTracking()
+            .AsSplitQuery()
             .Include(u => u.UserPermissions)
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
@@ -56,6 +59,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
     {
         return await _context.Users
             .AsTracking()
+            .AsSplitQuery()
             .Include(u => u.UserPermissions)
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
@@ -66,6 +70,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
     public async Task<IEnumerable<User>> GetAllWithRolesAsync()
     {
         return await _context.Users
+            .AsSplitQuery()
             .Include(u => u.UserPermissions)
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
@@ -78,6 +83,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
     public async Task<User?> GetByIdWithPermissionsAsync(string id, bool track = false)
     {
         var query = _context.Users
+            .AsSplitQuery()
             .Include(u => u.UserPermissions)
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
@@ -92,6 +98,7 @@ public class UserRepository : Repository<User, string>, IUserRepository
     public async Task<User?> GetByIdWithProfileAsync(string id, bool track = false)
     {
         var query = _context.Users
+            .AsSplitQuery()
             .Include(u => u.Profile)
             .Include(u => u.UserPermissions)
             .Include(u => u.UserRoles)

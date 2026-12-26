@@ -1,9 +1,13 @@
+using System.Threading;
 using Microsoft.Extensions.Caching.Memory;
 
 namespace Application.Services;
 
 public class BannerPlacementService : IBannerPlacementService
 {
+    private static readonly SemaphoreSlim _syncLock = new(1, 1);
+    private static volatile bool _syncedOnce;
+
     private readonly IUnitOfWork _unitOfWork;
     private readonly IMapper _mapper;
     private readonly IMemoryCache? _memoryCache;
@@ -25,32 +29,61 @@ public class BannerPlacementService : IBannerPlacementService
     }
 
 
+    public static void ResetSyncGuardForTesting()
+    {
+        _syncedOnce = false;
+    }
+
     public async Task SyncPlacementsWithEnumAsync()
     {
-        var existingPlacements = await _unitOfWork.BannerPlacements.GetAllAsync();
-        var existingCodes = existingPlacements.Select(x => x.Code).ToList();
-
-        var enumCodes = Enum.GetValues(typeof(BannerPageCode))
-            .Cast<BannerPageCode>()
-            .ToList();
-
-        foreach (var code in enumCodes)
+        if (_syncedOnce)
         {
-            if (!existingCodes.Contains(code))
-            {
-                var placement = new BannerPlacement
-                {
-                    Name = code.ToString().Replace("_", " "),
-                    Code = code,
-                    CreatedTime = DateTime.UtcNow
-                };
-
-                await _unitOfWork.BannerPlacements.AddAsync(placement);
-            }
+            return;
         }
 
-        await _unitOfWork.SaveChangesAsync();
-        await InvalidatePlacementCachesAsync();
+        await _syncLock.WaitAsync();
+        try
+        {
+            if (_syncedOnce)
+            {
+                return;
+            }
+
+            var existingPlacements = await _unitOfWork.BannerPlacements.GetAllAsync();
+            var existingCodes = existingPlacements.Select(x => x.Code).ToHashSet();
+
+            var enumCodes = Enum.GetValues(typeof(BannerPageCode))
+                .Cast<BannerPageCode>();
+
+            var addedCount = 0;
+            foreach (var code in enumCodes)
+            {
+                if (!existingCodes.Contains(code))
+                {
+                    var placement = new BannerPlacement
+                    {
+                        Name = code.ToString().Replace("_", " "),
+                        Code = code,
+                        CreatedTime = DateTime.UtcNow
+                    };
+
+                    await _unitOfWork.BannerPlacements.AddAsync(placement);
+                    addedCount++;
+                }
+            }
+
+            if (addedCount > 0)
+            {
+                await _unitOfWork.SaveChangesAsync();
+                await InvalidatePlacementCachesAsync();
+            }
+
+            _syncedOnce = true;
+        }
+        finally
+        {
+            _syncLock.Release();
+        }
     }
 
     public async Task<IEnumerable<BannerPlacementDto>> GetAllAsync()

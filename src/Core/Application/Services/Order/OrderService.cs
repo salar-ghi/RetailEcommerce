@@ -1155,16 +1155,50 @@ public class OrderService : IOrderService
     public async Task<int> ReleaseExpiredReservationsAsync(CancellationToken cancellationToken = default)
     {
         var now = DateTime.UtcNow;
-        var candidateOrders = await _unitOfWork.Orders.GetAllAsync(q => q
-            .AsNoTracking()
+
+        // First-pass indexed projection: seek Orders(Status, IsDeleted) and probe Payments(OrderId, Status, ExpiresAt)
+        // selecting ONLY Order.Id strings (no ShippingAddress owned-type join or full entity load).
+        var candidateOrderIds = await _unitOfWork.Orders
+            .GetAll()
             .Where(o => o.Status == OrderStatus.PendingPayment
                         && !o.IsDeleted
-                        && o.Payments.Any(p => !p.IsDeleted && p.ExpiresAt != null && p.ExpiresAt <= now)
-                        && !o.Payments.Any(p => !p.IsDeleted && p.Status == PaymentStatus.Completed)
-                        && !o.Payments.Any(p => !p.IsDeleted && p.ExpiresAt != null && p.ExpiresAt > now))
-            .Select(o => o));
+                        && o.Payments.Any(p => !p.IsDeleted
+                                               && p.Status != PaymentStatus.Completed
+                                               && p.ExpiresAt != null
+                                               && p.ExpiresAt <= now))
+            .Select(o => o.Id)
+            .ToListAsync(cancellationToken);
 
-        var expiredOrderIds = candidateOrders.Select(o => o.Id).ToList();
+        if (candidateOrderIds.Count == 0)
+        {
+            return 0;
+        }
+
+        // Exclude any candidate order that also has a completed payment or an active unexpired payment.
+        var nonExpiredOrderIds = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var chunk in candidateOrderIds.Chunk(500))
+        {
+            var chunkIds = chunk;
+            var activeOrPaidIds = await _unitOfWork.Payments
+                .GetAll()
+                .Where(p => !p.IsDeleted
+                            && chunkIds.Contains(p.OrderId)
+                            && (p.Status == PaymentStatus.Completed
+                                || (p.ExpiresAt != null && p.ExpiresAt > now)))
+                .Select(p => p.OrderId)
+                .Distinct()
+                .ToListAsync(cancellationToken);
+
+            foreach (var id in activeOrPaidIds)
+            {
+                nonExpiredOrderIds.Add(id);
+            }
+        }
+
+        var expiredOrderIds = candidateOrderIds
+            .Where(id => !nonExpiredOrderIds.Contains(id))
+            .ToList();
+
         if (expiredOrderIds.Count == 0)
         {
             return 0;

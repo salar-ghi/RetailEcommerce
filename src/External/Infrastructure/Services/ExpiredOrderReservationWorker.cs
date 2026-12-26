@@ -14,6 +14,7 @@ namespace Infrastructure.Services;
 public sealed class ExpiredOrderReservationWorker : BackgroundService
 {
     public const int DefaultIntervalMinutes = 2;
+    public static readonly TimeSpan InitialStartupDelay = TimeSpan.FromSeconds(30);
 
     private readonly IServiceScopeFactory _scopeFactory;
     private readonly ILogger<ExpiredOrderReservationWorker> _logger;
@@ -36,7 +37,7 @@ public sealed class ExpiredOrderReservationWorker : BackgroundService
     {
         try
         {
-            await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+            await Task.Delay(InitialStartupDelay, stoppingToken);
         }
         catch (OperationCanceledException) when (stoppingToken.IsCancellationRequested)
         {

@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261225104500_AddProductReorderLevelAndQuantityUnit";
+    public override string LastMigrationId => "20261226113000_AddExpiredReservationCompositeIndexes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -2866,6 +2866,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("Status", "Channel", "CreatedTime")
                     .IsDescending(false, false, true);
 
+                b.HasIndex("Status", "IsDeleted");
+
                 b.ToTable("Orders");
             });
 
@@ -3076,6 +3078,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasFilter("[Authority] IS NOT NULL");
 
                 b.HasIndex("OrderId");
+
+                b.HasIndex("OrderId", "Status", "ExpiresAt")
+                    .HasFilter("[IsDeleted] = 0");
 
                 b.HasIndex("Status", "ExpiresAt");
 

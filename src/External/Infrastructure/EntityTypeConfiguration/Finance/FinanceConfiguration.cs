@@ -72,7 +72,7 @@ public class AccountingPeriodConfiguration : IEntityTypeConfiguration<Accounting
     {
         builder.HasKey(x => x.Id);
         builder.Property(x => x.Name).HasMaxLength(120).IsRequired();
-        builder.Property(x => x.Status).HasDefaultValue(AccountingPeriodStatus.Open).IsRequired();
+        builder.Property(x => x.Status).HasDefaultValue(AccountingPeriodStatus.Open).HasSentinel((AccountingPeriodStatus)(-1)).IsRequired();
         builder.Property(x => x.ClosedBy).HasMaxLength(120);
         builder.Property(x => x.LockedBy).HasMaxLength(120);
         builder.HasIndex(x => new { x.TenantId, x.StartsOn, x.EndsOn }).IsUnique();
@@ -252,7 +252,7 @@ public class CashierShiftConfiguration : IEntityTypeConfiguration<CashierShift>
         builder.Property(x => x.ExpectedCash).HasColumnType("decimal(18,2)");
         builder.Property(x => x.CountedCash).HasColumnType("decimal(18,2)");
         builder.Property(x => x.Variance).HasColumnType("decimal(18,2)");
-        builder.Property(x => x.Status).HasDefaultValue(CashierShiftStatus.Open).IsRequired();
+        builder.Property(x => x.Status).HasDefaultValue(CashierShiftStatus.Open).HasSentinel((CashierShiftStatus)(-1)).IsRequired();
         builder.Property(x => x.ClosingNotes).HasMaxLength(1000);
         builder.Property(x => x.VarianceJournalEntryId).HasMaxLength(450);
         builder.Property(x => x.RowVersion).IsRowVersion();
@@ -299,7 +299,7 @@ public class CustomerReceivableConfiguration : IEntityTypeConfiguration<Customer
         builder.Property(x => x.OriginalAmount).HasColumnType("decimal(18,2)").IsRequired();
         builder.Property(x => x.PaidAmount).HasColumnType("decimal(18,2)").IsRequired();
         builder.Property(x => x.RemainingAmount).HasColumnType("decimal(18,2)").IsRequired();
-        builder.Property(x => x.Status).HasDefaultValue(CustomerReceivableStatus.Open).IsRequired();
+        builder.Property(x => x.Status).HasDefaultValue(CustomerReceivableStatus.Open).HasSentinel((CustomerReceivableStatus)(-1)).IsRequired();
         builder.Property(x => x.Notes).HasMaxLength(1000);
         builder.Property(x => x.RowVersion).IsRowVersion();
         builder.HasIndex(x => new { x.TenantId, x.OrderId, x.PaymentId })
@@ -327,7 +327,7 @@ public class SupplierPayableConfiguration : IEntityTypeConfiguration<SupplierPay
         builder.Property(x => x.OriginalAmount).HasColumnType("decimal(18,2)").IsRequired();
         builder.Property(x => x.PaidAmount).HasColumnType("decimal(18,2)").IsRequired();
         builder.Property(x => x.RemainingAmount).HasColumnType("decimal(18,2)").IsRequired();
-        builder.Property(x => x.Status).HasDefaultValue(SupplierPayableStatus.Open).IsRequired();
+        builder.Property(x => x.Status).HasDefaultValue(SupplierPayableStatus.Open).HasSentinel((SupplierPayableStatus)(-1)).IsRequired();
         builder.Property(x => x.Notes).HasMaxLength(1000);
         builder.Property(x => x.RowVersion).IsRowVersion();
         builder.HasIndex(x => new { x.TenantId, x.InventoryBatchId })

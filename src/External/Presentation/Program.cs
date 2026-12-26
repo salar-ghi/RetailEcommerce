@@ -345,7 +345,7 @@ app.UseSwaggerUI(c =>
     c.RoutePrefix = string.Empty; // Serve Swagger UI at the root (optional)
 });
 
-app.UseServerTiming();
+app.UseDbServerTiming();
 app.UseGlobalExceptionHandling();
 var webRootPath = string.IsNullOrWhiteSpace(app.Environment.WebRootPath)
     ? Path.Combine(app.Environment.ContentRootPath, "wwwroot")
@@ -414,37 +414,7 @@ app.UseStatusCodePages(async statusCodeContext =>
     await httpContext.Response.WriteAsync(JsonSerializer.Serialize(response, new JsonSerializerOptions(JsonSerializerDefaults.Web)));
 });
 
-using (var scope = app.Services.CreateScope())
-{
-    var logger = scope.ServiceProvider.GetRequiredService<ILoggerFactory>().CreateLogger("Startup");
-
-    try
-    {
-        var placementService = scope.ServiceProvider
-            .GetRequiredService<IBannerPlacementService>();
-
-        await placementService.SyncPlacementsWithEnumAsync();
-    }
-    catch (Exception exception)
-    {
-        logger.LogError(exception,
-            "Banner placement synchronization failed during startup. The application will continue running and the operation can be retried later.");
-    }
-
-    try
-    {
-        var financeService = scope.ServiceProvider
-            .GetRequiredService<IFinanceService>();
-
-        await financeService.EnsureDefaultsAsync();
-    }
-    catch (Exception exception)
-    {
-        logger.LogError(exception,
-            "Finance defaults initialization failed during startup. The application will continue running and seeding can be retried later.");
-    }
-}
-
+// Startup seeding runs once via DatabaseSeederHostedService (including roles, admin user, finance defaults, banner placements, and categories).
 app.UseForwardedHeaders();
 app.UseHttpsRedirection();
 app.UseResponseCompression();

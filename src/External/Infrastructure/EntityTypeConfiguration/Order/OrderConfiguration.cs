@@ -90,6 +90,7 @@ public class OrderConfiguration : IEntityTypeConfiguration<Order>
                .IsDescending(false, false, true);
         builder.HasIndex(o => new { o.Status, o.Channel, o.CreatedTime })
                .IsDescending(false, false, true);
+        builder.HasIndex(o => new { o.Status, o.IsDeleted });
     }
 }
 

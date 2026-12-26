@@ -25,7 +25,10 @@ public class PaymentConfiguration : IEntityTypeConfiguration<Payment>
         builder.HasIndex(p => p.Authority)
                .IsUnique()
                .HasFilter("[Authority] IS NOT NULL");
+        builder.HasIndex(p => p.OrderId);
         builder.HasIndex(p => new { p.Status, p.ExpiresAt });
+        builder.HasIndex(p => new { p.OrderId, p.Status, p.ExpiresAt })
+               .HasFilter("[IsDeleted] = 0");
 
         builder.HasOne(p => p.Order)
                .WithMany(o => o.Payments)

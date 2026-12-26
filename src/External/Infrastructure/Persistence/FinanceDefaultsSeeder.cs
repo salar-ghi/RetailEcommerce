@@ -166,17 +166,33 @@ public static class FinanceDefaultsSeeder
             }
         }
 
-        // 3. Ensure default branch exists
+        // 3 & 5. Ensure default & online store branches exist in a single query
         var branchId = isDefaultTenant ? DefaultBranchId : $"{tenantId}-default-branch";
         const string branchCode = "MAIN";
-        var existingBranchId = await context.FinanceBranches
-            .Where(x => x.Id == branchId || (x.TenantId == tenantId && x.Code == branchCode))
-            .Select(x => x.Id)
-            .FirstOrDefaultAsync(cancellationToken);
+        var onlineBranchId = isDefaultTenant ? DefaultOnlineBranchId : $"{tenantId}-online-store-branch";
+        const string onlineBranchCode = "ONLINE";
 
+        var existingBranches = await context.FinanceBranches
+            .AsNoTracking()
+            .Where(x => x.TenantId == tenantId &&
+                        (x.Id == branchId || x.Code == branchCode || x.Id == onlineBranchId || x.Code == onlineBranchCode))
+            .Select(x => new { x.Id, x.Code })
+            .ToListAsync(cancellationToken);
+
+        var existingBranchId = existingBranches
+            .Where(x => x.Id == branchId || string.Equals(x.Code, branchCode, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.Id)
+            .FirstOrDefault();
+
+        var existingOnlineBranchId = existingBranches
+            .Where(x => x.Id == onlineBranchId || string.Equals(x.Code, onlineBranchCode, StringComparison.OrdinalIgnoreCase))
+            .Select(x => x.Id)
+            .FirstOrDefault();
+
+        var newBranches = new List<FinanceBranch>();
         if (existingBranchId == null)
         {
-            var branch = new FinanceBranch
+            newBranches.Add(new FinanceBranch
             {
                 Id = branchId,
                 TenantId = tenantId,
@@ -187,61 +203,13 @@ public static class FinanceDefaultsSeeder
                 IsActive = true,
                 CreatedTime = now,
                 ModifiedTime = now
-            };
-            await context.FinanceBranches.AddAsync(branch, cancellationToken);
-            await SaveIgnoringDuplicateKeyAsync(context, new object[] { branch }, cancellationToken);
-
-            existingBranchId = await context.FinanceBranches
-                .Where(x => x.Id == branchId || (x.TenantId == tenantId && x.Code == branchCode))
-                .Select(x => x.Id)
-                .FirstOrDefaultAsync(cancellationToken);
+            });
+            existingBranchId = branchId;
         }
-
-        // 4. Ensure default cash account exists
-        var cashAccountId = isDefaultTenant ? DefaultCashAccountId : $"{tenantId}-default-cash";
-        var cashAccountExists = await context.FinanceAccounts
-            .AnyAsync(x => x.Id == cashAccountId, cancellationToken);
-
-        if (!cashAccountExists)
-        {
-            var cashLedgerId = await context.ChartOfAccounts
-                .Where(x => x.TenantId == tenantId && x.Code == CashAccountCode)
-                .Select(x => x.Id)
-                .FirstOrDefaultAsync(cancellationToken);
-
-            if (!string.IsNullOrEmpty(cashLedgerId))
-            {
-                var cashAccount = new FinanceAccount
-                {
-                    Id = cashAccountId,
-                    TenantId = tenantId,
-                    BranchId = existingBranchId ?? branchId,
-                    LedgerAccountId = cashLedgerId,
-                    Name = "Main Cash / Bank",
-                    Type = FinanceAccountType.Cash,
-                    Currency = FinanceCurrency.IRR,
-                    CurrentBalance = 0m,
-                    RequiresReconciliation = true,
-                    IsActive = true,
-                    CreatedTime = now,
-                    ModifiedTime = now
-                };
-                await context.FinanceAccounts.AddAsync(cashAccount, cancellationToken);
-                await SaveIgnoringDuplicateKeyAsync(context, new object[] { cashAccount }, cancellationToken);
-            }
-        }
-
-        // 5. Ensure designated online store branch exists
-        var onlineBranchId = isDefaultTenant ? DefaultOnlineBranchId : $"{tenantId}-online-store-branch";
-        const string onlineBranchCode = "ONLINE";
-        var existingOnlineBranchId = await context.FinanceBranches
-            .Where(x => x.Id == onlineBranchId || (x.TenantId == tenantId && x.Code == onlineBranchCode))
-            .Select(x => x.Id)
-            .FirstOrDefaultAsync(cancellationToken);
 
         if (existingOnlineBranchId == null)
         {
-            var onlineBranch = new FinanceBranch
+            newBranches.Add(new FinanceBranch
             {
                 Id = onlineBranchId,
                 TenantId = tenantId,
@@ -252,22 +220,40 @@ public static class FinanceDefaultsSeeder
                 IsActive = true,
                 CreatedTime = now,
                 ModifiedTime = now
-            };
-            await context.FinanceBranches.AddAsync(onlineBranch, cancellationToken);
-            await SaveIgnoringDuplicateKeyAsync(context, new object[] { onlineBranch }, cancellationToken);
-
-            existingOnlineBranchId = await context.FinanceBranches
-                .Where(x => x.Id == onlineBranchId || (x.TenantId == tenantId && x.Code == onlineBranchCode))
-                .Select(x => x.Id)
-                .FirstOrDefaultAsync(cancellationToken);
+            });
+            existingOnlineBranchId = onlineBranchId;
         }
 
-        // 6. Ensure designated online payment gateway account exists
-        var gatewayAccountId = isDefaultTenant ? DefaultOnlineGatewayAccountId : $"{tenantId}-online-gateway";
-        var gatewayAccountExists = await context.FinanceAccounts
-            .AnyAsync(x => x.Id == gatewayAccountId, cancellationToken);
+        if (newBranches.Count > 0)
+        {
+            await context.FinanceBranches.AddRangeAsync(newBranches, cancellationToken);
+            var savedBranches = await SaveIgnoringDuplicateKeyAsync(context, newBranches, cancellationToken);
+            if (!savedBranches)
+            {
+                foreach (var b in newBranches)
+                {
+                    if (!await context.FinanceBranches.AnyAsync(
+                            x => x.Id == b.Id || (x.TenantId == tenantId && x.Code == b.Code),
+                            cancellationToken))
+                    {
+                        await context.FinanceBranches.AddAsync(b, cancellationToken);
+                        await SaveIgnoringDuplicateKeyAsync(context, new object[] { b }, cancellationToken);
+                    }
+                }
+            }
+        }
 
-        if (!gatewayAccountExists)
+        // 4 & 6. Ensure default cash and online payment gateway accounts exist in a single query
+        var cashAccountId = isDefaultTenant ? DefaultCashAccountId : $"{tenantId}-default-cash";
+        var gatewayAccountId = isDefaultTenant ? DefaultOnlineGatewayAccountId : $"{tenantId}-online-gateway";
+        var existingAccountIds = (await context.FinanceAccounts
+            .AsNoTracking()
+            .Where(x => x.Id == cashAccountId || x.Id == gatewayAccountId)
+            .Select(x => x.Id)
+            .ToListAsync(cancellationToken))
+            .ToHashSet(StringComparer.Ordinal);
+
+        if (!existingAccountIds.Contains(cashAccountId) || !existingAccountIds.Contains(gatewayAccountId))
         {
             var cashLedgerId = await context.ChartOfAccounts
                 .Where(x => x.TenantId == tenantId && x.Code == CashAccountCode)
@@ -276,23 +262,61 @@ public static class FinanceDefaultsSeeder
 
             if (!string.IsNullOrEmpty(cashLedgerId))
             {
-                var gatewayAccount = new FinanceAccount
+                var newFinanceAccounts = new List<FinanceAccount>();
+                if (!existingAccountIds.Contains(cashAccountId))
                 {
-                    Id = gatewayAccountId,
-                    TenantId = tenantId,
-                    BranchId = existingOnlineBranchId ?? onlineBranchId,
-                    LedgerAccountId = cashLedgerId,
-                    Name = "Online Payment Gateway",
-                    Type = FinanceAccountType.PaymentGateway,
-                    Currency = FinanceCurrency.IRR,
-                    CurrentBalance = 0m,
-                    RequiresReconciliation = true,
-                    IsActive = true,
-                    CreatedTime = now,
-                    ModifiedTime = now
-                };
-                await context.FinanceAccounts.AddAsync(gatewayAccount, cancellationToken);
-                await SaveIgnoringDuplicateKeyAsync(context, new object[] { gatewayAccount }, cancellationToken);
+                    newFinanceAccounts.Add(new FinanceAccount
+                    {
+                        Id = cashAccountId,
+                        TenantId = tenantId,
+                        BranchId = existingBranchId,
+                        LedgerAccountId = cashLedgerId,
+                        Name = "Main Cash / Bank",
+                        Type = FinanceAccountType.Cash,
+                        Currency = FinanceCurrency.IRR,
+                        CurrentBalance = 0m,
+                        RequiresReconciliation = true,
+                        IsActive = true,
+                        CreatedTime = now,
+                        ModifiedTime = now
+                    });
+                }
+
+                if (!existingAccountIds.Contains(gatewayAccountId))
+                {
+                    newFinanceAccounts.Add(new FinanceAccount
+                    {
+                        Id = gatewayAccountId,
+                        TenantId = tenantId,
+                        BranchId = existingOnlineBranchId,
+                        LedgerAccountId = cashLedgerId,
+                        Name = "Online Payment Gateway",
+                        Type = FinanceAccountType.PaymentGateway,
+                        Currency = FinanceCurrency.IRR,
+                        CurrentBalance = 0m,
+                        RequiresReconciliation = true,
+                        IsActive = true,
+                        CreatedTime = now,
+                        ModifiedTime = now
+                    });
+                }
+
+                if (newFinanceAccounts.Count > 0)
+                {
+                    await context.FinanceAccounts.AddRangeAsync(newFinanceAccounts, cancellationToken);
+                    var savedAccounts = await SaveIgnoringDuplicateKeyAsync(context, newFinanceAccounts, cancellationToken);
+                    if (!savedAccounts)
+                    {
+                        foreach (var acc in newFinanceAccounts)
+                        {
+                            if (!await context.FinanceAccounts.AnyAsync(x => x.Id == acc.Id, cancellationToken))
+                            {
+                                await context.FinanceAccounts.AddAsync(acc, cancellationToken);
+                                await SaveIgnoringDuplicateKeyAsync(context, new object[] { acc }, cancellationToken);
+                            }
+                        }
+                    }
+                }
             }
         }
     }
