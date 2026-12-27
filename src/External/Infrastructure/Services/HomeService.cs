@@ -17,6 +17,8 @@ public sealed class HomeService : IHomeService
     public const string DiscountedSectionTitle = "محصولات تخفیف‌دار";
     public const string NewestSectionTitle = "جدیدترین محصولات";
 
+    private const int MaxConcurrentDbScopes = 4;
+
     private static readonly string[] PriorityCategoryNames =
     [
         DigitalCategoryName,
@@ -47,6 +49,29 @@ public sealed class HomeService : IHomeService
         var normalizedDevice = _homeCacheService?.NormalizeDevice(device)
             ?? (string.Equals(device?.Trim(), "mobile", StringComparison.OrdinalIgnoreCase) ? "mobile" : "desktop");
 
+        var shared = await FetchSharedHomeDataAsync(ct);
+        return BuildHomeDto(shared, normalizedDevice);
+    }
+
+    public async Task<(HomeIndexDto Desktop, HomeIndexDto Mobile)> BuildHomeSnapshotsAsync(CancellationToken ct = default)
+    {
+        ct.ThrowIfCancellationRequested();
+        var shared = await FetchSharedHomeDataAsync(ct);
+
+        return (
+            BuildHomeDto(shared, "desktop"),
+            BuildHomeDto(shared, "mobile"));
+    }
+
+    private sealed record SharedHomeData(
+        IReadOnlyList<BannerDto> TopBanners,
+        IReadOnlyList<BannerDto> BottomBanners,
+        IReadOnlyList<HomeProductCarouselDto> ProductCarousels,
+        IReadOnlyList<HomeCategoryDto> Categories,
+        IReadOnlyList<HomeCategoryTreeNodeDto> CategoryTree);
+
+    private async Task<SharedHomeData> FetchSharedHomeDataAsync(CancellationToken ct)
+    {
         var runInParallel = CanRunScopesInParallel();
 
         IReadOnlyList<BannerDto> topBanners = Array.Empty<BannerDto>();
@@ -83,7 +108,7 @@ public sealed class HomeService : IHomeService
                 sp => sp.GetRequiredService<IProductService>().GetHomeNewestProductCardsSlimAsync(SectionProductCount), ct)
         };
 
-        await RunWorkItemsAsync(tasks, runInParallel);
+        await RunWorkItemsAsync(tasks, runInParallel, ct);
 
         var candidateCarousels = new List<(string Title, string ViewAllLink, string Variant, IReadOnlyList<ProductCardDto> Products)>();
 
@@ -133,7 +158,7 @@ public sealed class HomeService : IHomeService
                     });
                 }
 
-                await RunWorkItemsAsync(fallbackTasks, runInParallel);
+                await RunWorkItemsAsync(fallbackTasks, runInParallel, ct);
 
                 foreach (var (category, cards) in fallbackResults)
                 {
@@ -163,12 +188,24 @@ public sealed class HomeService : IHomeService
             .ToList();
 
         var homeCategories = BuildHomeCategories(categoryTree);
+        var compactCategoryTree = BuildHomeCategoryTree(categoryTree);
 
+        return new SharedHomeData(
+            topBanners,
+            bottomBanners,
+            carousels,
+            homeCategories,
+            compactCategoryTree);
+    }
+
+    private HomeIndexDto BuildHomeDto(SharedHomeData shared, string normalizedDevice)
+    {
         return new HomeIndexDto(
-            HeroBanners: SelectBannersForDevice(topBanners, normalizedDevice, _imageHelper),
-            PromoBanners: SelectBannersForDevice(bottomBanners, normalizedDevice, _imageHelper),
-            ProductCarousels: carousels,
-            Categories: homeCategories);
+            HeroBanners: SelectBannersForDevice(shared.TopBanners, normalizedDevice, _imageHelper),
+            PromoBanners: SelectBannersForDevice(shared.BottomBanners, normalizedDevice, _imageHelper),
+            ProductCarousels: shared.ProductCarousels,
+            Categories: shared.Categories,
+            CategoryTree: shared.CategoryTree);
     }
 
     public static IReadOnlyList<HomeBannerDto> SelectBannersForDevice(
@@ -242,6 +279,38 @@ public sealed class HomeService : IHomeService
                     ProductCount: c.TotalProductCount);
             })
             .ToList();
+    }
+
+    private static IReadOnlyList<HomeCategoryTreeNodeDto> BuildHomeCategoryTree(
+        IReadOnlyList<CategoryTreeNodeDto> categoryTree)
+    {
+        if (categoryTree.Count == 0)
+        {
+            return Array.Empty<HomeCategoryTreeNodeDto>();
+        }
+
+        return categoryTree
+            .Select(MapCategoryTreeNode)
+            .ToList();
+    }
+
+    private static HomeCategoryTreeNodeDto MapCategoryTreeNode(CategoryTreeNodeDto node)
+    {
+        var slug = string.IsNullOrWhiteSpace(node.Slug)
+            ? CategorySlugResolver.ToSlug(node.Name)
+            : node.Slug;
+
+        IReadOnlyList<HomeCategoryTreeNodeDto> children = node.Children.Count == 0
+            ? Array.Empty<HomeCategoryTreeNodeDto>()
+            : node.Children.Select(MapCategoryTreeNode).ToList();
+
+        return new HomeCategoryTreeNodeDto(
+            Id: node.Id,
+            Name: node.Name,
+            Slug: slug,
+            ParentId: node.ParentId,
+            TotalProductCount: node.TotalProductCount,
+            Children: children);
     }
 
     private static List<CategoryTreeNodeDto> SelectFallbackCategories(
@@ -360,23 +429,40 @@ public sealed class HomeService : IHomeService
         return await operation(scope.ServiceProvider);
     }
 
-    private static async Task RunWorkItemsAsync(IReadOnlyList<Func<Task>> workItems, bool runInParallel)
+    private static async Task RunWorkItemsAsync(
+        IReadOnlyList<Func<Task>> workItems,
+        bool runInParallel,
+        CancellationToken ct)
     {
         if (workItems.Count == 0)
         {
             return;
         }
 
-        if (runInParallel)
+        if (!runInParallel)
         {
-            await Task.WhenAll(workItems.Select(item => item()));
+            foreach (var item in workItems)
+            {
+                ct.ThrowIfCancellationRequested();
+                await item();
+            }
+
             return;
         }
 
-        foreach (var item in workItems)
+        using var throttle = new SemaphoreSlim(MaxConcurrentDbScopes, MaxConcurrentDbScopes);
+        await Task.WhenAll(workItems.Select(async item =>
         {
-            await item();
-        }
+            await throttle.WaitAsync(ct);
+            try
+            {
+                await item();
+            }
+            finally
+            {
+                throttle.Release();
+            }
+        }));
     }
 
     private static string ResolveMimeType(string? path)

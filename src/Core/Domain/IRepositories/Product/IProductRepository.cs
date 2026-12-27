@@ -17,5 +17,6 @@ public interface IProductRepository : IRepository<Product, long>
     Task<Product?> GetProductForUpdateByIdAsync(long productId);
     IQueryable<Product> GetActiveProductsSummaryQuery();
     Task<Dictionary<int, int>> GetProductCountsGroupedByCategoryAsync();
+    Task<IReadOnlyList<long>> GetTopDiscountedProductIdsAsync(int take, CancellationToken cancellationToken = default);
 
 }

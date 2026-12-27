@@ -3,14 +3,17 @@ using System.Collections.Concurrent;
 using System.Text;
 using System.Xml;
 using Microsoft.AspNetCore.Http;
+using Microsoft.Extensions.Caching.Memory;
 
 namespace Infrastructure.Services;
 
 public class ImageHelper : IImageHelper
 {
     private const float DefaultWebpQuality = 78f;
+    private const float DefaultThumbnailWebpQuality = 75f;
     private const int DefaultThumbnailMaxSize = 400;
     private const long MaxUploadFileSizeBytes = 10 * 1024 * 1024; // 10 MB
+    private static readonly TimeSpan ThumbnailExistenceCacheTtl = TimeSpan.FromMinutes(10);
     private static readonly ConcurrentDictionary<string, SemaphoreSlim> FolderWriteLocks =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
@@ -52,10 +55,14 @@ public class ImageHelper : IImageHelper
         [0x00, 0x00, 0x00, 0x0C, 0x6A, 0x50, 0x20, 0x20, 0x0D, 0x0A, 0x87, 0x0A];
 
     private readonly IWebHostEnvironment _env;
+    private readonly IMemoryCache? _memoryCache;
+    private readonly ConcurrentDictionary<string, (bool Exists, DateTimeOffset ExpiresAtUtc)> _thumbnailExistenceCache =
+        new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-    public ImageHelper(IWebHostEnvironment env)
+    public ImageHelper(IWebHostEnvironment env, IMemoryCache? memoryCache = null)
     {
         _env = env;
+        _memoryCache = memoryCache;
     }
 
     public async Task<string> SaveBase64Image(string dataUrl, string subFolder, string imagePrefix)
@@ -242,8 +249,7 @@ public class ImageHelper : IImageHelper
         if (thumbRelativePath == null)
             return normalized;
 
-        var existingThumb = ResolveExistingFilePath(thumbRelativePath);
-        return existingThumb != null ? thumbRelativePath : normalized;
+        return DoesThumbnailFileExistCached(thumbRelativePath) ? thumbRelativePath : normalized;
     }
 
     public async Task<string?> EnsureThumbnailAsync(string? imageUrl, int maxSize = DefaultThumbnailMaxSize)
@@ -256,14 +262,23 @@ public class ImageHelper : IImageHelper
         if (thumbRelativePath == null)
             return normalized;
 
+        if (TryGetCachedThumbnailExistence(thumbRelativePath, out var cachedExists) && cachedExists)
+            return thumbRelativePath;
+
         var webRoot = GetWebRootPath();
         var thumbFullPath = ResolvePathInsideRoot(webRoot, thumbRelativePath);
         if (File.Exists(thumbFullPath))
+        {
+            SetCachedThumbnailExistence(thumbRelativePath, true);
             return thumbRelativePath;
+        }
 
         var sourceFullPath = ResolveExistingFilePath(normalized);
         if (sourceFullPath == null)
+        {
+            SetCachedThumbnailExistence(thumbRelativePath, false);
             return normalized;
+        }
 
         var thumbFolder = Path.GetDirectoryName(thumbFullPath)!;
         Directory.CreateDirectory(thumbFolder);
@@ -273,14 +288,18 @@ public class ImageHelper : IImageHelper
         try
         {
             if (File.Exists(thumbFullPath))
+            {
+                SetCachedThumbnailExistence(thumbRelativePath, true);
                 return thumbRelativePath;
+            }
 
             var sourceBytes = await File.ReadAllBytesAsync(sourceFullPath);
-            var thumbBytes = TryGenerateThumbnailWebp(sourceBytes, maxSize, DefaultWebpQuality);
+            var thumbBytes = TryGenerateThumbnailWebp(sourceBytes, maxSize, DefaultThumbnailWebpQuality);
             if (thumbBytes == null)
                 return normalized;
 
             await File.WriteAllBytesAsync(thumbFullPath, thumbBytes);
+            SetCachedThumbnailExistence(thumbRelativePath, true);
             return thumbRelativePath;
         }
         finally
@@ -304,12 +323,14 @@ public class ImageHelper : IImageHelper
 
         DeleteFileIfExists(webFilePath);
         DeleteFileIfExists(legacyFilePath);
+        SetCachedThumbnailExistence(relativePath, false);
 
         var thumbRelative = DeriveThumbnailRelativePath(relativePath);
         if (thumbRelative != null)
         {
             DeleteFileIfExists(ResolvePathInsideRoot(webRoot, thumbRelative));
             DeleteFileIfExists(ResolvePathInsideRoot(contentRoot, thumbRelative));
+            SetCachedThumbnailExistence(thumbRelative, false);
         }
 
         return Task.CompletedTask;
@@ -384,7 +405,6 @@ public class ImageHelper : IImageHelper
             var existingRelativePath = await FindExistingImagePathAsync(
                 folderPath,
                 normalizedSubFolder,
-                parsedImage.Bytes,
                 parsedImage.Hash,
                 parsedImage.Extension,
                 imagePrefix);
@@ -436,7 +456,71 @@ public class ImageHelper : IImageHelper
             await File.WriteAllBytesAsync(thumbFullPath, thumbnailBytes);
         }
 
+        SetCachedThumbnailExistence(thumbRelativePath, true);
         return thumbRelativePath;
+    }
+
+    private bool DoesThumbnailFileExistCached(string thumbRelativePath)
+    {
+        if (TryGetCachedThumbnailExistence(thumbRelativePath, out var cachedExists))
+        {
+            return cachedExists;
+        }
+
+        var exists = ResolveExistingFilePath(thumbRelativePath) != null;
+        SetCachedThumbnailExistence(thumbRelativePath, exists);
+        return exists;
+    }
+
+    private bool TryGetCachedThumbnailExistence(string relativePath, out bool exists)
+    {
+        var cacheKey = BuildThumbnailCacheKey(relativePath);
+        if (_memoryCache != null)
+        {
+            if (_memoryCache.TryGetValue<bool>(cacheKey, out exists))
+            {
+                return true;
+            }
+
+            exists = false;
+            return false;
+        }
+
+        if (_thumbnailExistenceCache.TryGetValue(cacheKey, out var entry))
+        {
+            if (entry.ExpiresAtUtc > DateTimeOffset.UtcNow)
+            {
+                exists = entry.Exists;
+                return true;
+            }
+
+            _thumbnailExistenceCache.TryRemove(cacheKey, out _);
+        }
+
+        exists = false;
+        return false;
+    }
+
+    private void SetCachedThumbnailExistence(string relativePath, bool exists)
+    {
+        var cacheKey = BuildThumbnailCacheKey(relativePath);
+        if (_memoryCache != null)
+        {
+            _memoryCache.Set(cacheKey, exists, new MemoryCacheEntryOptions
+            {
+                AbsoluteExpirationRelativeToNow = ThumbnailExistenceCacheTtl
+            });
+            return;
+        }
+
+        _thumbnailExistenceCache[cacheKey] = (exists, DateTimeOffset.UtcNow.Add(ThumbnailExistenceCacheTtl));
+    }
+
+    private string BuildThumbnailCacheKey(string relativePath)
+    {
+        var webRoot = GetWebRootPath();
+        var cleanPath = relativePath.Replace('\\', '/').TrimStart('/');
+        return $"img:thumb-exists:{webRoot}:{cleanPath}";
     }
 
     private string GetWebRootPath()
@@ -545,18 +629,57 @@ public class ImageHelper : IImageHelper
         var prefix = (imagePrefix ?? string.Empty).Trim().ToLowerInvariant();
 
         if (prefix.Contains("mobile"))
-            return new ImageSaveOptions(MaxWidth: 800, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+            return new ImageSaveOptions(
+                MaxWidth: 768,
+                MaxHeight: 520,
+                GenerateThumbnail: true,
+                ThumbnailMaxSize: DefaultThumbnailMaxSize,
+                Quality: 75f,
+                ThumbnailQuality: DefaultThumbnailWebpQuality);
 
         if (folder.Contains("banner"))
-            return new ImageSaveOptions(MaxWidth: 1400, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+            return new ImageSaveOptions(
+                MaxWidth: 1440,
+                MaxHeight: 450,
+                GenerateThumbnail: true,
+                ThumbnailMaxSize: DefaultThumbnailMaxSize,
+                Quality: DefaultWebpQuality,
+                ThumbnailQuality: DefaultThumbnailWebpQuality);
 
-        if (folder.Contains("categor") || folder.Contains("brand"))
-            return new ImageSaveOptions(MaxWidth: 600, MaxHeight: 600, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+        if (folder.Contains("categor"))
+            return new ImageSaveOptions(
+                MaxWidth: 128,
+                MaxHeight: 128,
+                GenerateThumbnail: true,
+                ThumbnailMaxSize: 128,
+                Quality: DefaultWebpQuality,
+                ThumbnailQuality: DefaultThumbnailWebpQuality);
+
+        if (folder.Contains("brand"))
+            return new ImageSaveOptions(
+                MaxWidth: 600,
+                MaxHeight: 600,
+                GenerateThumbnail: true,
+                ThumbnailMaxSize: DefaultThumbnailMaxSize,
+                Quality: DefaultWebpQuality,
+                ThumbnailQuality: DefaultThumbnailWebpQuality);
 
         if (folder.Contains("product"))
-            return new ImageSaveOptions(MaxWidth: 1200, MaxHeight: 1200, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+            return new ImageSaveOptions(
+                MaxWidth: 1200,
+                MaxHeight: 1200,
+                GenerateThumbnail: true,
+                ThumbnailMaxSize: DefaultThumbnailMaxSize,
+                Quality: DefaultWebpQuality,
+                ThumbnailQuality: DefaultThumbnailWebpQuality);
 
-        return new ImageSaveOptions(MaxWidth: 1400, MaxHeight: 1400, GenerateThumbnail: true, ThumbnailMaxSize: DefaultThumbnailMaxSize, Quality: DefaultWebpQuality);
+        return new ImageSaveOptions(
+            MaxWidth: 1400,
+            MaxHeight: 1400,
+            GenerateThumbnail: true,
+            ThumbnailMaxSize: DefaultThumbnailMaxSize,
+            Quality: DefaultWebpQuality,
+            ThumbnailQuality: DefaultThumbnailWebpQuality);
     }
 
     private static async Task<ParsedImage?> ParseBase64ImageAsync(string dataUrl, ImageSaveOptions options)
@@ -629,6 +752,7 @@ public class ImageHelper : IImageHelper
         try
         {
             var quality = options.Quality > 0 ? options.Quality : DefaultWebpQuality;
+            var thumbQuality = options.ThumbnailQuality > 0 ? options.ThumbnailQuality : DefaultThumbnailWebpQuality;
             var thumbMaxSize = options.ThumbnailMaxSize > 0 ? options.ThumbnailMaxSize : DefaultThumbnailMaxSize;
 
             using var encodedData = SKData.CreateCopy(imageBytes);
@@ -649,7 +773,7 @@ public class ImageHelper : IImageHelper
                         {
                             thumbBytes = codec.Info.Width <= thumbMaxSize && codec.Info.Height <= thumbMaxSize
                                 ? imageBytes
-                                : TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, quality) ?? imageBytes;
+                                : TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, thumbQuality) ?? imageBytes;
                         }
 
                         return Task.FromResult((imageBytes, ".webp", thumbBytes));
@@ -663,7 +787,7 @@ public class ImageHelper : IImageHelper
 
                     var resizedMain = EncodeResizedBitmapToWebp(oversizedWebp, options.MaxWidth, options.MaxHeight, quality);
                     var resizedThumb = options.GenerateThumbnail
-                        ? EncodeResizedBitmapToWebp(oversizedWebp, thumbMaxSize, thumbMaxSize, quality)
+                        ? EncodeResizedBitmapToWebp(oversizedWebp, thumbMaxSize, thumbMaxSize, thumbQuality)
                         : null;
 
                     return Task.FromResult((resizedMain, ".webp", resizedThumb));
@@ -673,7 +797,7 @@ public class ImageHelper : IImageHelper
                 {
                     var animatedWebp = TryEncodeAnimatedWebp(codec, quality);
                     var firstFrameThumb = options.GenerateThumbnail
-                        ? TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, quality)
+                        ? TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, thumbQuality)
                         : null;
                     return Task.FromResult(animatedWebp != null
                         ? (animatedWebp, ".webp", firstFrameThumb)
@@ -689,8 +813,10 @@ public class ImageHelper : IImageHelper
                 var webpBytes = EncodeResizedBitmapToWebp(bitmap, options.MaxWidth, options.MaxHeight, quality);
                 var thumbnailBytes = options.GenerateThumbnail
                     ? (bitmap.Width <= thumbMaxSize && bitmap.Height <= thumbMaxSize
-                        ? webpBytes
-                        : EncodeResizedBitmapToWebp(bitmap, thumbMaxSize, thumbMaxSize, quality))
+                        ? (Math.Abs(quality - thumbQuality) < 0.01f
+                            ? webpBytes
+                            : EncodeResizedBitmapToWebp(bitmap, thumbMaxSize, thumbMaxSize, thumbQuality))
+                        : EncodeResizedBitmapToWebp(bitmap, thumbMaxSize, thumbMaxSize, thumbQuality))
                     : null;
 
                 return Task.FromResult((webpBytes, ".webp", thumbnailBytes));
@@ -1128,37 +1254,19 @@ public class ImageHelper : IImageHelper
         }
     }
 
-    private async Task<string?> FindExistingImagePathAsync(
+    private Task<string?> FindExistingImagePathAsync(
         string folderPath,
         string subFolder,
-        byte[] imageBytes,
         string hash,
         string extension,
         string imagePrefix)
     {
         var hashFileName = $"{imagePrefix}-{hash}{extension}";
         var hashFilePath = Path.Combine(folderPath, hashFileName);
-        if (File.Exists(hashFilePath))
-            return BuildRelativePath(subFolder, hashFileName);
-
-        foreach (var filePath in Directory.EnumerateFiles(folderPath))
-        {
-            var fileName = Path.GetFileName(filePath);
-            if (fileName.Contains("_thumb.", StringComparison.OrdinalIgnoreCase))
-                continue;
-
-            if (!SupportedImageMimeTypes.ContainsKey(Path.GetExtension(filePath)))
-                continue;
-
-            var existingBytes = await File.ReadAllBytesAsync(filePath);
-            if (existingBytes.Length == imageBytes.Length &&
-                existingBytes.SequenceEqual(imageBytes))
-            {
-                return BuildRelativePath(subFolder, fileName);
-            }
-        }
-
-        return null;
+        var result = File.Exists(hashFilePath)
+            ? BuildRelativePath(subFolder, hashFileName)
+            : null;
+        return Task.FromResult(result);
     }
 
     private async Task<bool> ImageMatchesExistingFileAsync(string existingImageUrl, byte[] imageBytes)

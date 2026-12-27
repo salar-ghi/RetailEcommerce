@@ -37,22 +37,30 @@ public interface IHomeCacheService
     {
         if (TryGet<HomeCacheEnvelope>(device, out var cachedEnvelope) && cachedEnvelope is not null)
         {
-            return cachedEnvelope;
+            return cachedEnvelope.EnsureEncoded();
         }
 
         if (TryGet<HomeIndexDto>(device, out var legacyCached) && legacyCached is not null)
         {
-            var wrapped = new HomeCacheEnvelope(legacyCached, ETagHelper.ComputeETag(legacyCached), DateTimeOffset.UtcNow);
+            var wrapped = HomeCacheEnvelope.Create(legacyCached, DateTimeOffset.UtcNow);
             Set(device, wrapped);
             return wrapped;
         }
 
         var payload = await factory(cancellationToken);
-        var envelope = new HomeCacheEnvelope(payload, ETagHelper.ComputeETag(payload), DateTimeOffset.UtcNow);
+        var envelope = HomeCacheEnvelope.Create(payload, DateTimeOffset.UtcNow);
         await SetAsync(device, envelope);
         return envelope;
     }
 
     Task<HomeCacheEnvelope> RefreshAsync(string? device, CancellationToken cancellationToken = default)
         => Task.FromException<HomeCacheEnvelope>(new NotSupportedException("RefreshAsync is not implemented."));
+
+    async Task<(HomeCacheEnvelope Desktop, HomeCacheEnvelope Mobile)> RefreshSnapshotsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        var desktop = await RefreshAsync("desktop", cancellationToken);
+        var mobile = await RefreshAsync("mobile", cancellationToken);
+        return (desktop, mobile);
+    }
 }

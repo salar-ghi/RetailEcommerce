@@ -553,14 +553,24 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
         var homeController = new HomeController(homeService, homeCache);
 
         // Cold desktop + mobile requests
-        homeController.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
-        var desktopResult = Assert.IsType<OkObjectResult>(await homeController.Index("desktop"));
-        var desktopModel = Assert.IsType<HomeIndexDto>(desktopResult.Value);
+        var desktopCtx = new DefaultHttpContext();
+        desktopCtx.Response.Body = new MemoryStream();
+        homeController.ControllerContext = new ControllerContext { HttpContext = desktopCtx };
+        Assert.IsType<EmptyResult>(await homeController.Index("desktop"));
+        Assert.Equal(StatusCodes.Status200OK, desktopCtx.Response.StatusCode);
+        desktopCtx.Response.Body.Position = 0;
+        var desktopModel = (await System.Text.Json.JsonSerializer.DeserializeAsync<HomeIndexDto>(
+            desktopCtx.Response.Body, ETagHelper.SerializerOptions))!;
         var desktopETag = homeController.Response.Headers.ETag.ToString();
 
-        homeController.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
-        var mobileResult = Assert.IsType<OkObjectResult>(await homeController.Index("mobile"));
-        var mobileModel = Assert.IsType<HomeIndexDto>(mobileResult.Value);
+        var mobileCtx = new DefaultHttpContext();
+        mobileCtx.Response.Body = new MemoryStream();
+        homeController.ControllerContext = new ControllerContext { HttpContext = mobileCtx };
+        Assert.IsType<EmptyResult>(await homeController.Index("mobile"));
+        Assert.Equal(StatusCodes.Status200OK, mobileCtx.Response.StatusCode);
+        mobileCtx.Response.Body.Position = 0;
+        var mobileModel = (await System.Text.Json.JsonSerializer.DeserializeAsync<HomeIndexDto>(
+            mobileCtx.Response.Body, ETagHelper.SerializerOptions))!;
         var mobileETag = homeController.Response.Headers.ETag.ToString();
 
         // Verify 5 sections * 10 products = 50 products total
@@ -781,8 +791,8 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
             Assert.Equal(400, catCodec.Info.Height);
         }
 
-        // 2. Banner desktop max 1400px & Banner mobile max 800px
-        var largeDesktopPng = CreateNoisyPngBytes(2400, 1200);
+        // 2. Banner desktop max 1440x450 & Banner mobile max 768x520
+        var largeDesktopPng = CreateNoisyPngBytes(2880, 900);
         var desktopPath = await imageHelper.SaveBase64Image(
             $"data:image/png;base64,{Convert.ToBase64String(largeDesktopPng)}",
             "images/banners",
@@ -790,11 +800,11 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
         using (var desktopCodec = SKCodec.Create(new MemoryStream(await File.ReadAllBytesAsync(Path.Combine(_webRootDir, desktopPath)))))
         {
             Assert.Equal(SKEncodedImageFormat.Webp, desktopCodec!.EncodedFormat);
-            Assert.Equal(1400, desktopCodec.Info.Width);
-            Assert.Equal(700, desktopCodec.Info.Height);
+            Assert.Equal(1440, desktopCodec.Info.Width);
+            Assert.Equal(450, desktopCodec.Info.Height);
         }
 
-        var largeMobilePng = CreateNoisyPngBytes(1600, 1600);
+        var largeMobilePng = CreateNoisyPngBytes(1536, 1040);
         var mobilePath = await imageHelper.SaveBase64Image(
             $"data:image/png;base64,{Convert.ToBase64String(largeMobilePng)}",
             "images/banners",
@@ -802,8 +812,8 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
         using (var mobileCodec = SKCodec.Create(new MemoryStream(await File.ReadAllBytesAsync(Path.Combine(_webRootDir, mobilePath)))))
         {
             Assert.Equal(SKEncodedImageFormat.Webp, mobileCodec!.EncodedFormat);
-            Assert.Equal(800, mobileCodec.Info.Width);
-            Assert.Equal(800, mobileCodec.Info.Height);
+            Assert.Equal(768, mobileCodec.Info.Width);
+            Assert.Equal(520, mobileCodec.Info.Height);
         }
 
         // 3. Product image without pre-existing thumbnail -> ResolveThumbnailUrlAsync generates 400px WebP thumbnail

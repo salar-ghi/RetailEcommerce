@@ -11,7 +11,6 @@ namespace Infrastructure.Caching;
 public sealed class HomeCacheWarmupService : IHostedService, IDisposable
 {
     private static readonly TimeSpan WarmupTimeout = TimeSpan.FromSeconds(30);
-    private static readonly string[] TargetDevices = ["desktop", "mobile"];
 
     private readonly IHomeCacheService _homeCacheService;
     private readonly ILogger<HomeCacheWarmupService> _logger;
@@ -58,7 +57,10 @@ public sealed class HomeCacheWarmupService : IHostedService, IDisposable
     {
         try
         {
-            await Task.WhenAll(TargetDevices.Select(device => WarmDeviceAsync(device, cancellationToken)));
+            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeoutCts.CancelAfter(WarmupTimeout);
+
+            await _homeCacheService.RefreshSnapshotsAsync(timeoutCts.Token);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {
@@ -67,25 +69,6 @@ public sealed class HomeCacheWarmupService : IHostedService, IDisposable
         catch (Exception ex)
         {
             _logger.LogWarning(ex, "Home cache startup warmup failed; continuing without pre-warmed snapshots.");
-        }
-    }
-
-    private async Task WarmDeviceAsync(string device, CancellationToken cancellationToken)
-    {
-        try
-        {
-            using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
-            timeoutCts.CancelAfter(WarmupTimeout);
-
-            await _homeCacheService.RefreshAsync(device, timeoutCts.Token);
-        }
-        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
-        {
-            // Ignore shutdown cancellation
-        }
-        catch (Exception ex)
-        {
-            _logger.LogWarning(ex, "Home cache warmup failed for device '{Device}'.", device);
         }
     }
 }

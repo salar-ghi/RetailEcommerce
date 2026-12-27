@@ -22,7 +22,6 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
 
     private static readonly TimeSpan BackgroundRefreshTimeout = TimeSpan.FromSeconds(30);
     private static readonly string[] AllCacheKeys = [DesktopCacheKey, MobileCacheKey, DefaultCacheKey];
-    private static readonly string[] WarmDevices = ["desktop", "mobile"];
 
     private readonly IMemoryCache _memoryCache;
     private readonly IRedisCacheService? _redisCache;
@@ -151,6 +150,12 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
 
         if (_memoryCache.TryGetValue<HomeCacheEnvelope>(key, out var envelope) && envelope is not null)
         {
+            if (!envelope.HasPreEncodedBytes)
+            {
+                envelope = HydrateEnvelope(envelope);
+                Set(device, envelope, DefaultL1Ttl);
+            }
+
             return Task.FromResult<HomeCacheEnvelope?>(envelope);
         }
 
@@ -172,6 +177,12 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
             l1Envelope?.Payload is not null &&
             !string.IsNullOrWhiteSpace(l1Envelope.ETag))
         {
+            if (!l1Envelope.HasPreEncodedBytes)
+            {
+                l1Envelope = HydrateEnvelope(l1Envelope);
+                Set(normalizedDevice, l1Envelope, DefaultL1Ttl);
+            }
+
             if (IsStale(l1Envelope))
             {
                 TriggerBackgroundRefresh(normalizedDevice);
@@ -189,6 +200,12 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
                 l1AfterWait?.Payload is not null &&
                 !string.IsNullOrWhiteSpace(l1AfterWait.ETag))
             {
+                if (!l1AfterWait.HasPreEncodedBytes)
+                {
+                    l1AfterWait = HydrateEnvelope(l1AfterWait);
+                    Set(normalizedDevice, l1AfterWait, DefaultL1Ttl);
+                }
+
                 if (IsStale(l1AfterWait))
                 {
                     TriggerBackgroundRefresh(normalizedDevice);
@@ -205,16 +222,17 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
                 var l2Envelope = await _redisCache.GetCachedDataAsync<HomeCacheEnvelope>(key);
                 if (l2Envelope?.Payload is not null && !string.IsNullOrWhiteSpace(l2Envelope.ETag))
                 {
+                    var hydrated = HydrateEnvelope(l2Envelope);
                     if (Interlocked.Read(ref _generation) == startGen)
                     {
-                        Set(normalizedDevice, l2Envelope, DefaultL1Ttl);
-                        if (IsStale(l2Envelope))
+                        Set(normalizedDevice, hydrated, DefaultL1Ttl);
+                        if (IsStale(hydrated))
                         {
                             TriggerBackgroundRefresh(normalizedDevice);
                         }
                     }
 
-                    return l2Envelope;
+                    return hydrated;
                 }
             }
 
@@ -261,6 +279,48 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
         finally
         {
             deviceLock.Release();
+        }
+    }
+
+    public async Task<(HomeCacheEnvelope Desktop, HomeCacheEnvelope Mobile)> RefreshSnapshotsAsync(
+        CancellationToken cancellationToken = default)
+    {
+        if (_scopeFactory == null)
+        {
+            throw new InvalidOperationException("IServiceScopeFactory is required to refresh home cache snapshots.");
+        }
+
+        var desktopLock = _deviceLocks.GetOrAdd("desktop", _ => new SemaphoreSlim(1, 1));
+        var mobileLock = _deviceLocks.GetOrAdd("mobile", _ => new SemaphoreSlim(1, 1));
+
+        await desktopLock.WaitAsync(cancellationToken);
+        try
+        {
+            await mobileLock.WaitAsync(cancellationToken);
+            try
+            {
+                var startGen = Interlocked.Read(ref _generation);
+                var (desktopPayload, mobilePayload) = await BuildSnapshotsInScopeAsync(cancellationToken);
+
+                var now = _timeProvider.GetUtcNow();
+                var desktopEnvelope = HomeCacheEnvelope.Create(desktopPayload, now);
+                var mobileEnvelope = HomeCacheEnvelope.Create(mobilePayload, now);
+
+                if (Interlocked.Read(ref _generation) == startGen && !_disposed)
+                {
+                    await SetPairAtomicAsync(desktopEnvelope, mobileEnvelope);
+                }
+
+                return (desktopEnvelope, mobileEnvelope);
+            }
+            finally
+            {
+                mobileLock.Release();
+            }
+        }
+        finally
+        {
+            desktopLock.Release();
         }
     }
 
@@ -341,8 +401,12 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
 
     private HomeCacheEnvelope BuildEnvelope(HomeIndexDto payload)
     {
-        var eTag = ETagHelper.ComputeETag(payload);
-        return new HomeCacheEnvelope(payload, eTag, _timeProvider.GetUtcNow());
+        return HomeCacheEnvelope.Create(payload, _timeProvider.GetUtcNow());
+    }
+
+    private static HomeCacheEnvelope HydrateEnvelope(HomeCacheEnvelope envelope)
+    {
+        return envelope.EnsureEncoded();
     }
 
     private async Task<HomeIndexDto> BuildPayloadInScopeAsync(string normalizedDevice, CancellationToken cancellationToken)
@@ -350,6 +414,35 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
         using var scope = _scopeFactory!.CreateScope();
         var homeService = scope.ServiceProvider.GetRequiredService<IHomeService>();
         return await homeService.BuildHomeIndexAsync(normalizedDevice, cancellationToken);
+    }
+
+    private async Task<(HomeIndexDto Desktop, HomeIndexDto Mobile)> BuildSnapshotsInScopeAsync(
+        CancellationToken cancellationToken)
+    {
+        using var scope = _scopeFactory!.CreateScope();
+        var homeService = scope.ServiceProvider.GetRequiredService<IHomeService>();
+        var snapshots = await homeService.BuildHomeSnapshotsAsync(cancellationToken);
+        if (snapshots.Desktop is not null && snapshots.Mobile is not null)
+        {
+            return snapshots;
+        }
+
+        var desktop = snapshots.Desktop ?? await homeService.BuildHomeIndexAsync("desktop", cancellationToken);
+        var mobile = snapshots.Mobile ?? await homeService.BuildHomeIndexAsync("mobile", cancellationToken);
+        return (desktop, mobile);
+    }
+
+    private async Task SetPairAtomicAsync(HomeCacheEnvelope desktopEnvelope, HomeCacheEnvelope mobileEnvelope)
+    {
+        Set("desktop", desktopEnvelope, DefaultL1Ttl);
+        Set("mobile", mobileEnvelope, DefaultL1Ttl);
+
+        if (_redisCache != null)
+        {
+            await Task.WhenAll(
+                _redisCache.SetCachedDataAsync(DesktopCacheKey, desktopEnvelope, DefaultL2Ttl),
+                _redisCache.SetCachedDataAsync(MobileCacheKey, mobileEnvelope, DefaultL2Ttl));
+        }
     }
 
     private void TriggerBackgroundRefresh(string normalizedDevice)
@@ -463,7 +556,7 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
                     return;
                 }
 
-                await Task.WhenAll(WarmDevices.Select(device => PreWarmDeviceSafeAsync(device, token)));
+                await PreWarmSnapshotsSafeAsync(token);
             }
             catch (OperationCanceledException) when (token.IsCancellationRequested || _disposed)
             {
@@ -476,17 +569,61 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
         });
     }
 
-    private async Task PreWarmDeviceSafeAsync(string device, CancellationToken cancellationToken)
+    private async Task PreWarmSnapshotsSafeAsync(CancellationToken cancellationToken)
     {
         try
         {
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(BackgroundRefreshTimeout);
 
-            await GetOrCreateEnvelopeAsync(
-                device,
-                ct => BuildPayloadInScopeAsync(device, ct),
-                timeoutCts.Token);
+            var desktopLock = _deviceLocks.GetOrAdd("desktop", _ => new SemaphoreSlim(1, 1));
+            var mobileLock = _deviceLocks.GetOrAdd("mobile", _ => new SemaphoreSlim(1, 1));
+
+            await desktopLock.WaitAsync(timeoutCts.Token);
+            try
+            {
+                await mobileLock.WaitAsync(timeoutCts.Token);
+                try
+                {
+                    if (_disposed || timeoutCts.Token.IsCancellationRequested)
+                    {
+                        return;
+                    }
+
+                    // Skip DB work if both desktop and mobile are already populated and fresh in L1
+                    if (_memoryCache.TryGetValue<HomeCacheEnvelope>(DesktopCacheKey, out var d) &&
+                        d?.Payload is not null &&
+                        !string.IsNullOrWhiteSpace(d.ETag) &&
+                        !IsStale(d) &&
+                        _memoryCache.TryGetValue<HomeCacheEnvelope>(MobileCacheKey, out var m) &&
+                        m?.Payload is not null &&
+                        !string.IsNullOrWhiteSpace(m.ETag) &&
+                        !IsStale(m))
+                    {
+                        return;
+                    }
+
+                    var startGen = Interlocked.Read(ref _generation);
+                    var (desktopPayload, mobilePayload) = await BuildSnapshotsInScopeAsync(timeoutCts.Token);
+
+                    var now = _timeProvider.GetUtcNow();
+                    var desktopEnvelope = HomeCacheEnvelope.Create(desktopPayload, now);
+                    var mobileEnvelope = HomeCacheEnvelope.Create(mobilePayload, now);
+
+                    if (!_disposed && Interlocked.Read(ref _generation) == startGen)
+                    {
+                        await SetPairAtomicAsync(desktopEnvelope, mobileEnvelope);
+                    }
+                }
+                finally
+                {
+                    mobileLock.Release();
+                }
+            }
+            finally
+            {
+                desktopLock.Release();
+            }
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested || _disposed)
         {
@@ -494,7 +631,7 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
         }
         catch (Exception ex)
         {
-            _logger.LogWarning(ex, "Debounced pre-warm failed for home device '{Device}'.", device);
+            _logger.LogWarning(ex, "Debounced pre-warm failed for home cache snapshots.");
         }
     }
 

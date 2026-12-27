@@ -317,6 +317,20 @@ builder.Services.AddScoped<AuditInterceptor>();
 builder.Services.AddScoped<Presentation.Services.ImageService>();
 
 builder.Services.AddEndpointsApiExplorer();
+builder.Services.AddHealthChecks()
+    .AddCheck(
+        "live",
+        () => Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy("ok"),
+        tags: new[] { "live" })
+    .AddCheck<Presentation.HealthChecks.SqlReadinessHealthCheck>(
+        "sql",
+        tags: new[] { "ready" },
+        timeout: TimeSpan.FromSeconds(2))
+    .AddCheck<Presentation.HealthChecks.RedisReadinessHealthCheck>(
+        "redis",
+        tags: new[] { "ready" },
+        timeout: TimeSpan.FromSeconds(2));
+
 builder.Services.AddSwaggerGen(c =>
 {
     c.SwaggerDoc("v1", new OpenApiInfo { Title = "My API", Version = "v1" });
@@ -334,20 +348,29 @@ builder.Services.AddSwaggerGen(c =>
 var app = builder.Build();
 
 // Configure the HTTP request pipeline.
-if (app.Environment.IsDevelopment())
-{
-    
-}
+app.UseForwardedHeaders();
 
-app.UseSwagger();
-app.UseSwaggerUI(c =>
+if (builder.Configuration.GetValue<bool>("Networking:UseHttpsRedirection", false))
 {
-    c.SwaggerEndpoint("/swagger/v1/swagger.json", "My API V1");
-    c.RoutePrefix = string.Empty; // Serve Swagger UI at the root (optional)
-});
+    app.UseHttpsRedirection();
+}
 
 app.UseDbServerTiming();
 app.UseGlobalExceptionHandling();
+
+if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swagger:Enabled", false))
+{
+    app.UseSwagger();
+    app.UseSwaggerUI(c =>
+    {
+        c.SwaggerEndpoint("/swagger/v1/swagger.json", "My API V1");
+        c.RoutePrefix = string.Empty; // Serve Swagger UI at the root (optional)
+    });
+}
+
+app.UseResponseCompression();
+app.UseCors("AllowSpecificOrigins");
+
 var webRootPath = string.IsNullOrWhiteSpace(app.Environment.WebRootPath)
     ? Path.Combine(app.Environment.ContentRootPath, "wwwroot")
     : app.Environment.WebRootPath;
@@ -375,11 +398,7 @@ app.UseStaticFiles(new StaticFileOptions
         }
     }
 });
-app.Use(async (context, next) =>
-{
-    context.Request.EnableBuffering();
-    await next();
-});
+
 app.UseStatusCodePages(async statusCodeContext =>
 {
     var httpContext = statusCodeContext.HttpContext;
@@ -416,17 +435,22 @@ app.UseStatusCodePages(async statusCodeContext =>
 });
 
 // Startup seeding runs once via DatabaseSeederHostedService (including roles, admin user, finance defaults, banner placements, and categories).
-app.UseForwardedHeaders();
-app.UseHttpsRedirection();
-app.UseResponseCompression();
-
 app.UseRouting();
-app.UseCors("AllowSpecificOrigins");
 app.UseAuthentication();
 app.UseRateLimiter();
 app.UseAuthorization();
+app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("live")
+}).AllowAnonymous();
+app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
+{
+    Predicate = check => check.Tags.Contains("ready")
+}).AllowAnonymous();
 app.MapControllers();
 
 //app.UseEndpoints(endpoints => endpoints.MapControllers());
 
 app.Run();
+
+public partial class Program { }

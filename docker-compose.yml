@@ -11,12 +11,17 @@ services:
     env_file:
       - .env
 
-
     expose:
-      - "8000"
+      - "8080"
+
+    volumes:
+      - shophub-images:/app/wwwroot/images
 
     networks:
       - shophub-network
+
+volumes:
+  shophub-images:
 
 networks:
   shophub-network:

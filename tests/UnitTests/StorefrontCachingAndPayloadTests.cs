@@ -252,20 +252,28 @@ public class StorefrontCachingAndPayloadTests : IDisposable
             _imageHelperMock.Object,
             homeCache);
 
+        var firstContext = new DefaultHttpContext();
+        firstContext.Response.Body = new MemoryStream();
         var controller = new HomeController(homeService, homeCache)
         {
-            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+            ControllerContext = new ControllerContext { HttpContext = firstContext }
         };
 
         var firstResult = await controller.Index("desktop");
-        var ok = Assert.IsType<OkObjectResult>(firstResult);
-        var model = Assert.IsType<HomeIndexDto>(ok.Value);
-
+        Assert.IsType<EmptyResult>(firstResult);
+        Assert.Equal(StatusCodes.Status200OK, firstContext.Response.StatusCode);
+        Assert.Equal("application/json; charset=utf-8", firstContext.Response.ContentType);
+        Assert.Equal("Accept-Encoding", firstContext.Response.Headers.Vary.ToString());
         Assert.Equal("public, max-age=60, stale-while-revalidate=300", controller.Response.Headers.CacheControl.ToString());
         var etag = controller.Response.Headers.ETag.ToString();
         Assert.False(string.IsNullOrWhiteSpace(etag));
 
-        Assert.Single(model.ProductCarousels);
+        firstContext.Response.Body.Position = 0;
+        var json = new StreamReader(firstContext.Response.Body).ReadToEnd();
+        var model = JsonSerializer.Deserialize<HomeIndexDto>(json, WebJsonOptions);
+        Assert.NotNull(model);
+
+        Assert.Single(model!.ProductCarousels);
         var card = Assert.Single(model.ProductCarousels[0].Products);
         Assert.Null(card.ContentBlocks);
         Assert.True(card.HasIntroduction);
@@ -273,7 +281,6 @@ public class StorefrontCachingAndPayloadTests : IDisposable
         Assert.Equal("images/products/laptop_thumb.webp", card.CoverImage);
         Assert.Equal("images/products/laptop_thumb.webp", card.ThumbnailUrl);
 
-        var json = JsonSerializer.Serialize(model, WebJsonOptions);
         Assert.DoesNotContain("imageBase64", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("mobileImageBase64", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("contentBlocks", json, StringComparison.OrdinalIgnoreCase);
@@ -289,13 +296,18 @@ public class StorefrontCachingAndPayloadTests : IDisposable
             Assert.Equal(StatusCodes.Status304NotModified, status.StatusCode);
             Assert.Equal("public, max-age=60, stale-while-revalidate=300", controller.Response.Headers.CacheControl.ToString());
             Assert.Equal(etag, controller.Response.Headers.ETag.ToString());
+            Assert.Equal("Accept-Encoding", controller.Response.Headers.Vary.ToString());
         }
 
         // Mismatch returns 200 OK from cache.
-        controller.ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() };
+        var mismatchContext = new DefaultHttpContext();
+        mismatchContext.Response.Body = new MemoryStream();
+        controller.ControllerContext = new ControllerContext { HttpContext = mismatchContext };
         controller.Request.Headers.IfNoneMatch = "\"stale-etag\"";
         var mismatchResult = await controller.Index("desktop");
-        Assert.IsType<OkObjectResult>(mismatchResult);
+        Assert.IsType<EmptyResult>(mismatchResult);
+        Assert.Equal(StatusCodes.Status200OK, mismatchContext.Response.StatusCode);
+        Assert.True(mismatchContext.Response.Body.Length > 0);
 
         bannerService.Verify(x => x.GetByPlacementAsync(BannerPageCode.HOME_TOP), Times.Once);
     }

@@ -40,6 +40,58 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
             .ToDictionaryAsync(x => x.CategoryId, x => x.Count);
     }
 
+    public async Task<IReadOnlyList<long>> GetTopDiscountedProductIdsAsync(
+        int take,
+        CancellationToken cancellationToken = default)
+    {
+        if (take <= 0)
+        {
+            return Array.Empty<long>();
+        }
+
+        var query = _context.InventoryBatch
+            .AsNoTracking()
+            .Where(b => !b.IsDeleted &&
+                        b.SellingPrice > 0 &&
+                        b.CostPrice > b.SellingPrice &&
+                        b.Product != null &&
+                        !b.Product.IsDeleted &&
+                        b.Product.IsActive);
+
+        if (!_context.Database.IsRelational())
+        {
+            var rows = await query
+                .Select(b => new
+                {
+                    b.ProductId,
+                    Ratio = (b.CostPrice - b.SellingPrice) / b.CostPrice
+                })
+                .ToListAsync(cancellationToken);
+
+            return rows
+                .GroupBy(x => x.ProductId)
+                .Select(g => new { ProductId = g.Key, MaxRatio = g.Max(x => x.Ratio) })
+                .OrderByDescending(x => x.MaxRatio)
+                .ThenByDescending(x => x.ProductId)
+                .Take(take)
+                .Select(x => x.ProductId)
+                .ToList();
+        }
+
+        return await query
+            .GroupBy(b => b.ProductId)
+            .Select(g => new
+            {
+                ProductId = g.Key,
+                MaxDiscountRatio = g.Max(b => (b.CostPrice - b.SellingPrice) / b.CostPrice)
+            })
+            .OrderByDescending(x => x.MaxDiscountRatio)
+            .ThenByDescending(x => x.ProductId)
+            .Take(take)
+            .Select(x => x.ProductId)
+            .ToListAsync(cancellationToken);
+    }
+
     public async Task<IEnumerable<Product>> GetProductsByCategoryAsync(int categoryId)
     {
         return await _context.Products

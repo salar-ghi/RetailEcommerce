@@ -173,7 +173,7 @@ public class ImageHelperTests : IDisposable
     [Fact]
     public async Task SaveBase64Image_ConvertsLargePhotoToSmallerLossyWebp()
     {
-        byte[] sourceJpegBytes = CreateTestJpeg(1200, 600);
+        byte[] sourceJpegBytes = CreateTestJpeg(1200, 400);
 
         var dataUrl = $"data:image/jpeg;base64,{Convert.ToBase64String(sourceJpegBytes)}";
         var relativePath = await _imageHelper.SaveBase64Image(dataUrl, "images/banners", "banner-desktop");
@@ -186,7 +186,7 @@ public class ImageHelperTests : IDisposable
         Assert.NotNull(codec);
         Assert.Equal(SKEncodedImageFormat.Webp, codec!.EncodedFormat);
         Assert.Equal(1200, codec.Info.Width);
-        Assert.Equal(600, codec.Info.Height);
+        Assert.Equal(400, codec.Info.Height);
         Assert.True(
             savedBytes.Length < sourceJpegBytes.Length,
             $"Expected lossy WebP ({savedBytes.Length} bytes) to be smaller than source JPEG ({sourceJpegBytes.Length} bytes).");

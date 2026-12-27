@@ -73,6 +73,12 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.HasIndex(p => new { p.IsDeleted, p.IsActive, p.CategoryId, p.CreatedTime })
                .IsDescending(false, false, false, true);
         builder.HasIndex(p => new { p.IsDeleted, p.IsActive, p.BrandId });
+        builder.HasIndex(p => new { p.IsActive, p.IsDeleted, p.CategoryId, p.CreatedTime, p.Id })
+               .IsDescending(false, false, false, true, true);
+        builder.HasIndex(p => new { p.IsActive, p.IsDeleted, p.Id })
+               .IsDescending(false, false, true);
+        builder.HasIndex(p => new { p.IsActive, p.IsDeleted, p.CreatedTime, p.Id })
+               .IsDescending(false, false, true, true);
     }
 }
 
@@ -112,6 +118,9 @@ public class ProductInventoryBatchConfiguration : IEntityTypeConfiguration<Produ
             .OnDelete(DeleteBehavior.Cascade);
 
         builder.HasIndex(pa => new { pa.ProductId, pa.IsDeleted, pa.EffectiveDate });
+        builder.HasIndex(pa => new { pa.ProductId, pa.IsDeleted, pa.SellingPrice, pa.CostPrice });
+        builder.HasIndex(pa => new { pa.IsDeleted, pa.SellingPrice, pa.CostPrice, pa.ProductId })
+               .HasFilter("[IsDeleted] = 0 AND [SellingPrice] > 0");
     }
 }
 

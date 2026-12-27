@@ -25,6 +25,7 @@ public class BannerConfiguration : IEntityTypeConfiguration<Banner>
             .IsRequired();
 
         builder.HasIndex(x => new { x.IsActive, x.Priority });
+        builder.HasIndex(x => new { x.IsActive, x.IsDeleted });
 
         // Many-to-many
         //builder.HasMany(x => x.Placements)
@@ -75,5 +76,7 @@ public class BannerPlacementMapConfiguration
             .WithMany(x => x.BannerPlacementMaps)
             .HasForeignKey(x => x.PlacementId)
             .OnDelete(DeleteBehavior.Cascade);
+
+        builder.HasIndex(x => new { x.PlacementId, x.BannerId });
     }
 }

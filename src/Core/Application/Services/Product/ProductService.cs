@@ -426,14 +426,15 @@ public class ProductService : IProductService
     public async Task<IReadOnlyList<HomeProductSummaryDto>> GetHomeDiscountedProductsAsync(int take = 10)
     {
         var clampedTake = Math.Clamp(take, 1, MaxHomeSectionTake);
+        var candidateIds = await _unitOfWork.Products.GetTopDiscountedProductIdsAsync(clampedTake * 2);
+        if (candidateIds.Count == 0)
+            return Array.Empty<HomeProductSummaryDto>();
 
-        var rows = await _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
+        var rows = await _unitOfWork.Products.GetAll(product =>
+                !product.IsDeleted &&
+                product.IsActive &&
+                candidateIds.Contains(product.Id))
             .AsNoTracking()
-            .Where(product => product.Batches.Any(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0))
-            .OrderByDescending(product => product.Batches
-                .Where(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
-                .Max(batch => (batch.CostPrice - batch.SellingPrice) / batch.CostPrice))
-            .Take(clampedTake * 2)
             .Select(product => new
             {
                 Id = (int)product.Id,
@@ -550,15 +551,17 @@ public class ProductService : IProductService
     private async Task<IReadOnlyList<ProductCardDto>> GetHomeDiscountedProductCardsInternalAsync(int take, bool includeIntroSummary)
     {
         var clampedTake = Math.Clamp(take, 1, MaxHomeSectionTake);
+        var candidateIds = await _unitOfWork.Products.GetTopDiscountedProductIdsAsync(clampedTake * 2);
+        if (candidateIds.Count == 0)
+        {
+            return Array.Empty<ProductCardDto>();
+        }
 
-        var query = _unitOfWork.Products.GetAll(product => !product.IsDeleted && product.IsActive)
-            .AsNoTracking()
-            .Where(product => product.Batches.Any(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0))
-            .OrderByDescending(product => product.Batches
-                .Where(batch => !batch.IsDeleted && batch.CostPrice > batch.SellingPrice && batch.SellingPrice > 0)
-                .Max(batch => (batch.CostPrice - batch.SellingPrice) / batch.CostPrice))
-            .ThenByDescending(product => product.Id)
-            .Take(clampedTake * 2);
+        var query = _unitOfWork.Products.GetAll(product =>
+                !product.IsDeleted &&
+                product.IsActive &&
+                candidateIds.Contains(product.Id))
+            .AsNoTracking();
 
         var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
             query,

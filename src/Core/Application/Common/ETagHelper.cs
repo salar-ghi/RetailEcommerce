@@ -6,7 +6,7 @@ namespace Application.Common;
 
 public static class ETagHelper
 {
-    private static readonly JsonSerializerOptions ETagJsonOptions = new(JsonSerializerDefaults.Web)
+    public static readonly JsonSerializerOptions SerializerOptions = new(JsonSerializerDefaults.Web)
     {
         DefaultIgnoreCondition = JsonIgnoreCondition.WhenWritingNull,
         Converters = { new JsonStringEnumConverter() }
@@ -14,8 +14,13 @@ public static class ETagHelper
 
     public static string ComputeETag<T>(T payload)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, ETagJsonOptions);
-        var hash = SHA256.HashData(bytes);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(payload, SerializerOptions);
+        return ComputeETagFromBytes(bytes);
+    }
+
+    public static string ComputeETagFromBytes(ReadOnlySpan<byte> utf8Bytes)
+    {
+        var hash = SHA256.HashData(utf8Bytes);
         return $"\"{Convert.ToHexString(hash.AsSpan(0, 16)).ToLowerInvariant()}\"";
     }
 }

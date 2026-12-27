@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261226113000_AddExpiredReservationCompositeIndexes";
+    public override string LastMigrationId => "20261227090000_AddHomeCatalogAndBannerCoveringIndexes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -305,6 +305,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("Id");
 
+                b.HasIndex("IsActive", "IsDeleted");
+
                 b.HasIndex("IsActive", "Priority");
 
                 b.ToTable("Banners");
@@ -383,7 +385,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasKey("BannerId", "PlacementId");
 
-                b.HasIndex("PlacementId");
+                b.HasIndex("PlacementId", "BannerId");
 
                 b.ToTable("BannerPlacementMap");
             });
@@ -3324,10 +3326,19 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasIndex("CategoryId", "Status", "CreatedTime")
                     .IsDescending(false, false, true);
 
+                b.HasIndex("IsActive", "IsDeleted", "Id")
+                    .IsDescending(false, false, true);
+
                 b.HasIndex("IsDeleted", "IsActive", "BrandId");
+
+                b.HasIndex("IsActive", "IsDeleted", "CreatedTime", "Id")
+                    .IsDescending(false, false, true, true);
 
                 b.HasIndex("IsDeleted", "IsActive", "CategoryId", "CreatedTime")
                     .IsDescending(false, false, false, true);
+
+                b.HasIndex("IsActive", "IsDeleted", "CategoryId", "CreatedTime", "Id")
+                    .IsDescending(false, false, false, true, true);
 
                 b.ToTable("Products");
             });
@@ -3682,6 +3693,11 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("ProductId", "IsDeleted", "EffectiveDate");
+
+                b.HasIndex("ProductId", "IsDeleted", "SellingPrice", "CostPrice");
+
+                b.HasIndex("IsDeleted", "SellingPrice", "CostPrice", "ProductId")
+                    .HasFilter("[IsDeleted] = 0 AND [SellingPrice] > 0");
 
                 b.HasIndex("SupplierId");
 
