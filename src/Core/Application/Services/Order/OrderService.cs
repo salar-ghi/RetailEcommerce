@@ -504,21 +504,41 @@ public class OrderService : IOrderService
         }
 
         var ordersQuery = baseQuery;
+        var totalCount = channelCounts.All;
         if (!string.IsNullOrWhiteSpace(query.Channel))
         {
             var normalizedChannel = query.Channel.Trim().Replace("-", "_").ToLowerInvariant();
             if (normalizedChannel is "panel" or "admin" or "admin_manual" or "adminmanual")
             {
                 ordersQuery = ordersQuery.Where(o => o.Source == OrderSource.AdminManual);
+                totalCount = channelCounts.Panel;
             }
             else if (normalizedChannel != "all")
             {
                 var channel = ParseOrderChannelFilter(query.Channel);
                 ordersQuery = ordersQuery.Where(o => o.Channel == channel);
+                totalCount = channel switch
+                {
+                    OrderChannel.Online => channelCounts.Online,
+                    OrderChannel.PhysicalPos => channelCounts.PhysicalPos,
+                    OrderChannel.Phone => channelCounts.Phone,
+                    OrderChannel.Marketplace => channelCounts.Marketplace,
+                    _ => channelCounts.All
+                };
             }
         }
 
-        var totalCount = await ordersQuery.CountAsync(cancellationToken);
+        if (totalCount == 0 || (long)(page - 1) * pageSize >= totalCount)
+        {
+            return new OrderPagedResultDto
+            {
+                Items = Array.Empty<OrderListItemDto>(),
+                TotalCount = totalCount,
+                Page = page,
+                PageSize = pageSize,
+                ChannelCounts = channelCounts
+            };
+        }
 
         var rows = await ordersQuery
             .OrderByDescending(o => o.CreatedTime)

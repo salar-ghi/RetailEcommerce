@@ -138,6 +138,7 @@ public static class DependencyInjection
         services.AddScoped<IBannerService, BannerService>();
         services.AddScoped<IBannerPlacementService, BannerPlacementService>();
         services.AddScoped<IHomeService, HomeService>();
+        services.AddScoped<ISeoService, SeoService>();
 
         services.AddScoped<IProductService, ProductService>();
         services.AddScoped<ProductAttributeService>();

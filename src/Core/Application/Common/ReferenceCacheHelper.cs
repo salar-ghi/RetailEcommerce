@@ -151,14 +151,15 @@ public static class ReferenceCacheHelper
         IRedisCacheService? redisCache,
         int? categoryId = null)
     {
-        var keys = new List<string>(8)
+        var keys = new List<string>(9)
         {
             ReferenceCacheKeys.CategoriesAll,
             ReferenceCacheKeys.CategoriesDetails,
             ReferenceCacheKeys.CategoriesLookup,
             ReferenceCacheKeys.CategoriesWithCounts,
             ReferenceCacheKeys.CategoriesTree,
-            ReferenceCacheKeys.BrandsAll
+            ReferenceCacheKeys.BrandsAll,
+            SeoCacheKeys.SitemapXml
         };
 
         if (categoryId.HasValue)
@@ -168,6 +169,7 @@ public static class ReferenceCacheHelper
 
         await RemoveAsync(memoryCache, redisCache, keys.ToArray());
         await BumpVersionAsync(memoryCache, redisCache, ReferenceCacheKeys.CategoryAttributeDefinitionsVersion);
+        await BumpVersionAsync(memoryCache, redisCache, SeoCacheKeys.RenderVersion);
     }
 
     public static Task InvalidateCategoryProductCountsAsync(

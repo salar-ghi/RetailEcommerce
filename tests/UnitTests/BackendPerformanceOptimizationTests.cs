@@ -1,4 +1,7 @@
 using System.Data.Common;
+using System.Security.Claims;
+using System.Text.Encodings.Web;
+using System.Text.Json;
 using Application.Common;
 using Application.Configuration;
 using Application.DTOs;
@@ -9,14 +12,20 @@ using Application.Services;
 using Domain;
 using Domain.Entities;
 using Domain.Enums;
+using Domain.IRepositories;
 using Infrastructure;
 using Infrastructure.Caching;
 using Infrastructure.Data;
+using Infrastructure.Diagnostics;
 using Infrastructure.Persistence;
 using Infrastructure.Repositories;
 using Mapster;
 using MapsterMapper;
+using Microsoft.AspNetCore.Authentication;
+using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
 using Microsoft.Data.SqlClient;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
@@ -25,8 +34,12 @@ using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Migrations;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
+using Microsoft.Extensions.Options;
 using Moq;
+using Presentation.Controllers;
 using Presentation.Middleware;
 using Xunit;
 
@@ -654,6 +667,455 @@ public class BackendPerformanceOptimizationTests : IDisposable
         Assert.Equal(250, customBuilder.MaxPoolSize);
 
         Assert.Equal("not a valid connection string", DependencyInjection.NormalizeSqlConnectionString("not a valid connection string"));
+    }
+
+    [Fact]
+    public async Task ListOrdersPagedAsync_UsesChannelCounts_SkipsCountQuery_AndShortCircuitsEmptyTabs()
+    {
+        var user = new User
+        {
+            Id = "user-orders-1",
+            FirstName = "Sara",
+            LastName = "Ahmadi",
+            PhoneNumber = "09120000001",
+            Email = "sara@test.local",
+            Username = "sara",
+            PasswordHash = "x",
+            RefreshToken = "",
+            ProfilePictureUrl = ""
+        };
+        var category = new Category { Name = "Cat", Description = "D" };
+        var brand = new Brand { Name = "Brand", Description = "D" };
+        _dbContext.Users.Add(user);
+        _dbContext.Categories.Add(category);
+        _dbContext.Brands.Add(brand);
+        await _dbContext.SaveChangesAsync();
+
+        var product = new Product
+        {
+            Name = "Order Test Item",
+            Description = "Item",
+            CategoryId = category.Id,
+            BrandId = brand.Id,
+            StorageLocationNote = ""
+        };
+        _dbContext.Products.Add(product);
+        await _dbContext.SaveChangesAsync();
+
+        var now = new DateTime(2026, 12, 20, 12, 0, 0, DateTimeKind.Utc);
+        _dbContext.Orders.AddRange(
+            new Order
+            {
+                Id = "ORD-CH-1",
+                CustomerId = user.Id,
+                Status = OrderStatus.Pending,
+                Source = OrderSource.Storefront,
+                Channel = OrderChannel.Online,
+                CreatedTime = now,
+                RowVersion = Array.Empty<byte>(),
+                Items = new List<OrderItem> { new() { ProductId = product.Id, Quantity = 1m, UnitPrice = 100m } }
+            },
+            new Order
+            {
+                Id = "ORD-CH-2",
+                CustomerId = user.Id,
+                Status = OrderStatus.Processing,
+                Source = OrderSource.Storefront,
+                Channel = OrderChannel.PhysicalPos,
+                CreatedTime = now.AddMinutes(1),
+                RowVersion = Array.Empty<byte>(),
+                Items = new List<OrderItem> { new() { ProductId = product.Id, Quantity = 2m, UnitPrice = 50m } }
+            },
+            new Order
+            {
+                Id = "ORD-CH-3",
+                CustomerId = user.Id,
+                Status = OrderStatus.Processing,
+                Source = OrderSource.AdminManual,
+                Channel = OrderChannel.Phone,
+                CreatedTime = now.AddMinutes(2),
+                RowVersion = Array.Empty<byte>(),
+                Items = new List<OrderItem> { new() { ProductId = product.Id, Quantity = 1m, UnitPrice = 200m } }
+            });
+        await _dbContext.SaveChangesAsync();
+        _dbContext.ChangeTracker.Clear();
+
+        var telemetryStore = new DbTelemetryStore();
+        var telemetryOptions = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(_connection)
+            .AddInterceptors(new DbTelemetryInterceptor(telemetryStore))
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .Options;
+
+        await using var meteredDb = new SqliteTestAppDbContext(telemetryOptions);
+        var meteredUow = new UnitOfWork(meteredDb, new Mock<IDistributedCache>().Object);
+        var orderService = new OrderService(
+            meteredUow,
+            new Mock<IBasketService>().Object,
+            _mapper,
+            new Mock<IRedisCacheService>().Object,
+            new Mock<IFinanceService>().Object);
+
+        // 1. Empty tab (marketplace has 0 orders): executes ONLY 1 SQL query (GroupBy counts) and short-circuits rows.
+        var beforeMarketplace = telemetryStore.GetSnapshot().TotalQueriesTracked;
+        var marketplace = await orderService.ListOrdersPagedAsync(new OrderQueryParams
+        {
+            Channel = "marketplace",
+            Page = 1,
+            PageSize = 20
+        });
+        var afterMarketplace = telemetryStore.GetSnapshot().TotalQueriesTracked;
+
+        Assert.Equal(1, afterMarketplace - beforeMarketplace);
+        Assert.Equal(0, marketplace.TotalCount);
+        Assert.Empty(marketplace.Items);
+        Assert.Equal(3, marketplace.ChannelCounts.All);
+        Assert.Equal(1, marketplace.ChannelCounts.Online);
+        Assert.Equal(1, marketplace.ChannelCounts.PhysicalPos);
+        Assert.Equal(1, marketplace.ChannelCounts.Phone);
+        Assert.Equal(0, marketplace.ChannelCounts.Marketplace);
+        Assert.Equal(1, marketplace.ChannelCounts.Panel);
+
+        // 2. Out-of-range page on populated tab: short-circuits after the 1 GroupBy query.
+        var beforeOutOfRange = telemetryStore.GetSnapshot().TotalQueriesTracked;
+        var outOfRange = await orderService.ListOrdersPagedAsync(new OrderQueryParams
+        {
+            Channel = "online",
+            Page = 2,
+            PageSize = 20
+        });
+        var afterOutOfRange = telemetryStore.GetSnapshot().TotalQueriesTracked;
+
+        Assert.Equal(1, afterOutOfRange - beforeOutOfRange);
+        Assert.Equal(1, outOfRange.TotalCount);
+        Assert.Empty(outOfRange.Items);
+
+        // 3. Populated tab (online, physical_pos, phone, panel, all): executes 2 SQL queries (GroupBy + rows; NO CountAsync).
+        var beforeOnline = telemetryStore.GetSnapshot().TotalQueriesTracked;
+        var online = await orderService.ListOrdersPagedAsync(new OrderQueryParams { Channel = "online", Page = 1, PageSize = 20 });
+        var afterOnline = telemetryStore.GetSnapshot().TotalQueriesTracked;
+        Assert.Equal(2, afterOnline - beforeOnline);
+        Assert.Equal(1, online.TotalCount);
+        Assert.Equal("ORD-CH-1", Assert.Single(online.Items).Id);
+
+        var pos = await orderService.ListOrdersPagedAsync(new OrderQueryParams { Channel = "physical_pos", Page = 1, PageSize = 20 });
+        Assert.Equal(1, pos.TotalCount);
+        Assert.Equal("ORD-CH-2", Assert.Single(pos.Items).Id);
+
+        var phone = await orderService.ListOrdersPagedAsync(new OrderQueryParams { Channel = "phone", Page = 1, PageSize = 20 });
+        Assert.Equal(1, phone.TotalCount);
+        Assert.Equal("ORD-CH-3", Assert.Single(phone.Items).Id);
+
+        var panel = await orderService.ListOrdersPagedAsync(new OrderQueryParams { Channel = "panel", Page = 1, PageSize = 20 });
+        Assert.Equal(1, panel.TotalCount);
+        Assert.Equal("ORD-CH-3", Assert.Single(panel.Items).Id);
+
+        var all = await orderService.ListOrdersPagedAsync(new OrderQueryParams { Channel = "all", Page = 1, PageSize = 20 });
+        Assert.Equal(3, all.TotalCount);
+        Assert.Equal(3, all.Items.Count);
+    }
+
+    [Fact]
+    public async Task ExceptionMiddleware_ClientAbortedRequest_Returns499WithoutJsonBody_AndLogsInformation()
+    {
+        var envMock = new Mock<IHostEnvironment>();
+        envMock.SetupGet(e => e.EnvironmentName).Returns(Environments.Development);
+
+        // 1. Aborted request throwing non-OperationCanceledException (e.g., SqlClient cancellation exception)
+        var logs1 = new List<(LogLevel Level, Exception? Exception, string Message)>();
+        var middleware1 = new ExceptionMiddleware(
+            _ => throw new InvalidOperationException("Operation cancelled by user."),
+            new ExceptionCapturingLogger<ExceptionMiddleware>(logs1),
+            envMock.Object);
+
+        using var cts1 = new CancellationTokenSource();
+        cts1.Cancel();
+        var ctx1 = new DefaultHttpContext { RequestAborted = cts1.Token };
+        ctx1.Response.Body = new MemoryStream();
+
+        await middleware1.InvokeAsync(ctx1);
+
+        Assert.Equal(499, ctx1.Response.StatusCode);
+        ctx1.Response.Body.Position = 0;
+        Assert.Empty(await new StreamReader(ctx1.Response.Body).ReadToEndAsync());
+        var entry1 = Assert.Single(logs1);
+        Assert.Equal(LogLevel.Information, entry1.Level);
+        Assert.Null(entry1.Exception);
+
+        // 2. Aborted request throwing OperationCanceledException
+        var logs2 = new List<(LogLevel Level, Exception? Exception, string Message)>();
+        var middleware2 = new ExceptionMiddleware(
+            _ => throw new OperationCanceledException(),
+            new ExceptionCapturingLogger<ExceptionMiddleware>(logs2),
+            envMock.Object);
+
+        using var cts2 = new CancellationTokenSource();
+        cts2.Cancel();
+        var ctx2 = new DefaultHttpContext { RequestAborted = cts2.Token };
+        ctx2.Response.Body = new MemoryStream();
+
+        await middleware2.InvokeAsync(ctx2);
+
+        Assert.Equal(499, ctx2.Response.StatusCode);
+        ctx2.Response.Body.Position = 0;
+        Assert.Empty(await new StreamReader(ctx2.Response.Body).ReadToEndAsync());
+        var entry2 = Assert.Single(logs2);
+        Assert.Equal(LogLevel.Information, entry2.Level);
+        Assert.Null(entry2.Exception);
+
+        // 3. OperationCanceledException even without RequestAborted signalled
+        var logs3 = new List<(LogLevel Level, Exception? Exception, string Message)>();
+        var middleware3 = new ExceptionMiddleware(
+            _ => throw new OperationCanceledException(),
+            new ExceptionCapturingLogger<ExceptionMiddleware>(logs3),
+            envMock.Object);
+        var ctx3 = new DefaultHttpContext();
+        ctx3.Response.Body = new MemoryStream();
+
+        await middleware3.InvokeAsync(ctx3);
+
+        Assert.Equal(499, ctx3.Response.StatusCode);
+        Assert.Equal(LogLevel.Information, Assert.Single(logs3).Level);
+
+        // 4. Downstream TaskCanceledException with TimeoutException (non-aborted) still returns 504
+        var logs4 = new List<(LogLevel Level, Exception? Exception, string Message)>();
+        var middleware4 = new ExceptionMiddleware(
+            _ => throw new TaskCanceledException("Upstream timeout", new TimeoutException()),
+            new ExceptionCapturingLogger<ExceptionMiddleware>(logs4),
+            envMock.Object);
+        var ctx4 = new DefaultHttpContext();
+        ctx4.Response.Body = new MemoryStream();
+
+        await middleware4.InvokeAsync(ctx4);
+
+        Assert.Equal(StatusCodes.Status504GatewayTimeout, ctx4.Response.StatusCode);
+        Assert.Equal(LogLevel.Error, Assert.Single(logs4).Level);
+    }
+
+    [Fact]
+    public async Task OrderController_KestrelEndToEnd_ChannelTabsReturn200WithMinimalQueries_AndRapidSwitchingProducesZero500Errors()
+    {
+        var dbPath = Path.Combine(Path.GetTempPath(), $"orders_kestrel_{Guid.NewGuid():N}.db");
+        try
+        {
+            var seedOptions = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite($"Data Source={dbPath}")
+                .Options;
+            await using (var seedDb = new SqliteTestAppDbContext(seedOptions))
+            {
+                await seedDb.Database.EnsureCreatedAsync();
+                var user = new User
+                {
+                    Id = "kestrel-user-1",
+                    FirstName = "Ali",
+                    LastName = "Rezaei",
+                    PhoneNumber = "09120000099",
+                    Email = "ali@test.local",
+                    Username = "ali",
+                    PasswordHash = "x",
+                    RefreshToken = "",
+                    ProfilePictureUrl = ""
+                };
+                var cat = new Category { Name = "Cat", Description = "D" };
+                var brand = new Brand { Name = "Brand", Description = "D" };
+                seedDb.Users.Add(user);
+                seedDb.Categories.Add(cat);
+                seedDb.Brands.Add(brand);
+                await seedDb.SaveChangesAsync();
+
+                var product = new Product
+                {
+                    Name = "Kestrel Item",
+                    Description = "Desc",
+                    CategoryId = cat.Id,
+                    BrandId = brand.Id,
+                    StorageLocationNote = ""
+                };
+                seedDb.Products.Add(product);
+                await seedDb.SaveChangesAsync();
+
+                seedDb.Orders.Add(new Order
+                {
+                    Id = "ORD-LIVE-1",
+                    CustomerId = user.Id,
+                    Status = OrderStatus.Pending,
+                    Source = OrderSource.Storefront,
+                    Channel = OrderChannel.Online,
+                    CreatedTime = DateTime.UtcNow,
+                    RowVersion = Array.Empty<byte>(),
+                    Items = new List<OrderItem> { new() { ProductId = product.Id, Quantity = 1m, UnitPrice = 250m } }
+                });
+                await seedDb.SaveChangesAsync();
+            }
+
+            var exceptionLogs = new List<(LogLevel Level, Exception? Exception, string Message)>();
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+            {
+                EnvironmentName = Environments.Development
+            });
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Logging.ClearProviders();
+
+            builder.Services.AddMemoryCache();
+            var kestrelDbOptions = new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite($"Data Source={dbPath}")
+                .AddInterceptors(new DbQueryTimingInterceptor())
+                .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+                .Options;
+            builder.Services.AddScoped<AppDbContext>(_ => new SqliteTestAppDbContext(kestrelDbOptions));
+            builder.Services.AddSingleton<IDistributedCache>(new Mock<IDistributedCache>().Object);
+            builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
+            builder.Services.AddSingleton(_mapper);
+            builder.Services.AddSingleton<IRedisCacheService>(new Mock<IRedisCacheService>().Object);
+            builder.Services.AddScoped<IBasketService>(_ => new Mock<IBasketService>().Object);
+            builder.Services.AddScoped<IFinanceService>(_ => new Mock<IFinanceService>().Object);
+            builder.Services.AddScoped<IOrderService, OrderService>();
+            builder.Services.AddScoped<IHomeCacheService>(_ => new Mock<IHomeCacheService>().Object);
+            builder.Services.AddScoped<ICurrentUserService>(_ => new Mock<ICurrentUserService>().Object);
+
+            var userServiceMock = new Mock<IUserService>();
+            userServiceMock
+                .Setup(u => u.TryGetEffectivePermissionsAsync(It.IsAny<string>()))
+                .ReturnsAsync((true, new[] { PermissionCatalog.OrdersRead }));
+            builder.Services.AddScoped<IUserService>(_ => userServiceMock.Object);
+
+            builder.Services.AddSingleton<ILogger<ExceptionMiddleware>>(
+                new ExceptionCapturingLogger<ExceptionMiddleware>(exceptionLogs));
+
+            builder.Services.AddAuthentication("Test")
+                .AddScheme<AuthenticationSchemeOptions, TestOrdersAuthHandler>("Test", _ => { });
+            builder.Services.AddAuthorization();
+            builder.Services.AddRouting(o => o.LowercaseUrls = true);
+            builder.Services
+                .AddControllers()
+                .AddApplicationPart(typeof(OrderController).Assembly)
+                .AddJsonOptions(options =>
+                {
+                    options.JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+                    options.JsonSerializerOptions.Converters.Add(new System.Text.Json.Serialization.JsonStringEnumConverter());
+                });
+
+            await using var app = builder.Build();
+            app.UseDbServerTiming();
+            app.UseGlobalExceptionHandling();
+            app.UseRouting();
+            app.UseAuthentication();
+            app.UseAuthorization();
+            app.MapControllers();
+
+            await app.StartAsync();
+            var baseUrl = app.Urls.First();
+
+            using var http = new HttpClient { BaseAddress = new Uri(baseUrl) };
+
+            // Empty tabs must execute only 1 SQL query (GroupBy counts) and return 200 OK
+            foreach (var emptyTab in new[] { "marketplace", "physical_pos", "phone", "panel" })
+            {
+                using var resp = await http.GetAsync($"/api/Order/admin/orders?channel={emptyTab}&page=1&pageSize=20");
+                Assert.Equal(System.Net.HttpStatusCode.OK, resp.StatusCode);
+                var serverTiming = string.Join(",", resp.Headers.GetValues("Server-Timing"));
+                Assert.Contains("1 queries", serverTiming);
+
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                Assert.Equal(0, doc.RootElement.GetProperty("totalCount").GetInt32());
+                Assert.Equal(0, doc.RootElement.GetProperty("items").GetArrayLength());
+            }
+
+            // Populated tabs execute 2 SQL queries (GroupBy + rows; zero CountAsync)
+            foreach (var populatedQuery in new[] { "?page=1&pageSize=20", "?channel=online&page=1&pageSize=20" })
+            {
+                using var resp = await http.GetAsync($"/api/Order/admin/orders{populatedQuery}");
+                Assert.Equal(System.Net.HttpStatusCode.OK, resp.StatusCode);
+                var serverTiming = string.Join(",", resp.Headers.GetValues("Server-Timing"));
+                Assert.Contains("2 queries", serverTiming);
+
+                using var doc = JsonDocument.Parse(await resp.Content.ReadAsStringAsync());
+                Assert.Equal(1, doc.RootElement.GetProperty("totalCount").GetInt32());
+                Assert.Equal(1, doc.RootElement.GetProperty("items").GetArrayLength());
+            }
+
+            // Rapid tab switching with aborted client requests across all channels must produce zero 500 errors
+            var channels = new[] { "all", "online", "physical_pos", "phone", "marketplace", "panel" };
+            var burstTasks = new List<Task>();
+            for (var i = 0; i < 30; i++)
+            {
+                var ch = channels[i % channels.Length];
+                var url = ch == "all"
+                    ? "/api/Order/admin/orders?page=1&pageSize=20"
+                    : $"/api/Order/admin/orders?channel={ch}&page=1&pageSize=20";
+                var cancelDelayMs = i % 3 == 0 ? 0 : 2;
+                burstTasks.Add(Task.Run(async () =>
+                {
+                    using var cts = new CancellationTokenSource(cancelDelayMs);
+                    try
+                    {
+                        using var res = await http.GetAsync(url, cts.Token);
+                        Assert.NotEqual(System.Net.HttpStatusCode.InternalServerError, res.StatusCode);
+                    }
+                    catch (OperationCanceledException)
+                    {
+                        // Expected client-side cancellation during rapid tab switches
+                    }
+                }));
+            }
+            await Task.WhenAll(burstTasks);
+
+            // Follow-up marketplace query succeeds cleanly
+            using var finalResp = await http.GetAsync("/api/Order/admin/orders?channel=marketplace&page=1&pageSize=20");
+            Assert.Equal(System.Net.HttpStatusCode.OK, finalResp.StatusCode);
+
+            Assert.DoesNotContain(exceptionLogs, entry => entry.Level >= LogLevel.Error);
+            await app.StopAsync();
+        }
+        finally
+        {
+            SqliteConnection.ClearAllPools();
+            foreach (var path in new[] { dbPath, $"{dbPath}-wal", $"{dbPath}-shm" })
+            {
+                if (File.Exists(path))
+                {
+                    try { File.Delete(path); } catch { }
+                }
+            }
+        }
+    }
+
+    private sealed class TestOrdersAuthHandler : AuthenticationHandler<AuthenticationSchemeOptions>
+    {
+        public TestOrdersAuthHandler(
+            IOptionsMonitor<AuthenticationSchemeOptions> options,
+            ILoggerFactory logger,
+            UrlEncoder encoder)
+            : base(options, logger, encoder)
+        {
+        }
+
+        protected override Task<AuthenticateResult> HandleAuthenticateAsync()
+        {
+            var claims = new[]
+            {
+                new Claim(ClaimTypes.NameIdentifier, "kestrel-admin-1"),
+                new Claim("permission", PermissionCatalog.OrdersRead)
+            };
+            var identity = new ClaimsIdentity(claims, Scheme.Name);
+            var principal = new ClaimsPrincipal(identity);
+            return Task.FromResult(AuthenticateResult.Success(new AuthenticationTicket(principal, Scheme.Name)));
+        }
+    }
+
+    private sealed class ExceptionCapturingLogger<T> : ILogger<T>
+    {
+        private readonly List<(LogLevel Level, Exception? Exception, string Message)> _entries;
+
+        public ExceptionCapturingLogger(List<(LogLevel Level, Exception? Exception, string Message)> entries) => _entries = entries;
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception, Func<TState, Exception?, string> formatter)
+        {
+            _entries.Add((logLevel, exception, formatter(state, exception)));
+        }
     }
 
     private static string DescribeDiff(Microsoft.EntityFrameworkCore.Migrations.Operations.MigrationOperation op) => op switch

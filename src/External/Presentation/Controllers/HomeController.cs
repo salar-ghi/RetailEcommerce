@@ -23,6 +23,8 @@ public class HomeController : ControllerBase
     public async Task<IActionResult> Index(
         [FromQuery] string? device = null,
         CancellationToken cancellationToken = default)
+    
+    
     {
         var normalizedDevice = _homeCacheService.NormalizeDevice(device);
 

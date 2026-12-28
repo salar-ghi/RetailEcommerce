@@ -93,17 +93,22 @@ public static class ProductStockHelper
 
         var productKey = GetProductCacheKey(productId);
         var detailKey = GetProductDetailCacheKey(productId);
+        var seoProductKey = SeoCacheKeys.ProductRender(productId);
 
         memoryCache?.Remove(productKey);
         memoryCache?.Remove(detailKey);
         memoryCache?.Remove("global-search:version");
+        memoryCache?.Remove(SeoCacheKeys.SitemapXml);
+        memoryCache?.Remove(seoProductKey);
 
-        if (cacheService == null)
+        if (cacheService != null)
         {
-            return;
+            await cacheService.RemoveCachedDataAsync(productKey);
+            await cacheService.RemoveCachedDataAsync(detailKey);
+            await cacheService.RemoveCachedDataAsync(SeoCacheKeys.SitemapXml);
+            await cacheService.RemoveCachedDataAsync(seoProductKey);
         }
 
-        await cacheService.RemoveCachedDataAsync(productKey);
-        await cacheService.RemoveCachedDataAsync(detailKey);
+        await ReferenceCacheHelper.BumpVersionAsync(memoryCache, cacheService, SeoCacheKeys.RenderVersion);
     }
 }

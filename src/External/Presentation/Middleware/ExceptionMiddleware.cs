@@ -24,13 +24,21 @@ public sealed class ExceptionMiddleware
         {
             await _next(context);
         }
-        catch (OperationCanceledException exception) when (context.RequestAborted.IsCancellationRequested)
+        catch (Exception exception) when (
+            context.RequestAborted.IsCancellationRequested ||
+            (exception is OperationCanceledException && exception.InnerException is not TimeoutException))
         {
-            _logger.LogWarning(exception,
-                "Request was cancelled by the client. TraceId: {TraceId}, Method: {Method}, Path: {Path}",
+            _logger.LogInformation(
+                "Request was cancelled by the client ({ExceptionType}). TraceId: {TraceId}, Method: {Method}, Path: {Path}",
+                exception.GetType().Name,
                 context.TraceIdentifier,
                 context.Request.Method,
                 context.Request.Path);
+
+            if (!context.Response.HasStarted)
+            {
+                context.Response.StatusCode = 499;
+            }
         }
         catch (Exception exception)
         {
