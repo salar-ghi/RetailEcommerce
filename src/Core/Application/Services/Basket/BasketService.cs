@@ -80,15 +80,22 @@ public sealed class BasketService : IBasketService
 
         var product = await _unitOfWork.Products.GetByIdAsync(productId, query => query
             .Include(p => p.Batches)
-            .Include(p => p.Images))
-            ?? throw new KeyNotFoundException($"Product with ID {productId} was not found.");
+            .Include(p => p.Stocks)
+            .Include(p => p.Images));
+
+        if (product is null || product.IsDeleted)
+            throw new KeyNotFoundException($"Product with ID {productId} was not found.");
+
+        var (hasTrackedInventory, availableStock) = ValidateProductAvailableForBasket(product);
+        if (hasTrackedInventory && quantity > availableStock)
+            throw new InvalidOperationException($"موجودی کافی برای این محصول وجود ندارد (حداکثر موجودی قابل سفارش: {availableStock}).");
 
         var unitPrice = ProductPricingCalculator.ResolveDisplayPrice(product);
 
         return await WithBasketLockAsync(ownerId, async () =>
         {
             var now = DateTime.UtcNow;
-            var basket = await _unitOfWork.Baskets.GetByOwnerIdForUpdateAsync(ownerId);
+            var basket = await _unitOfWork.Baskets.GetByOwnerIdForUpdateIncludingDeletedAsync(ownerId);
             if (basket is null)
             {
                 basket = new Basket
@@ -100,6 +107,18 @@ public sealed class BasketService : IBasketService
                 };
                 await _unitOfWork.Baskets.AddAsync(basket);
             }
+            else if (basket.IsDeleted)
+            {
+                basket.IsDeleted = false;
+                basket.ModifiedTime = now;
+                basket.ExpiresAt = now.Add(SqlBasketLifetime);
+                ReactivateOrClearDeletedBasketItems(basket, productId, quantity, unitPrice, now);
+                await _unitOfWork.SaveChangesAsync();
+
+                var reactivatedDto = await LoadHydratedBasketDtoAsync(ownerId);
+                await SetCachedBasketSafeAsync(ownerId, reactivatedDto);
+                return reactivatedDto;
+            }
             else
             {
                 basket.ModifiedTime = now;
@@ -109,18 +128,33 @@ public sealed class BasketService : IBasketService
             var item = basket.Items.FirstOrDefault(existing => existing.ProductId == productId && !existing.IsDeleted);
             if (item is null)
             {
-                basket.Items.Add(new BasketItem
+                var deletedItem = basket.Items.FirstOrDefault(existing => existing.ProductId == productId && existing.IsDeleted);
+                if (deletedItem is not null)
                 {
-                    ProductId = productId,
-                    Quantity = quantity,
-                    UnitPriceSnapshot = unitPrice,
-                    CreatedTime = now,
-                    ModifiedTime = now
-                });
+                    deletedItem.IsDeleted = false;
+                    deletedItem.Quantity = quantity;
+                    deletedItem.UnitPriceSnapshot = unitPrice;
+                    deletedItem.ModifiedTime = now;
+                }
+                else
+                {
+                    basket.Items.Add(new BasketItem
+                    {
+                        ProductId = productId,
+                        Quantity = quantity,
+                        UnitPriceSnapshot = unitPrice,
+                        CreatedTime = now,
+                        ModifiedTime = now
+                    });
+                }
             }
             else
             {
-                item.Quantity += quantity;
+                var nextQuantity = item.Quantity + quantity;
+                if (hasTrackedInventory && nextQuantity > availableStock)
+                    throw new InvalidOperationException($"موجودی کافی برای این محصول وجود ندارد (حداکثر موجودی قابل سفارش: {availableStock}).");
+
+                item.Quantity = nextQuantity;
                 item.UnitPriceSnapshot = unitPrice;
                 item.ModifiedTime = now;
             }
@@ -155,6 +189,17 @@ public sealed class BasketService : IBasketService
             }
             else
             {
+                var product = await _unitOfWork.Products.GetByIdAsync(productId, query => query
+                    .Include(p => p.Batches)
+                    .Include(p => p.Stocks));
+
+                if (product is null || product.IsDeleted)
+                    throw new KeyNotFoundException($"Product with ID {productId} was not found.");
+
+                var (hasTrackedInventory, availableStock) = ValidateProductAvailableForBasket(product);
+                if (hasTrackedInventory && quantity > availableStock)
+                    throw new InvalidOperationException($"موجودی کافی برای این محصول وجود ندارد (حداکثر موجودی قابل سفارش: {availableStock}).");
+
                 item.Quantity = quantity;
                 item.ModifiedTime = now;
             }
@@ -248,7 +293,7 @@ public sealed class BasketService : IBasketService
                 var guestItems = guestBasket.Items.Where(item => !item.IsDeleted && item.Quantity > 0).ToList();
                 if (guestItems.Count > 0)
                 {
-                    var userBasket = await _unitOfWork.Baskets.GetByOwnerIdForUpdateAsync(userId);
+                    var userBasket = await _unitOfWork.Baskets.GetByOwnerIdForUpdateIncludingDeletedAsync(userId);
                     if (userBasket is null)
                     {
                         userBasket = new Basket
@@ -262,6 +307,16 @@ public sealed class BasketService : IBasketService
                     }
                     else
                     {
+                        if (userBasket.IsDeleted)
+                        {
+                            userBasket.IsDeleted = false;
+                            foreach (var staleItem in userBasket.Items)
+                            {
+                                staleItem.IsDeleted = true;
+                                staleItem.ModifiedTime = now;
+                            }
+                        }
+
                         userBasket.ModifiedTime = now;
                         userBasket.ExpiresAt = now.Add(SqlBasketLifetime);
                     }
@@ -273,14 +328,26 @@ public sealed class BasketService : IBasketService
 
                         if (existing is null)
                         {
-                            userBasket.Items.Add(new BasketItem
+                            var deletedExisting = userBasket.Items
+                                .FirstOrDefault(item => item.ProductId == guestItem.ProductId && item.IsDeleted);
+                            if (deletedExisting is not null)
                             {
-                                ProductId = guestItem.ProductId,
-                                Quantity = guestItem.Quantity,
-                                UnitPriceSnapshot = guestItem.UnitPriceSnapshot,
-                                CreatedTime = now,
-                                ModifiedTime = now
-                            });
+                                deletedExisting.IsDeleted = false;
+                                deletedExisting.Quantity = guestItem.Quantity;
+                                deletedExisting.UnitPriceSnapshot = guestItem.UnitPriceSnapshot;
+                                deletedExisting.ModifiedTime = now;
+                            }
+                            else
+                            {
+                                userBasket.Items.Add(new BasketItem
+                                {
+                                    ProductId = guestItem.ProductId,
+                                    Quantity = guestItem.Quantity,
+                                    UnitPriceSnapshot = guestItem.UnitPriceSnapshot,
+                                    CreatedTime = now,
+                                    ModifiedTime = now
+                                });
+                            }
                         }
                         else
                         {
@@ -440,6 +507,68 @@ public sealed class BasketService : IBasketService
         }
 
         return updated;
+    }
+
+    private static void ReactivateOrClearDeletedBasketItems(
+        Basket basket,
+        long productId,
+        int quantity,
+        decimal unitPrice,
+        DateTime now)
+    {
+        BasketItem? reactivatedItem = null;
+        foreach (var existing in basket.Items)
+        {
+            if (existing.ProductId == productId && reactivatedItem is null)
+            {
+                existing.IsDeleted = false;
+                existing.Quantity = quantity;
+                existing.UnitPriceSnapshot = unitPrice;
+                existing.ModifiedTime = now;
+                reactivatedItem = existing;
+            }
+            else if (!existing.IsDeleted)
+            {
+                existing.IsDeleted = true;
+                existing.ModifiedTime = now;
+            }
+        }
+
+        if (reactivatedItem is null)
+        {
+            basket.Items.Add(new BasketItem
+            {
+                ProductId = productId,
+                Quantity = quantity,
+                UnitPriceSnapshot = unitPrice,
+                CreatedTime = now,
+                ModifiedTime = now
+            });
+        }
+    }
+
+    private static (bool HasTrackedInventory, int AvailableStock) ValidateProductAvailableForBasket(Product product)
+    {
+        if (!product.IsActive || product.Status == ProductStatus.Inactive)
+            throw new InvalidOperationException("این محصول در حال حاضر غیرفعال است و امکان افزودن به سبد خرید وجود ندارد.");
+
+        if (product.Availability is ProductAvailability.Unavailable
+            or ProductAvailability.Discontinued
+            or ProductAvailability.OutOfStock
+            or ProductAvailability.Draft)
+        {
+            throw new InvalidOperationException("این محصول در حال حاضر موجود نیست.");
+        }
+
+        var hasTrackedInventory =
+            (product.Stocks?.Any(st => !st.IsDeleted) ?? false) ||
+            (product.Batches?.Any(b => !b.IsDeleted && b.Quantity > 0) ?? false);
+
+        var availableStock = ProductStockHelper.ResolveStockQuantity(product.Stocks, product.Batches);
+        if (hasTrackedInventory && availableStock <= 0)
+            throw new InvalidOperationException("موجودی این محصول به اتمام رسیده است.");
+
+        return (hasTrackedInventory, availableStock);
     }
 
     private static void ValidateOwnerId(string ownerId)

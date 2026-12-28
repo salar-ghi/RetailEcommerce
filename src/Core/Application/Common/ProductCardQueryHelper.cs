@@ -47,7 +47,7 @@ public static class ProductCardQueryHelper
     private static readonly ConcurrentDictionary<Type, FieldInfo?> QueryCompilerFieldCache = new();
     private static readonly ConcurrentDictionary<Type, FieldInfo?> DatabaseFieldCache = new();
 
-    private static bool IsInMemoryQueryProvider<T>(IQueryable<T> query)
+    internal static bool IsInMemoryQueryProvider<T>(IQueryable<T> query)
     {
         if (query is EnumerableQuery)
         {
@@ -354,6 +354,8 @@ public static class ProductCardQueryHelper
                     .Select(i => i.ImageUrl)
                     .FirstOrDefault(),
                 p.PricingStrategy,
+                p.WarrantyName,
+                p.WarrantyDurationMonths,
                 Batches = p.Batches
                     .Where(b => !b.IsDeleted)
                     .Select(b => new ProductBatchPriceSnapshot(
@@ -458,6 +460,9 @@ public static class ProductCardQueryHelper
                 DiscountPrice = discountPrice,
                 DiscountPercentage = discountPercentage,
                 PricingStrategy = normalizedStrategy,
+                WarrantyName = row.WarrantyName,
+                WarrantyDurationMonths = row.WarrantyDurationMonths,
+                WarrantyLabel = ProductWarrantyHelper.BuildWarrantyLabel(row.WarrantyName, row.WarrantyDurationMonths),
                 Rating = Math.Round(row.Rating, 2, MidpointRounding.AwayFromZero),
                 ReviewCount = row.ReviewCount,
                 StockQuantity = row.StockQuantity,
@@ -504,6 +509,8 @@ public static class ProductCardQueryHelper
                     .Select(i => i.ImageUrl)
                     .FirstOrDefault(),
                 p.PricingStrategy,
+                p.WarrantyName,
+                p.WarrantyDurationMonths,
                 FifoBatch = p.Batches
                     .Where(b => !b.IsDeleted)
                     .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
@@ -655,6 +662,9 @@ public static class ProductCardQueryHelper
                 DiscountPrice = discountPrice,
                 DiscountPercentage = discountPercentage,
                 PricingStrategy = normalizedStrategy,
+                WarrantyName = row.WarrantyName,
+                WarrantyDurationMonths = row.WarrantyDurationMonths,
+                WarrantyLabel = ProductWarrantyHelper.BuildWarrantyLabel(row.WarrantyName, row.WarrantyDurationMonths),
                 Rating = Math.Round(row.Rating, 2, MidpointRounding.AwayFromZero),
                 ReviewCount = row.ReviewCount,
                 StockQuantity = row.StockQuantity,

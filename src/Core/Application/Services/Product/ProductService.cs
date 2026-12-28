@@ -1,11 +1,17 @@
 using Domain.Models;
 using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Application.Services;
 
 public class ProductService : IProductService
 {
     private const int MaxHomeSectionTake = 20;
+    private const int MaxGlobalSearchLimit = 24;
+    private const int GlobalSearchCategoryLimit = 5;
+    private const int GlobalSearchBannerLimit = 3;
+    private const string GlobalSearchVersionKey = "global-search:version";
+    private static readonly TimeSpan GlobalSearchCacheTtl = TimeSpan.FromSeconds(30);
 
     private readonly IMapper _mapper;
     private readonly IUnitOfWork _unitOfWork;
@@ -13,6 +19,7 @@ public class ProductService : IProductService
     private readonly IHomeCacheService? _homeCacheService;
     private readonly IRedisCacheService? _cacheService;
     private readonly IMemoryCache? _memoryCache;
+    private readonly IServiceScopeFactory? _scopeFactory;
 
     public ProductService(
         IUnitOfWork unitOfWork,
@@ -20,7 +27,8 @@ public class ProductService : IProductService
         IImageHelper imageHelper,
         IHomeCacheService? homeCacheService = null,
         IRedisCacheService? cacheService = null,
-        IMemoryCache? memoryCache = null)
+        IMemoryCache? memoryCache = null,
+        IServiceScopeFactory? scopeFactory = null)
     {
         _unitOfWork = unitOfWork;
         _mapper = mapper;
@@ -28,6 +36,7 @@ public class ProductService : IProductService
         _homeCacheService = homeCacheService;
         _cacheService = cacheService;
         _memoryCache = memoryCache;
+        _scopeFactory = scopeFactory;
     }
 
     public async Task<IEnumerable<ProductDto>> GetAllProductsAsync()
@@ -388,6 +397,8 @@ public class ProductService : IProductService
                     .Select(image => image.ImageUrl)
                     .FirstOrDefault(),
                 product.PricingStrategy,
+                product.WarrantyName,
+                product.WarrantyDurationMonths,
                 Prices = product.Batches
                     .Where(batch => !batch.IsDeleted)
                     .Select(batch => new HomeProductBatchPriceDto(
@@ -419,7 +430,10 @@ public class ProductService : IProductService
                 PricingStrategy: ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy),
                 Prices: row.Prices,
                 IntroSummary: ProductContentBlockHelper.BuildIntroSummaryFromTexts(row.IntroTexts, row.Description),
-                HasIntroduction: row.HasIntroduction))
+                HasIntroduction: row.HasIntroduction,
+                WarrantyName: row.WarrantyName,
+                WarrantyDurationMonths: row.WarrantyDurationMonths,
+                WarrantyLabel: ProductWarrantyHelper.BuildWarrantyLabel(row.WarrantyName, row.WarrantyDurationMonths)))
             .ToList();
     }
 
@@ -447,6 +461,8 @@ public class ProductService : IProductService
                     .Select(image => image.ImageUrl)
                     .FirstOrDefault(),
                 product.PricingStrategy,
+                product.WarrantyName,
+                product.WarrantyDurationMonths,
                 Prices = product.Batches
                     .Where(batch => !batch.IsDeleted)
                     .Select(batch => new HomeProductBatchPriceDto(
@@ -478,7 +494,10 @@ public class ProductService : IProductService
                 PricingStrategy: ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy),
                 Prices: row.Prices,
                 IntroSummary: ProductContentBlockHelper.BuildIntroSummaryFromTexts(row.IntroTexts, row.Description),
-                HasIntroduction: row.HasIntroduction))
+                HasIntroduction: row.HasIntroduction,
+                WarrantyName: row.WarrantyName,
+                WarrantyDurationMonths: row.WarrantyDurationMonths,
+                WarrantyLabel: ProductWarrantyHelper.BuildWarrantyLabel(row.WarrantyName, row.WarrantyDurationMonths)))
             .Where(summary => ProductPricingCalculator.ResolveDiscount(summary.PricingStrategy, summary.Prices) is not null)
             .OrderByDescending(summary => ProductPricingCalculator.ResolveDiscount(summary.PricingStrategy, summary.Prices)!.Percentage)
             .Take(clampedTake)
@@ -621,6 +640,7 @@ public class ProductService : IProductService
         await _unitOfWork.SaveChangesAsync();
         await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
         await ReferenceCacheHelper.InvalidateCategoryProductCountsAsync(_memoryCache, _cacheService);
+        _memoryCache?.Remove(GlobalSearchVersionKey);
 
         var productDto = _mapper.Map<ProductDto>(product);
         NormalizeProductMediaPaths(productDto);
@@ -673,6 +693,7 @@ public class ProductService : IProductService
         await _unitOfWork.SaveChangesAsync();
         await ProductStockHelper.InvalidateProductCachesAsync(product.Id, _homeCacheService, _cacheService, _memoryCache);
         await ReferenceCacheHelper.InvalidateCategoryProductCountsAsync(_memoryCache, _cacheService);
+        _memoryCache?.Remove(GlobalSearchVersionKey);
 
         var refreshed = await _unitOfWork.Products.GetProductDetailsByIdAsync(id) ?? product;
         var productDto = _mapper.Map<ProductDto>(refreshed);
@@ -698,6 +719,367 @@ public class ProductService : IProductService
         var products = await _unitOfWork.Products.SearchProductsAsync(searchTerm);
         return NormalizeProductsMediaPaths(_mapper.Map<IEnumerable<ProductDto>>(products));
     }
+
+    public async Task<GlobalSearchResponseDto> GlobalSearchAsync(
+        string? query,
+        int limit = 8,
+        CancellationToken cancellationToken = default)
+    {
+        var clampedLimit = Math.Clamp(limit, 1, MaxGlobalSearchLimit);
+        var trimmed = query?.Trim() ?? string.Empty;
+        if (string.IsNullOrWhiteSpace(trimmed))
+        {
+            return new GlobalSearchResponseDto
+            {
+                Query = string.Empty
+            };
+        }
+
+        var normalizedDigits = TextNormalizationHelper.NormalizeDigits(trimmed);
+        var normalizedAlt = TextNormalizationHelper.NormalizePersianLetters(normalizedDigits);
+        var normalizedCacheTerm = string.Join(
+                ' ',
+                normalizedAlt.Split(' ', StringSplitOptions.RemoveEmptyEntries))
+            .ToLowerInvariant();
+
+        var cacheKey = BuildGlobalSearchCacheKey(clampedLimit, normalizedCacheTerm);
+        if (_memoryCache != null &&
+            cacheKey != null &&
+            _memoryCache.TryGetValue<GlobalSearchResponseDto>(cacheKey, out var cached) &&
+            cached is not null)
+        {
+            return cached;
+        }
+
+        var (products, totalProducts, categories, banners) = await ExecuteGlobalSearchQueriesAsync(
+            trimmed,
+            normalizedAlt,
+            clampedLimit,
+            cancellationToken);
+
+        var response = new GlobalSearchResponseDto
+        {
+            Query = trimmed,
+            Products = products,
+            Categories = categories,
+            Banners = banners,
+            TotalProducts = totalProducts
+        };
+
+        if (_memoryCache != null && cacheKey != null)
+        {
+            _memoryCache.Set(cacheKey, response, GlobalSearchCacheTtl);
+        }
+
+        return response;
+    }
+
+    private string? BuildGlobalSearchCacheKey(int limit, string normalizedQuery)
+    {
+        if (_memoryCache == null)
+        {
+            return null;
+        }
+
+        var version = _memoryCache.GetOrCreate(GlobalSearchVersionKey, static entry =>
+        {
+            entry.AbsoluteExpirationRelativeToNow = TimeSpan.FromHours(1);
+            return Guid.NewGuid().ToString("N")[..8];
+        });
+
+        return $"global-search:{version}:{limit}:{normalizedQuery}";
+    }
+
+    private async Task<(
+        IReadOnlyList<ProductCardDto> Products,
+        int TotalProducts,
+        IReadOnlyList<GlobalSearchCategoryDto> Categories,
+        IReadOnlyList<GlobalSearchBannerDto> Banners)> ExecuteGlobalSearchQueriesAsync(
+        string term,
+        string altTerm,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var canRunParallel = CanRunParallelScopes();
+        if (canRunParallel && _scopeFactory != null)
+        {
+            var productsTask = RunInScopeAsync(
+                sp => SearchProductsForGlobalAsync(
+                    sp.GetRequiredService<IUnitOfWork>(),
+                    term,
+                    altTerm,
+                    limit,
+                    cancellationToken));
+            var categoriesTask = RunInScopeAsync(
+                sp => SearchCategoriesForGlobalAsync(
+                    sp.GetRequiredService<IUnitOfWork>(),
+                    term,
+                    altTerm,
+                    cancellationToken));
+            var bannersTask = RunInScopeAsync(
+                sp => SearchBannersForGlobalAsync(
+                    sp.GetRequiredService<IUnitOfWork>(),
+                    term,
+                    altTerm,
+                    cancellationToken));
+
+            await Task.WhenAll(productsTask, categoriesTask, bannersTask);
+            var (prods, total) = await productsTask;
+            return (prods, total, await categoriesTask, await bannersTask);
+        }
+
+        var (products, totalProducts) = await SearchProductsForGlobalAsync(_unitOfWork, term, altTerm, limit, cancellationToken);
+        var categories = await SearchCategoriesForGlobalAsync(_unitOfWork, term, altTerm, cancellationToken);
+        var banners = await SearchBannersForGlobalAsync(_unitOfWork, term, altTerm, cancellationToken);
+        return (products, totalProducts, categories, banners);
+    }
+
+    private bool CanRunParallelScopes()
+    {
+        return _scopeFactory != null && _unitOfWork.SupportsConcurrentScopes;
+    }
+
+    private async Task<T> RunInScopeAsync<T>(Func<IServiceProvider, Task<T>> action)
+    {
+        using var scope = _scopeFactory!.CreateScope();
+        return await action(scope.ServiceProvider);
+    }
+
+    private async Task<(IReadOnlyList<ProductCardDto> Products, int TotalProducts)> SearchProductsForGlobalAsync(
+        IUnitOfWork uow,
+        string term,
+        string altTerm,
+        int limit,
+        CancellationToken cancellationToken)
+    {
+        var baseQuery = uow.Products.GetAll(p => !p.IsDeleted && p.IsActive).AsNoTracking();
+        var isInMemory = ProductCardQueryHelper.IsInMemoryQueryProvider(baseQuery);
+
+        IQueryable<Product> filteredQuery;
+        if (isInMemory)
+        {
+            filteredQuery = baseQuery.Where(p =>
+                MatchesInMemoryProduct(p, term) ||
+                (!string.Equals(altTerm, term, StringComparison.Ordinal) && MatchesInMemoryProduct(p, altTerm)));
+        }
+        else if (!string.Equals(altTerm, term, StringComparison.Ordinal))
+        {
+            filteredQuery = baseQuery.Where(p =>
+                (p.Name != null && (p.Name.Contains(term) || p.Name.Contains(altTerm))) ||
+                (p.Brand != null && !p.Brand.IsDeleted && p.Brand.Name != null && (p.Brand.Name.Contains(term) || p.Brand.Name.Contains(altTerm))) ||
+                (p.Category != null && !p.Category.IsDeleted && p.Category.Name != null && (p.Category.Name.Contains(term) || p.Category.Name.Contains(altTerm))) ||
+                (p.WarrantyName != null && (p.WarrantyName.Contains(term) || p.WarrantyName.Contains(altTerm))) ||
+                p.Tags.Any(pt => !pt.IsDeleted && pt.Tag != null && !pt.Tag.IsDeleted && pt.Tag.Name != null && (pt.Tag.Name.Contains(term) || pt.Tag.Name.Contains(altTerm))) ||
+                p.AttributeValues.Any(av => !av.IsDeleted && (
+                    (av.StringValue != null && (av.StringValue.Contains(term) || av.StringValue.Contains(altTerm))) ||
+                    (av.AttributeOption != null && !av.AttributeOption.IsDeleted && (
+                        (av.AttributeOption.Label != null && (av.AttributeOption.Label.Contains(term) || av.AttributeOption.Label.Contains(altTerm))) ||
+                        (av.AttributeOption.Value != null && (av.AttributeOption.Value.Contains(term) || av.AttributeOption.Value.Contains(altTerm))))))));
+        }
+        else
+        {
+            filteredQuery = baseQuery.Where(p =>
+                (p.Name != null && p.Name.Contains(term)) ||
+                (p.Brand != null && !p.Brand.IsDeleted && p.Brand.Name != null && p.Brand.Name.Contains(term)) ||
+                (p.Category != null && !p.Category.IsDeleted && p.Category.Name != null && p.Category.Name.Contains(term)) ||
+                (p.WarrantyName != null && p.WarrantyName.Contains(term)) ||
+                p.Tags.Any(pt => !pt.IsDeleted && pt.Tag != null && !pt.Tag.IsDeleted && pt.Tag.Name != null && pt.Tag.Name.Contains(term)) ||
+                p.AttributeValues.Any(av => !av.IsDeleted && (
+                    (av.StringValue != null && av.StringValue.Contains(term)) ||
+                    (av.AttributeOption != null && !av.AttributeOption.IsDeleted && (
+                        (av.AttributeOption.Label != null && av.AttributeOption.Label.Contains(term)) ||
+                        (av.AttributeOption.Value != null && av.AttributeOption.Value.Contains(term)))))));
+        }
+
+        var totalProducts = await filteredQuery.CountAsync(cancellationToken);
+        if (totalProducts == 0)
+        {
+            return (Array.Empty<ProductCardDto>(), 0);
+        }
+
+        var orderedQuery = isInMemory
+            ? filteredQuery
+                .OrderByDescending(p => p.Name != null && p.Name.StartsWith(term, StringComparison.OrdinalIgnoreCase) ? 1 : 0)
+                .ThenByDescending(p => p.CreatedTime)
+                .ThenByDescending(p => p.Id)
+            : filteredQuery
+                .OrderByDescending(p => p.Name != null && p.Name.StartsWith(term) ? 1 : 0)
+                .ThenByDescending(p => p.CreatedTime)
+                .ThenByDescending(p => p.Id);
+
+        var cards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            orderedQuery.Take(limit),
+            _imageHelper,
+            includeContentBlocks: false,
+            includeIntroSummary: false);
+
+        foreach (var card in cards)
+        {
+            card.ContentBlocks = null;
+            card.ThumbnailUrl ??= card.CoverImage;
+        }
+
+        return (cards, totalProducts);
+    }
+
+    private static bool MatchesInMemoryProduct(Product p, string term) =>
+        (p.Name != null && p.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+        (p.Brand != null && !p.Brand.IsDeleted && p.Brand.Name != null && p.Brand.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+        (p.Category != null && !p.Category.IsDeleted && p.Category.Name != null && p.Category.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+        (p.WarrantyName != null && p.WarrantyName.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+        (p.Tags != null && p.Tags.Any(pt => !pt.IsDeleted && pt.Tag != null && !pt.Tag.IsDeleted && pt.Tag.Name != null && pt.Tag.Name.Contains(term, StringComparison.OrdinalIgnoreCase))) ||
+        (p.AttributeValues != null && p.AttributeValues.Any(av => !av.IsDeleted && (
+            (av.StringValue != null && av.StringValue.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+            (av.AttributeOption != null && !av.AttributeOption.IsDeleted && (
+                (av.AttributeOption.Label != null && av.AttributeOption.Label.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+                (av.AttributeOption.Value != null && av.AttributeOption.Value.Contains(term, StringComparison.OrdinalIgnoreCase)))))));
+
+    private async Task<IReadOnlyList<GlobalSearchCategoryDto>> SearchCategoriesForGlobalAsync(
+        IUnitOfWork uow,
+        string term,
+        string altTerm,
+        CancellationToken cancellationToken)
+    {
+        var allCategories = await uow.Categories.GetAll(c => !c.IsDeleted)
+            .AsNoTracking()
+            .Select(c => new CategoryLookupItem(
+                c.Id,
+                c.Name,
+                c.Description,
+                c.ParentId,
+                c.ImageUrl,
+                c.CreatedTime))
+            .ToListAsync(cancellationToken);
+
+        if (allCategories.Count == 0)
+        {
+            return Array.Empty<GlobalSearchCategoryDto>();
+        }
+
+        var termSlug = CategorySlugResolver.ToSlug(altTerm);
+        var (resolvedMatch, _) = CategorySlugResolver.Resolve(allCategories, altTerm);
+
+        var matches = new List<(int Score, GlobalSearchCategoryDto Dto)>();
+        foreach (var cat in allCategories)
+        {
+            if (string.IsNullOrWhiteSpace(cat.Name))
+            {
+                continue;
+            }
+
+            var slug = CategorySlugResolver.ToSlug(cat.Name);
+            var normalizedCatName = TextNormalizationHelper.NormalizePersianLetters(cat.Name);
+
+            var exactName = string.Equals(cat.Name.Trim(), term, StringComparison.OrdinalIgnoreCase) ||
+                            string.Equals(normalizedCatName, altTerm, StringComparison.OrdinalIgnoreCase);
+            var prefixName = cat.Name.StartsWith(term, StringComparison.OrdinalIgnoreCase) ||
+                             normalizedCatName.StartsWith(altTerm, StringComparison.OrdinalIgnoreCase);
+            var containsName = cat.Name.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                               normalizedCatName.Contains(altTerm, StringComparison.OrdinalIgnoreCase);
+            var containsSlug = !string.IsNullOrEmpty(slug) &&
+                               (slug.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+                                (!string.IsNullOrEmpty(termSlug) && slug.Contains(termSlug, StringComparison.OrdinalIgnoreCase)));
+            var isResolvedMatch = resolvedMatch != null && resolvedMatch.Id == cat.Id;
+
+            if (!containsName && !containsSlug && !isResolvedMatch)
+            {
+                continue;
+            }
+
+            var score = exactName ? 4 : prefixName ? 3 : (containsName || containsSlug) ? 2 : 1;
+            var normalizedImage = ProductCardQueryHelper.NormalizeStoredPath(cat.ImageUrl, _imageHelper);
+            var thumb = string.IsNullOrWhiteSpace(normalizedImage)
+                ? null
+                : _imageHelper.GetThumbnailUrl(normalizedImage) ?? normalizedImage;
+
+            matches.Add((score, new GlobalSearchCategoryDto
+            {
+                Id = cat.Id,
+                Name = cat.Name,
+                Slug = slug,
+                Image = normalizedImage,
+                ThumbnailUrl = thumb,
+                ParentId = cat.ParentId
+            }));
+        }
+
+        return matches
+            .OrderByDescending(m => m.Score)
+            .ThenBy(m => m.Dto.Id)
+            .Take(GlobalSearchCategoryLimit)
+            .Select(m => m.Dto)
+            .ToList();
+    }
+
+    private async Task<IReadOnlyList<GlobalSearchBannerDto>> SearchBannersForGlobalAsync(
+        IUnitOfWork uow,
+        string term,
+        string altTerm,
+        CancellationToken cancellationToken)
+    {
+        var now = DateTime.UtcNow;
+        var baseQuery = uow.Banners.GetAll(b =>
+                !b.IsDeleted &&
+                b.IsActive &&
+                (b.StartDate == null || b.StartDate <= now) &&
+                (b.EndDate == null || b.EndDate >= now))
+            .AsNoTracking();
+
+        var isInMemory = ProductCardQueryHelper.IsInMemoryQueryProvider(baseQuery);
+        IQueryable<Banner> filteredQuery;
+
+        if (isInMemory)
+        {
+            filteredQuery = baseQuery.Where(b =>
+                MatchesInMemoryBanner(b, term) ||
+                (!string.Equals(altTerm, term, StringComparison.Ordinal) && MatchesInMemoryBanner(b, altTerm)));
+        }
+        else if (!string.Equals(altTerm, term, StringComparison.Ordinal))
+        {
+            filteredQuery = baseQuery.Where(b =>
+                (b.Name != null && (b.Name.Contains(term) || b.Name.Contains(altTerm))) ||
+                (b.Description != null && (b.Description.Contains(term) || b.Description.Contains(altTerm))) ||
+                (b.Link != null && (b.Link.Contains(term) || b.Link.Contains(altTerm))));
+        }
+        else
+        {
+            filteredQuery = baseQuery.Where(b =>
+                (b.Name != null && b.Name.Contains(term)) ||
+                (b.Description != null && b.Description.Contains(term)) ||
+                (b.Link != null && b.Link.Contains(term)));
+        }
+
+        var rows = await filteredQuery
+            .OrderByDescending(b => b.Priority)
+            .ThenByDescending(b => b.CreatedTime)
+            .ThenByDescending(b => b.Id)
+            .Take(GlobalSearchBannerLimit)
+            .Select(b => new
+            {
+                b.Id,
+                b.Name,
+                b.Description,
+                b.Link,
+                b.ImageUrl,
+                b.MobileImageUrl
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows.Select(b => new GlobalSearchBannerDto
+        {
+            Id = b.Id,
+            Title = b.Name ?? string.Empty,
+            Description = b.Description,
+            Link = string.IsNullOrWhiteSpace(b.Link) ? "/" : b.Link,
+            ImageUrl = ProductCardQueryHelper.NormalizeStoredPath(b.ImageUrl, _imageHelper),
+            MobileImageUrl = ProductCardQueryHelper.NormalizeStoredPath(b.MobileImageUrl, _imageHelper)
+        }).ToList();
+    }
+
+    private static bool MatchesInMemoryBanner(Banner b, string term) =>
+        (b.Name != null && b.Name.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+        (b.Description != null && b.Description.Contains(term, StringComparison.OrdinalIgnoreCase)) ||
+        (b.Link != null && b.Link.Contains(term, StringComparison.OrdinalIgnoreCase));
 
     public async Task<IReadOnlyList<ProductCardDto>> SearchProductsByNameAsync(string name, int page = 1, int pageSize = 24)
     {
@@ -999,6 +1381,9 @@ public class ProductService : IProductService
                 .ToList(),
             Tags = detail.Tags.ToList(),
             PricingStrategy = normalizedStrategy,
+            WarrantyName = detail.WarrantyName,
+            WarrantyDurationMonths = detail.WarrantyDurationMonths,
+            WarrantyLabel = ProductWarrantyHelper.BuildWarrantyLabel(detail.WarrantyName, detail.WarrantyDurationMonths),
             HasExpirationDate = detail.HasExpirationDate,
             SalesUnit = string.IsNullOrWhiteSpace(detail.SalesUnitMode)
                 ? null
@@ -1249,6 +1634,13 @@ public class ProductService : IProductService
         product.IsActive = !string.Equals(dto.Status, "inactive", StringComparison.OrdinalIgnoreCase);
         product.HasExpirationDate = dto.HasExpirationDate;
         product.PricingStrategy = ProductPricingCalculator.NormalizeStrategy(dto.PricingStrategy ?? product.PricingStrategy);
+        var warrantyName = string.IsNullOrWhiteSpace(dto.WarrantyName) ? null : dto.WarrantyName.Trim();
+        if (warrantyName is { Length: > 200 })
+            throw new ArgumentException("نام گارانتی نباید بیشتر از ۲۰۰ کاراکتر باشد.", nameof(dto.WarrantyName));
+        if (dto.WarrantyDurationMonths is < 0)
+            throw new ArgumentException("مدت گارانتی نمی‌تواند منفی باشد.", nameof(dto.WarrantyDurationMonths));
+        product.WarrantyName = warrantyName;
+        product.WarrantyDurationMonths = dto.WarrantyDurationMonths is > 0 ? dto.WarrantyDurationMonths : null;
         product.SalesUnitMode = dto.SalesUnit?.Mode;
         product.SalesUnitWeightUnit = dto.SalesUnit?.WeightUnit;
         product.SalesUnitPricePerWeightUnit = dto.SalesUnit?.PricePerWeightUnit;

@@ -219,7 +219,8 @@ public class OrderService : IOrderService
             Order = orderDto,
             PaymentUrl = paymentUrl,
             Authority = authority,
-            ExpiresAt = expiresAt
+            ExpiresAt = expiresAt,
+            IsShippingFreightCollect = ShippingCalculator.IsFreightCollect(request.ShippingMethod)
         };
     }
 

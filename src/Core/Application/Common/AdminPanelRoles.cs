@@ -2,8 +2,8 @@ namespace Application.Common;
 
 /// <summary>
 /// Canonical allowlist of roles permitted to sign in to and refresh sessions for
-/// the admin panel (store-panel). Strictly role-based: IsAdmin alone never bypasses
-/// this check unless the user explicitly holds one of these roles.
+/// the admin panel (store-panel). Allows users with an explicit allowed role OR
+/// <c>IsAdmin == true</c>.
 /// </summary>
 public static class AdminPanelRoles
 {
@@ -14,12 +14,23 @@ public static class AdminPanelRoles
         new HashSet<string>(StringComparer.OrdinalIgnoreCase)
         {
             "Admin",
+            "SuperAdmin",
+            "Administrator",
             "Manager",
-            "Accountant"
+            "Accountant",
+            "مدیر کل",
+            "مدیر",
+            "حسابدار"
         };
 
-    public static bool HasAdminPanelAccess(IEnumerable<string>? roles)
+    public static bool HasAdminPanelAccess(IEnumerable<string>? roles) =>
+        HasAdminPanelAccess(roles, isAdmin: false);
+
+    public static bool HasAdminPanelAccess(IEnumerable<string>? roles, bool isAdmin = false)
     {
+        if (isAdmin)
+            return true;
+
         if (roles == null)
             return false;
 

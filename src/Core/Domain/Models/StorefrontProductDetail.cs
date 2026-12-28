@@ -20,6 +20,8 @@ public sealed class StorefrontProductDetail
     public string BrandName { get; set; } = string.Empty;
     public string? BrandLogo { get; set; }
     public string? PricingStrategy { get; set; }
+    public string? WarrantyName { get; set; }
+    public int? WarrantyDurationMonths { get; set; }
     public string? SalesUnitMode { get; set; }
     public string? SalesUnitWeightUnit { get; set; }
     public decimal? SalesUnitPricePerWeightUnit { get; set; }

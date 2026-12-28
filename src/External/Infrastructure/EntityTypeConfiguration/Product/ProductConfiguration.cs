@@ -13,6 +13,7 @@ public class ProductConfiguration : IEntityTypeConfiguration<Product>
         builder.Property(p => p.IsTaxExempt).HasDefaultValue(false);
         builder.Property(p => p.HasExpirationDate).HasDefaultValue(false);
         builder.Property(p => p.QuantityUnit).HasMaxLength(32);
+        builder.Property(p => p.WarrantyName).HasMaxLength(200);
         builder.HasOne(p => p.Category)
                .WithMany(c => c.Products)
                .HasForeignKey(p => p.CategoryId);

@@ -6,32 +6,41 @@ namespace Application.Common;
 /// <summary>
 /// Centralized storefront shipping cost rules.
 /// All persisted Order amounts use canonical IRR (1 Toman = 10 Rials via FinanceMoney).
-/// - Standard / Post (پست معمولی): 180,000 Toman = 1,800,000 IRR
-/// - Tipax (پست تیپاکس): 210,000 Toman = 2,100,000 IRR
-/// - Free shipping when order subtotal (after discounts) >= 10,000,000 Toman = 100,000,000 IRR
+/// - Standard / Post (پست): 220,000 Toman = 2,200,000 IRR
+/// - Tipax (تیپاکس): Freight Collect / Cash on Delivery (پس‌کرایه) => 0 IRR added to online payment
+/// - Free shipping when order subtotal (after discounts) >= 15,000,000 Toman = 150,000,000 IRR
 /// </summary>
 public static class ShippingCalculator
 {
-    public const decimal StandardShippingToman = 180_000m;
-    public const decimal TipaxShippingToman = 210_000m;
-    public const decimal FreeShippingThresholdToman = 10_000_000m;
+    public const decimal StandardShippingToman = 220_000m;
+    public const decimal TipaxShippingToman = 0m;
+    public const decimal FreeShippingThresholdToman = 15_000_000m;
 
-    public const decimal StandardShippingIrr = StandardShippingToman * FinanceMoney.RialsPerToman; // 1,800,000 IRR
-    public const decimal TipaxShippingIrr = TipaxShippingToman * FinanceMoney.RialsPerToman;       // 2,100,000 IRR
-    public const decimal FreeShippingThresholdIrr = FreeShippingThresholdToman * FinanceMoney.RialsPerToman; // 100,000,000 IRR
+    public const decimal StandardShippingIrr = StandardShippingToman * FinanceMoney.RialsPerToman; // 2,200,000 IRR
+    public const decimal TipaxShippingIrr = TipaxShippingToman * FinanceMoney.RialsPerToman;       // 0 IRR (پس‌کرایه)
+    public const decimal FreeShippingThresholdIrr = FreeShippingThresholdToman * FinanceMoney.RialsPerToman; // 150,000,000 IRR
 
     public static string? NormalizeMethod(string? shippingMethod)
     {
         if (string.IsNullOrWhiteSpace(shippingMethod))
             return null;
 
-        var normalized = shippingMethod.Trim().ToLowerInvariant().Replace('-', '_').Replace(' ', '_');
+        var normalized = NormalizeToken(shippingMethod);
         return normalized switch
         {
-            "standard" or "post" or "normal" or "regular" or "پست_معمولی" or "پست" => "standard",
-            "tipax" or "express" or "پست_تیپاکس" or "تیپاکس" => "tipax",
+            "standard" or "post" or "normal" or "regular" or "پست_معمولی" or "پست" or "پست_پیشتاز" => "standard",
+            "tipax" or "express" or "پست_تیپاکس" or "تیپاکس" or "پس_کرایه" or "freight_collect" => "tipax",
             _ => throw new ArgumentException($"Unsupported shipping method '{shippingMethod}'. Supported values: 'standard', 'post', 'tipax'.")
         };
+    }
+
+    public static bool IsFreightCollect(string? method)
+    {
+        if (string.IsNullOrWhiteSpace(method))
+            return false;
+
+        var normalized = NormalizeToken(method);
+        return normalized is "tipax" or "express" or "پست_تیپاکس" or "تیپاکس" or "پس_کرایه" or "freight_collect";
     }
 
     public static decimal CalculateShippingAmount(
@@ -46,11 +55,13 @@ public static class ShippingCalculator
         var normalizedMethod = NormalizeMethod(shippingMethod);
         if (normalizedMethod != null)
         {
+            if (IsFreightCollect(normalizedMethod))
+                return 0m;
+
             if (netSubtotalIrr >= FreeShippingThresholdIrr)
                 return 0m;
 
-            var rate = normalizedMethod == "tipax" ? TipaxShippingIrr : StandardShippingIrr;
-            return FinanceMoney.Normalize(rate, FinanceMoney.CanonicalCurrency);
+            return FinanceMoney.Normalize(StandardShippingIrr, FinanceMoney.CanonicalCurrency);
         }
 
         if (enforceFreeThresholdWithoutMethod && netSubtotalIrr >= FreeShippingThresholdIrr)
@@ -58,4 +69,11 @@ public static class ShippingCalculator
 
         return FinanceMoney.Normalize(fallbackRequestedShippingAmountIrr, FinanceMoney.CanonicalCurrency);
     }
+
+    private static string NormalizeToken(string shippingMethod) =>
+        TextNormalizationHelper.NormalizePersianLetters(shippingMethod)
+            .ToLowerInvariant()
+            .Replace('\u200c', '_')
+            .Replace('-', '_')
+            .Replace(' ', '_');
 }

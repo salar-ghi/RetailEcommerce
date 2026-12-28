@@ -286,7 +286,9 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
             d.Height AS DimHeight,
             d.Weight AS DimWeight,
             d.DimensionUnit AS DimDimensionUnit,
-            d.WeightUnit AS DimWeightUnit
+            d.WeightUnit AS DimWeightUnit,
+            p.WarrantyName,
+            p.WarrantyDurationMonths
         FROM dbo.Products p
         LEFT JOIN dbo.Categories c ON c.Id = p.CategoryId
         LEFT JOIN dbo.Brands b ON b.Id = p.BrandId
@@ -421,6 +423,8 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
                     ? product.Brand.ImageUrl
                     : null,
                 PricingStrategy = product.PricingStrategy,
+                WarrantyName = product.WarrantyName,
+                WarrantyDurationMonths = product.WarrantyDurationMonths,
                 SalesUnitMode = product.SalesUnitMode,
                 SalesUnitWeightUnit = product.SalesUnitWeightUnit,
                 SalesUnitPricePerWeightUnit = product.SalesUnitPricePerWeightUnit,
@@ -627,7 +631,9 @@ public class ProductRepository : Repository<Product, long>, IProductRepository
                         Weight = reader.GetDecimal(26),
                         DimensionUnit = reader.IsDBNull(27) ? null : reader.GetString(27),
                         WeightUnit = reader.IsDBNull(28) ? null : reader.GetString(28)
-                    }
+                    },
+                WarrantyName = reader.IsDBNull(29) ? null : reader.GetString(29),
+                WarrantyDurationMonths = reader.IsDBNull(30) ? null : reader.GetInt32(30)
             };
 
             if (await reader.NextResultAsync())

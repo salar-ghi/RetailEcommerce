@@ -16,6 +16,7 @@ public class DatabaseSeeder
         "Supplier",
         "Customer",
         "Admin",
+        "SuperAdmin",
         "employee",
         "Developer",
         "Accountant"

@@ -2,6 +2,7 @@ using System.IdentityModel.Tokens.Jwt;
 using System.Security.Claims;
 using Microsoft.AspNetCore.Authorization;
 using Microsoft.AspNetCore.Mvc.ModelBinding;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Options;
 
 namespace Presentation.Controllers;
@@ -16,17 +17,20 @@ public class AuthController : ControllerBase
     private readonly IJwtTokenGenerator _jwtTokenGenerator;
     private readonly JwtSettings _jwtSettings;
     private readonly IIdentityStitchQueue? _identityStitchQueue;
+    private readonly ILogger<AuthController>? _logger;
 
     public AuthController(
         IUserService userService,
         IJwtTokenGenerator jwtTokenGenerator,
         IOptions<JwtSettings>? jwtSettings = null,
-        IIdentityStitchQueue? identityStitchQueue = null)
+        IIdentityStitchQueue? identityStitchQueue = null,
+        ILogger<AuthController>? logger = null)
     {
         _userService = userService;
         _jwtTokenGenerator = jwtTokenGenerator;
         _jwtSettings = jwtSettings?.Value ?? new JwtSettings();
         _identityStitchQueue = identityStitchQueue;
+        _logger = logger;
     }
 
     [HttpPost("signup")]
@@ -99,8 +103,16 @@ public class AuthController : ControllerBase
             });
         }
 
-        if (!AdminPanelRoles.HasAdminPanelAccess(result.User?.Roles))
+        var roles = result.User?.Roles ?? new List<string>();
+        var isAdmin = result.User?.IsAdmin ?? false;
+        if (!AdminPanelRoles.HasAdminPanelAccess(roles, isAdmin))
         {
+            _logger?.LogWarning(
+                "AdminLogin rejected with 403 for user {UserId}. IsAdmin={IsAdmin}, Roles={@Roles}",
+                result.User?.Id,
+                isAdmin,
+                roles);
+
             if (!string.IsNullOrWhiteSpace(result.RefreshToken))
                 await _userService.RevokeRefreshTokenAsync(result.RefreshToken);
 
@@ -159,10 +171,16 @@ public class AuthController : ControllerBase
         var currentRoles = user.UserRoles?
             .Where(ur => !ur.IsDeleted && ur.Role != null && !ur.Role.IsDeleted && !string.IsNullOrWhiteSpace(ur.Role.Name))
             .Select(ur => ur.Role.Name.Trim())
-            .ToList();
+            .ToList() ?? new List<string>();
 
-        if (!AdminPanelRoles.HasAdminPanelAccess(currentRoles))
+        if (!AdminPanelRoles.HasAdminPanelAccess(currentRoles, user.IsAdmin))
         {
+            _logger?.LogWarning(
+                "AdminRefresh rejected with 403 for user {UserId}. IsAdmin={IsAdmin}, Roles={@Roles}",
+                user.Id,
+                user.IsAdmin,
+                currentRoles);
+
             await _userService.RevokeRefreshTokenAsync(refreshToken);
             DeleteRefreshTokenCookie();
             return StatusCode(StatusCodes.Status403Forbidden, new ApiErrorResponse

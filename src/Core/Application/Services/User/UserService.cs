@@ -903,8 +903,21 @@ public class UserService : IUserService
 
     public async Task<AuthResult> AuthenticateAsync(LoginDto dto)
     {
-        var user = await _unitOfWork.Users.GetByPhonenumberWithRolesAsync(dto.PhoneNumber);
-        if (user == null || user.IsDeleted || !user.IsActive || !_passwordHasher.VerifyPassword(dto.Password, user.PasswordHash))
+        var identifier = !string.IsNullOrWhiteSpace(dto?.PhoneNumber)
+            ? dto!.PhoneNumber
+            : !string.IsNullOrWhiteSpace(dto?.Username)
+                ? dto!.Username
+                : dto?.Identifier;
+
+        if (dto == null || string.IsNullOrWhiteSpace(identifier) || string.IsNullOrEmpty(dto.Password))
+        {
+            return AuthResult.Failure("Invalid credentials");
+        }
+
+        var user = await _unitOfWork.Users.GetByPhonenumberWithRolesAsync(identifier);
+        if (user == null || user.IsDeleted || !user.IsActive ||
+            string.IsNullOrEmpty(user.PasswordHash) ||
+            !_passwordHasher.VerifyPassword(dto.Password, user.PasswordHash))
         {
             return AuthResult.Failure("Invalid credentials");
         }

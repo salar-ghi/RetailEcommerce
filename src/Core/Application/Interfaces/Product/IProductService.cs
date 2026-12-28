@@ -26,6 +26,8 @@ public interface IProductService
     Task<IReadOnlyList<ProductCardDto>> SearchProductsByNameAsync(string name, int page = 1, int pageSize = 24);
     Task<IReadOnlyList<ProductCardDto>> SearchProductsByPriceRangeAsync(decimal minPrice, decimal maxPrice, int page = 1, int pageSize = 24);
     Task<IReadOnlyList<ProductCardDto>> SearchProductsByCategoryAsync(int categoryId, int page = 1, int pageSize = 24);
+    Task<GlobalSearchResponseDto> GlobalSearchAsync(string? query, int limit = 8, CancellationToken cancellationToken = default)
+        => Task.FromResult(new GlobalSearchResponseDto { Query = query?.Trim() ?? string.Empty });
     Task<IEnumerable<ProductAttributeValueDto>> GetProductAttributeValuesAsync(long productId);
     Task SaveProductAttributeValuesAsync(long productId, List<ProductAttributeValueDto> values);
     Task<IReadOnlyList<ProductContentBlockDto>> GetProductContentBlocksAsync(long productId);

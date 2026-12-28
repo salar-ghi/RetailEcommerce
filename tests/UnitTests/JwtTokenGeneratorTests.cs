@@ -91,13 +91,17 @@ public class JwtTokenGeneratorTests
     }
 
     [Fact]
-    public void GenerateJwtToken_AdminUser_IncludesBooleanIsAdminClaim()
+    public void GenerateJwtToken_AdminUser_IncludesBooleanIsAdminClaim_AndEmitsAdminRoleWhenNoAdminRoleRow()
     {
         var user = new User
         {
             Id = "admin-1",
             PhoneNumber = "09108592503",
-            IsAdmin = true
+            IsAdmin = true,
+            UserRoles = new List<UserRole>
+            {
+                new() { Role = new Role { Name = "Customer" } }
+            }
         };
 
         var tokenString = _jwtTokenGenerator.GenerateJwtToken(user);
@@ -106,6 +110,37 @@ public class JwtTokenGeneratorTests
         var isAdminClaim = jwtToken.Claims.FirstOrDefault(c => c.Type == "isAdmin");
         Assert.NotNull(isAdminClaim);
         Assert.Equal("true", isAdminClaim.Value);
+
+        var roleClaims = jwtToken.Claims
+            .Where(c => c.Type == ClaimTypes.Role || c.Type == "role")
+            .Select(c => c.Value)
+            .ToList();
+        Assert.Contains("Customer", roleClaims);
+        Assert.Contains("Admin", roleClaims);
+    }
+
+    [Fact]
+    public void GenerateJwtToken_AdminUserWithExistingAdminPanelRole_DoesNotDuplicateAdminRole()
+    {
+        var user = new User
+        {
+            Id = "admin-2",
+            PhoneNumber = "09108592503",
+            IsAdmin = true,
+            UserRoles = new List<UserRole>
+            {
+                new() { Role = new Role { Name = "SuperAdmin" } }
+            }
+        };
+
+        var tokenString = _jwtTokenGenerator.GenerateJwtToken(user);
+        var jwtToken = new JwtSecurityTokenHandler().ReadJwtToken(tokenString);
+
+        var roleClaims = jwtToken.Claims
+            .Where(c => c.Type == ClaimTypes.Role || c.Type == "role")
+            .Select(c => c.Value)
+            .ToList();
+        Assert.Equal(new[] { "SuperAdmin" }, roleClaims);
     }
 
     [Theory]

@@ -11,6 +11,9 @@ public class ProductMappingProfile : IRegister
             .Map(d => d.LegacyStatus, s => s.Availability == ProductAvailability.Discontinued ? "discontinued" : s.IsActive ? "active" : null)
             .Map(d => d.Price, s => ProductPricingCalculator.ResolveDisplayPrice(s))
             .Map(d => d.PricingStrategy, s => ProductPricingCalculator.NormalizeStrategy(s.PricingStrategy))
+            .Map(d => d.WarrantyName, s => s.WarrantyName)
+            .Map(d => d.WarrantyDurationMonths, s => s.WarrantyDurationMonths)
+            .Map(d => d.WarrantyLabel, s => ProductWarrantyHelper.BuildWarrantyLabel(s.WarrantyName, s.WarrantyDurationMonths))
             .Map(d => d.StockQuantity, s => ProductStockHelper.ResolveStockQuantity(s.Stocks, s.Batches))
             .Map(d => d.IsInStock, s => ProductStockHelper.ComputeIsInStock(
                 s.Availability,

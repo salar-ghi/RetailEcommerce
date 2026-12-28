@@ -10,7 +10,9 @@ public class BasketConfiguration : IEntityTypeConfiguration<Basket>
         builder.Property(b => b.OwnerId).IsRequired().HasMaxLength(200);
         builder.Property(b => b.ExpiresAt).IsRequired();
 
-        builder.HasIndex(b => b.OwnerId).IsUnique();
+        builder.HasIndex(b => b.OwnerId)
+            .IsUnique()
+            .HasFilter("[IsDeleted] = 0");
 
         builder.HasMany(b => b.Items)
             .WithOne(i => i.Basket)

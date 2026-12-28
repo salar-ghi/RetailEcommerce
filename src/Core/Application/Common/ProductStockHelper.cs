@@ -96,6 +96,7 @@ public static class ProductStockHelper
 
         memoryCache?.Remove(productKey);
         memoryCache?.Remove(detailKey);
+        memoryCache?.Remove("global-search:version");
 
         if (cacheService == null)
         {

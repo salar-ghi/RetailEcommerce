@@ -85,6 +85,7 @@ public class UnitOfWork : IUnitOfWork
     public IPromotionRepository Promotions { get; }
     public IPaymentRepository Payments { get; }
     public IFinanceRepository Finance { get; }
+    public bool SupportsConcurrentScopes => _context.Database.IsSqlServer();
 
     public async Task<int> SaveChangesAsync()
     {

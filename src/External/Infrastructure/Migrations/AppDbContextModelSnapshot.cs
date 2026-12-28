@@ -16,7 +16,7 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
     // If you encounter a merge conflict in the line below, it means you need to
     // discard one of the migration branches and recreate its migrations on top of
     // the other branch. See https://aka.ms/efcore-docs-migrations-conflicts for more info.
-    public override string LastMigrationId => "20261227090000_AddHomeCatalogAndBannerCoveringIndexes";
+    public override string LastMigrationId => "20261228120000_AddProductWarrantyAndBasketFilteredUniqueIndexes";
 
     protected override void BuildModel(ModelBuilder modelBuilder)
     {
@@ -488,7 +488,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("OwnerId")
-                    .IsUnique();
+                    .IsUnique()
+                    .HasFilter("[IsDeleted] = 0");
 
                 b.ToTable("Baskets");
             });
@@ -533,7 +534,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.HasKey("Id");
 
                 b.HasIndex("BasketId", "ProductId")
-                    .IsUnique();
+                    .IsUnique()
+                    .HasFilter("[IsDeleted] = 0");
 
                 b.HasIndex("ProductId");
 
@@ -3313,6 +3315,13 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                 b.Property<string>("StorageLocationNote")
                     .IsRequired()
                     .HasColumnType("nvarchar(max)");
+
+                b.Property<int?>("WarrantyDurationMonths")
+                    .HasColumnType("int");
+
+                b.Property<string>("WarrantyName")
+                    .HasMaxLength(200)
+                    .HasColumnType("nvarchar(200)");
 
                 b.Property<int?>("ZoneId")
                     .HasColumnType("int");

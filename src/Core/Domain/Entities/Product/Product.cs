@@ -38,6 +38,8 @@ public class Product : BaseModel<long>
 
 
     public string? PricingStrategy { get; set; }                 // fifo | latest | average
+    public string? WarrantyName { get; set; }
+    public int? WarrantyDurationMonths { get; set; }
     public string? SalesUnitMode { get; set; }                   // piece | weight | both
     public string? SalesUnitWeightUnit { get; set; }
     public decimal? SalesUnitPricePerWeightUnit { get; set; }

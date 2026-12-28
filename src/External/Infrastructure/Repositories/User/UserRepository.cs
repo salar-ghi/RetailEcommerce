@@ -45,6 +45,10 @@ public class UserRepository : Repository<User, string>, IUserRepository
 
     public async Task<User> GetByPhonenumberWithRolesAsync(string phonenum)
     {
+        var normalized = Application.Common.TextNormalizationHelper.NormalizeDigits(phonenum);
+        if (string.IsNullOrEmpty(normalized))
+            return null!;
+
         return await _context.Users
             .AsTracking()
             .AsSplitQuery()
@@ -52,7 +56,11 @@ public class UserRepository : Repository<User, string>, IUserRepository
             .Include(u => u.UserRoles)
             .ThenInclude(ur => ur.Role)
             .ThenInclude(r => r.RolePermissions)
-            .FirstOrDefaultAsync(u => !u.IsDeleted && u.PhoneNumber == phonenum);
+            .FirstOrDefaultAsync(u =>
+                !u.IsDeleted &&
+                (u.PhoneNumber == normalized ||
+                 u.Username == normalized ||
+                 u.Email == normalized));
     }
 
     public async Task<User> GetByRefreshTokenAsync(string refreshToken)

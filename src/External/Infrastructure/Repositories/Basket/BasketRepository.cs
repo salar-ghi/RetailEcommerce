@@ -24,6 +24,17 @@ public class BasketRepository : Repository<Basket, long>, IBasketRepository
             .FirstOrDefaultAsync();
     }
 
+    public async Task<Basket?> GetByOwnerIdForUpdateIncludingDeletedAsync(string ownerId)
+    {
+        return await _context.Baskets
+            .AsTracking()
+            .Where(b => b.OwnerId == ownerId)
+            .OrderBy(b => b.IsDeleted ? 1 : 0)
+            .ThenByDescending(b => b.Id)
+            .Include(b => b.Items)
+            .FirstOrDefaultAsync();
+    }
+
     public void RemoveItem(BasketItem item)
     {
         _context.BasketItems.Remove(item);

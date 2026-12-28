@@ -39,6 +39,9 @@ public class ProductDto
     public List<VariantDto> Variants { get; set; }
     public List<string> Tags { get; set; }
     public string? PricingStrategy { get; set; }
+    public string? WarrantyName { get; set; }
+    public int? WarrantyDurationMonths { get; set; }
+    public string? WarrantyLabel { get; set; }
     public SalesUnitConfigDto? SalesUnit { get; set; }
     public string? IntroSummary { get; set; }
     public bool HasExpirationDate { get; set; }
@@ -165,6 +168,8 @@ public class CreateProductRequest
     public List<VariantDto>? Variants { get; set; }
 
     public string? PricingStrategy { get; set; }              // fifo | latest | average
+    public string? WarrantyName { get; set; }
+    public int? WarrantyDurationMonths { get; set; }
     public bool HasExpirationDate { get; set; } = false;
     public SalesUnitConfigDto? SalesUnit { get; set; }        // piece/weight/both mode
     public List<ProductContentBlockDto>? ContentBlocks { get; set; }
@@ -200,7 +205,10 @@ public sealed record HomeProductSummaryDto(
     string? PricingStrategy,
     IReadOnlyList<HomeProductBatchPriceDto> Prices,
     string? IntroSummary = null,
-    bool HasIntroduction = false);
+    bool HasIntroduction = false,
+    string? WarrantyName = null,
+    int? WarrantyDurationMonths = null,
+    string? WarrantyLabel = null);
 
 public sealed class UpdateProductPricingStrategyRequest
 {

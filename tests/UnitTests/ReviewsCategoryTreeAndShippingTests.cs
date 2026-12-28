@@ -378,17 +378,25 @@ public class ReviewsCategoryTreeAndShippingTests : IDisposable
     [Fact]
     public void ShippingCalculator_AppliesStandardTipaxAndFreeThresholdInCanonicalIrr()
     {
-        // Standard / Post: 180,000 Toman = 1,800,000 IRR
-        Assert.Equal(1_800_000m, ShippingCalculator.CalculateShippingAmount("standard", netSubtotalIrr: 5_000_000m));
-        Assert.Equal(1_800_000m, ShippingCalculator.CalculateShippingAmount("post", netSubtotalIrr: 99_999_999m));
+        // Standard / Post / پست: 220,000 Toman = 2,200,000 IRR below 15,000,000 Toman (150,000,000 IRR)
+        Assert.Equal(2_200_000m, ShippingCalculator.CalculateShippingAmount("standard", netSubtotalIrr: 5_000_000m));
+        Assert.Equal(2_200_000m, ShippingCalculator.CalculateShippingAmount("post", netSubtotalIrr: 149_999_999m));
+        Assert.Equal(2_200_000m, ShippingCalculator.CalculateShippingAmount("پست", netSubtotalIrr: 100_000_000m));
+        Assert.False(ShippingCalculator.IsFreightCollect("standard"));
+        Assert.False(ShippingCalculator.IsFreightCollect("post"));
+        Assert.False(ShippingCalculator.IsFreightCollect("پست"));
+        Assert.False(ShippingCalculator.IsFreightCollect(null));
 
-        // Tipax: 210,000 Toman = 2,100,000 IRR
-        Assert.Equal(2_100_000m, ShippingCalculator.CalculateShippingAmount("tipax", netSubtotalIrr: 5_000_000m));
+        // Tipax / تیپاکس: Freight Collect (پس‌کرایه) => 0 IRR added to online total regardless of subtotal
+        Assert.True(ShippingCalculator.IsFreightCollect("tipax"));
+        Assert.True(ShippingCalculator.IsFreightCollect("تیپاکس"));
+        Assert.Equal(0m, ShippingCalculator.CalculateShippingAmount("tipax", netSubtotalIrr: 5_000_000m));
+        Assert.Equal(0m, ShippingCalculator.CalculateShippingAmount("تیپاکس", netSubtotalIrr: 50_000_000m));
+        Assert.Equal(0m, ShippingCalculator.CalculateShippingAmount("tipax", netSubtotalIrr: 160_000_000m));
 
-        // Free shipping at or above 10,000,000 Toman = 100,000,000 IRR
-        Assert.Equal(0m, ShippingCalculator.CalculateShippingAmount("standard", netSubtotalIrr: 100_000_000m));
-        Assert.Equal(0m, ShippingCalculator.CalculateShippingAmount("tipax", netSubtotalIrr: 120_000_000m));
-        Assert.Equal(0m, ShippingCalculator.CalculateShippingAmount(null, netSubtotalIrr: 100_000_000m, fallbackRequestedShippingAmountIrr: 1_800_000m, enforceFreeThresholdWithoutMethod: true));
+        // Free shipping at or above 15,000,000 Toman = 150,000,000 IRR
+        Assert.Equal(0m, ShippingCalculator.CalculateShippingAmount("standard", netSubtotalIrr: 150_000_000m));
+        Assert.Equal(0m, ShippingCalculator.CalculateShippingAmount(null, netSubtotalIrr: 150_000_000m, fallbackRequestedShippingAmountIrr: 2_200_000m, enforceFreeThresholdWithoutMethod: true));
 
         // Manual fallback preserved when method omitted and below threshold
         Assert.Equal(46_000m, ShippingCalculator.CalculateShippingAmount(null, netSubtotalIrr: 900_000m, fallbackRequestedShippingAmountIrr: 46_000m, enforceFreeThresholdWithoutMethod: false));

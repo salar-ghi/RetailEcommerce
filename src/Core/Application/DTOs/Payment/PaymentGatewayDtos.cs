@@ -63,6 +63,7 @@ public sealed class StorefrontOrderResponseDto
     public string? PaymentUrl { get; set; }
     public string? Authority { get; set; }
     public DateTime? ExpiresAt { get; set; }
+    public bool IsShippingFreightCollect { get; set; }
 }
 
 public sealed class GatewayCallbackResultDto

@@ -19,15 +19,23 @@ public class JwtTokenGenerator : IJwtTokenGenerator
             new Claim("isAdmin", user.IsAdmin ? "true" : "false", ClaimValueTypes.Boolean),
         };
 
+        var activeRoleNames = new List<string>();
         if (user.UserRoles != null)
         {
             foreach (var userRole in user.UserRoles)
             {
                 if (userRole != null && !userRole.IsDeleted && userRole.Role != null && !userRole.Role.IsDeleted && !string.IsNullOrEmpty(userRole.Role.Name))
                 {
-                    claims.Add(new Claim(ClaimTypes.Role, userRole.Role.Name.Trim()));
+                    var roleName = userRole.Role.Name.Trim();
+                    activeRoleNames.Add(roleName);
+                    claims.Add(new Claim(ClaimTypes.Role, roleName));
                 }
             }
+        }
+
+        if (user.IsAdmin && !AdminPanelRoles.HasAdminPanelAccess(activeRoleNames))
+        {
+            claims.Add(new Claim(ClaimTypes.Role, "Admin"));
         }
 
         foreach (var permission in PermissionCatalog.ResolveEffectivePermissions(user))

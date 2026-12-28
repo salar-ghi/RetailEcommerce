@@ -341,6 +341,18 @@ public class ProductController : ControllerBase
 
     // Product Search Operations
     [AllowAnonymous]
+    [HttpGet("global-search")]
+    [HttpGet("/api/products/global-search")]
+    public async Task<ActionResult<GlobalSearchResponseDto>> GlobalSearch(
+        [FromQuery(Name = "q")] string? q = null,
+        [FromQuery] int limit = 8,
+        CancellationToken cancellationToken = default)
+    {
+        var result = await _productService.GlobalSearchAsync(q, limit, cancellationToken);
+        return (ActionResult)HttpCachingHelper.OkWithPublicCacheOrNotModified(this, result);
+    }
+
+    [AllowAnonymous]
     [HttpGet("products/search")]
     public async Task<ActionResult<PagedResultDto<ProductCardDto>>> SearchProducts([FromQuery] ProductCatalogQueryParams query)
     {

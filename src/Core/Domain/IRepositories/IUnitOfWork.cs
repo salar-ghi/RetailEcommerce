@@ -41,6 +41,8 @@ public interface IUnitOfWork : IDisposable
     IPaymentRepository Payments { get; }
     IFinanceRepository Finance { get; }
 
+    bool SupportsConcurrentScopes => false;
+
     Task<int> SaveChangesAsync();
     Task<TResult> ExecuteInTransactionAsync<TResult>(
         Func<CancellationToken, Task<TResult>> operation,
