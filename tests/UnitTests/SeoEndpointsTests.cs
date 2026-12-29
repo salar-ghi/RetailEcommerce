@@ -457,6 +457,21 @@ public class SeoEndpointsTests : IDisposable
             Times.Once);
 
         // 2. Out-of-stock product without discount or warranty, plus real approved review
+        _dbContext.Users.Add(new User
+        {
+            Id = "u1",
+            Username = "ali_reviewer",
+            Email = "ali@example.com",
+            PasswordHash = "hash",
+            FirstName = "علی",
+            LastName = "محمدی",
+            PhoneNumber = "09120000000",
+            RefreshToken = string.Empty,
+            ProfilePictureUrl = string.Empty,
+            IsActive = true
+        });
+        await _dbContext.SaveChangesAsync();
+
         _dbContext.ProductReviews.Add(new ProductReview
         {
             ProductId = outOfStockProduct.Id,
