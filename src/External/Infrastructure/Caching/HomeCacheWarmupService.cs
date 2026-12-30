@@ -1,3 +1,4 @@
+using System.Diagnostics;
 using Application.Interfaces;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
@@ -10,7 +11,7 @@ namespace Infrastructure.Caching;
 /// </summary>
 public sealed class HomeCacheWarmupService : IHostedService, IDisposable
 {
-    private static readonly TimeSpan WarmupTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan WarmupTimeout = TimeSpan.FromSeconds(15);
 
     private readonly IHomeCacheService _homeCacheService;
     private readonly ILogger<HomeCacheWarmupService> _logger;
@@ -57,10 +58,17 @@ public sealed class HomeCacheWarmupService : IHostedService, IDisposable
     {
         try
         {
+            var sw = Stopwatch.StartNew();
             using var timeoutCts = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
             timeoutCts.CancelAfter(WarmupTimeout);
 
-            await _homeCacheService.RefreshSnapshotsAsync(timeoutCts.Token);
+            var (desktop, mobile) = await _homeCacheService.RefreshSnapshotsAsync(timeoutCts.Token);
+            sw.Stop();
+            _logger.LogInformation(
+                "Home cache startup warmup populated L1 cache in {ElapsedMs} ms (desktop={DesktopBytes} bytes, mobile={MobileBytes} bytes).",
+                sw.ElapsedMilliseconds,
+                desktop.JsonBytes.Length,
+                mobile.JsonBytes.Length);
         }
         catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
         {

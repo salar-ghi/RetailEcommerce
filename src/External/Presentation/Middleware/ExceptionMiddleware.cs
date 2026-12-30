@@ -61,11 +61,39 @@ public sealed class ExceptionMiddleware
         var error = CreateErrorResponse(context, exception);
         LogException(context, exception, error);
 
+        var preservedCorsHeaders = SnapshotCorsHeaders(context.Response.Headers);
         context.Response.Clear();
+        RestoreCorsHeaders(context.Response.Headers, preservedCorsHeaders);
+
         context.Response.StatusCode = error.StatusCode;
         context.Response.ContentType = "application/json";
 
         await context.Response.WriteAsync(JsonSerializer.Serialize(error, JsonOptions));
+    }
+
+    private static List<KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>> SnapshotCorsHeaders(IHeaderDictionary headers)
+    {
+        var preserved = new List<KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>>(4);
+        foreach (var header in headers)
+        {
+            if (header.Key.StartsWith("Access-Control-", StringComparison.OrdinalIgnoreCase) ||
+                header.Key.Equals("Vary", StringComparison.OrdinalIgnoreCase))
+            {
+                preserved.Add(header);
+            }
+        }
+
+        return preserved;
+    }
+
+    private static void RestoreCorsHeaders(
+        IHeaderDictionary headers,
+        List<KeyValuePair<string, Microsoft.Extensions.Primitives.StringValues>> preserved)
+    {
+        foreach (var header in preserved)
+        {
+            headers[header.Key] = header.Value;
+        }
     }
 
     private ApiErrorResponse CreateErrorResponse(HttpContext context, Exception exception)

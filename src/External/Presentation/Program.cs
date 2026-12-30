@@ -356,6 +356,7 @@ if (builder.Configuration.GetValue<bool>("Networking:UseHttpsRedirection", false
 }
 
 app.UseDbServerTiming();
+app.UseCors("AllowSpecificOrigins");
 app.UseGlobalExceptionHandling();
 
 if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swagger:Enabled", false))
@@ -369,7 +370,6 @@ if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swa
 }
 
 app.UseResponseCompression();
-app.UseCors("AllowSpecificOrigins");
 
 var webRootPath = string.IsNullOrWhiteSpace(app.Environment.WebRootPath)
     ? Path.Combine(app.Environment.ContentRootPath, "wwwroot")

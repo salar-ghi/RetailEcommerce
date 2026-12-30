@@ -424,13 +424,9 @@ public class LockoutBasketWarrantyGlobalSearchTests : IDisposable
         Assert.Equal("گارانتی 24 ماهه شرکتی", updated.WarrantyLabel);
 
         // Verify HomeService includes warranty on HomeIndexDto cards
-        var bannerService = new Mock<IBannerService>();
-        bannerService.Setup(b => b.GetByPlacementAsync(It.IsAny<BannerPageCode>())).ReturnsAsync(Array.Empty<BannerDto>());
         var services = new ServiceCollection();
-        services.AddSingleton(bannerService.Object);
-        services.AddSingleton<IProductService>(productService);
+        services.AddScoped<AppDbContext>(_ => _dbContext);
         services.AddSingleton(_imageHelperMock.Object);
-        services.AddScoped(_ => new CategoryService(_unitOfWork, _currentUserMock.Object, _mapper, _imageHelperMock.Object));
         using var sp = services.BuildServiceProvider();
 
         var homeService = new HomeService(sp.GetRequiredService<IServiceScopeFactory>(), _imageHelperMock.Object, homeCache);

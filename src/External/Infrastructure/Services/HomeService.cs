@@ -1,6 +1,10 @@
+using System.Diagnostics;
 using Application.Common;
 using Application.DTOs;
+using Domain.Entities;
 using Domain.Enums;
+using Infrastructure.Data;
+using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -11,13 +15,14 @@ public sealed class HomeService : IHomeService
 {
     public const int SectionProductCount = 10;
     public const int MaxCarouselSections = 5;
+    public const int HomeProductCandidateLimit = 60;
     public const string DigitalCategoryName = "کالای دیجیتال";
     public const string MobileCategoryName = "موبایل";
     public const string PerfumeCategoryName = "عطر و ادکلن";
     public const string DiscountedSectionTitle = "محصولات تخفیف‌دار";
     public const string NewestSectionTitle = "جدیدترین محصولات";
 
-    private const int MaxConcurrentDbScopes = 4;
+    private const int NewProductDaysWindow = 14;
 
     private static readonly string[] PriorityCategoryNames =
     [
@@ -70,45 +75,277 @@ public sealed class HomeService : IHomeService
         IReadOnlyList<HomeCategoryDto> Categories,
         IReadOnlyList<HomeCategoryTreeNodeDto> CategoryTree);
 
+    internal sealed record HomeProductProjectionRow(
+        int Id,
+        string Name,
+        string? BrandName,
+        int CategoryId,
+        string? PricingStrategy,
+        string? WarrantyName,
+        int? WarrantyDurationMonths,
+        ProductAvailability Availability,
+        DateTime CreatedTime,
+        string? CoverImage,
+        int StockQuantity,
+        bool HasStockTrackedBatches,
+        IReadOnlyList<ProductBatchPriceSnapshot> Batches);
+
+    internal static IQueryable<HomeProductProjectionRow> BuildHomeProductQuery(AppDbContext db, int limit = HomeProductCandidateLimit)
+    {
+        return db.Products
+            .AsNoTracking()
+            .Where(p => !p.IsDeleted && p.IsActive)
+            .OrderByDescending(p => p.CreatedTime)
+            .ThenByDescending(p => p.Id)
+            .Take(limit)
+            .Select(p => new HomeProductProjectionRow(
+                (int)p.Id,
+                p.Name,
+                p.Brand != null ? p.Brand.Name : null,
+                p.CategoryId,
+                p.PricingStrategy,
+                p.WarrantyName,
+                p.WarrantyDurationMonths,
+                p.Availability,
+                p.CreatedTime,
+                p.Images
+                    .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
+                    .OrderByDescending(i => i.IsPrimary)
+                    .ThenBy(i => i.Id)
+                    .Select(i => i.ImageUrl)
+                    .FirstOrDefault(),
+                p.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
+                    ? (p.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
+                    : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
+                p.Batches.Any(b => !b.IsDeleted && b.Quantity > 0),
+                p.Batches
+                    .Where(b => !b.IsDeleted)
+                    .Select(b => new ProductBatchPriceSnapshot(
+                        b.Id,
+                        b.SellingPrice,
+                        b.CostPrice,
+                        b.EffectiveDate,
+                        b.CreatedTime,
+                        b.Quantity,
+                        b.SoldQuantity,
+                        b.IsDeleted))
+                    .ToList()));
+    }
+
     private async Task<SharedHomeData> FetchSharedHomeDataAsync(CancellationToken ct)
     {
-        var runInParallel = CanRunScopesInParallel();
+        var sw = Stopwatch.StartNew();
+        var utcNow = DateTime.UtcNow;
 
-        IReadOnlyList<BannerDto> topBanners = Array.Empty<BannerDto>();
-        IReadOnlyList<BannerDto> bottomBanners = Array.Empty<BannerDto>();
-        IReadOnlyList<CategoryTreeNodeDto> categoryTree = Array.Empty<CategoryTreeNodeDto>();
-        IReadOnlyList<ProductCardDto> digitalProducts = Array.Empty<ProductCardDto>();
-        IReadOnlyList<ProductCardDto> mobileProducts = Array.Empty<ProductCardDto>();
-        IReadOnlyList<ProductCardDto> discountedProducts = Array.Empty<ProductCardDto>();
-        IReadOnlyList<ProductCardDto> perfumeProducts = Array.Empty<ProductCardDto>();
-        IReadOnlyList<ProductCardDto> newestProducts = Array.Empty<ProductCardDto>();
+        using var scope = _scopeFactory.CreateScope();
+        var db = scope.ServiceProvider.GetRequiredService<AppDbContext>();
 
-        var tasks = new List<Func<Task>>
-        {
-            async () => topBanners = (await ExecuteInScopeAsync(
-                sp => sp.GetRequiredService<IBannerService>().GetByPlacementAsync(BannerPageCode.HOME_TOP), ct)).ToList(),
-            async () => bottomBanners = (await ExecuteInScopeAsync(
-                sp => sp.GetRequiredService<IBannerService>().GetByPlacementAsync(BannerPageCode.HOME_BOTTOM), ct)).ToList(),
-            async () => categoryTree = await ExecuteInScopeAsync(async sp =>
+        // Query 1: Single banner query covering both HOME_TOP and HOME_BOTTOM placements
+        var bannerPlacementRows = await db.Set<BannerPlacementMap>()
+            .AsNoTracking()
+            .Where(m => !m.IsDeleted &&
+                        !m.Placement.IsDeleted &&
+                        (m.Placement.Code == BannerPageCode.HOME_TOP || m.Placement.Code == BannerPageCode.HOME_BOTTOM) &&
+                        !m.Banner.IsDeleted &&
+                        m.Banner.IsActive &&
+                        (m.Banner.StartDate == null || m.Banner.StartDate <= utcNow) &&
+                        (m.Banner.EndDate == null || m.Banner.EndDate >= utcNow))
+            .OrderByDescending(m => m.Banner.Priority)
+            .ThenByDescending(m => m.Banner.CreatedTime)
+            .ThenBy(m => m.Banner.Id)
+            .Select(m => new
             {
-                var catService = sp.GetService<CategoryService>();
-                return catService == null
-                    ? (IReadOnlyList<CategoryTreeNodeDto>)Array.Empty<CategoryTreeNodeDto>()
-                    : await catService.GetCategoryTreeAsync();
-            }, ct),
-            async () => digitalProducts = await ExecuteInScopeAsync(
-                sp => sp.GetRequiredService<IProductService>().GetHomeCategoryProductCardsSlimAsync(DigitalCategoryName, SectionProductCount), ct),
-            async () => mobileProducts = await ExecuteInScopeAsync(
-                sp => sp.GetRequiredService<IProductService>().GetHomeCategoryProductCardsSlimAsync(MobileCategoryName, SectionProductCount, orderByNewest: true), ct),
-            async () => discountedProducts = await ExecuteInScopeAsync(
-                sp => sp.GetRequiredService<IProductService>().GetHomeDiscountedProductCardsSlimAsync(SectionProductCount), ct),
-            async () => perfumeProducts = await ExecuteInScopeAsync(
-                sp => sp.GetRequiredService<IProductService>().GetHomeCategoryProductCardsSlimAsync(PerfumeCategoryName, SectionProductCount), ct),
-            async () => newestProducts = await ExecuteInScopeAsync(
-                sp => sp.GetRequiredService<IProductService>().GetHomeNewestProductCardsSlimAsync(SectionProductCount), ct)
-        };
+                m.Banner.Id,
+                m.Banner.Name,
+                m.Banner.Description,
+                m.Banner.Link,
+                m.Banner.ImageUrl,
+                m.Banner.MobileImageUrl,
+                PlacementId = m.Placement.Id,
+                PlacementName = m.Placement.Name,
+                PlacementCode = m.Placement.Code
+            })
+            .ToListAsync(ct);
 
-        await RunWorkItemsAsync(tasks, runInParallel, ct);
+        // Query 2: Single flat category query (zero Products or Brands joins)
+        var categoryRows = await db.Categories
+            .AsNoTracking()
+            .Where(c => !c.IsDeleted)
+            .OrderBy(c => c.Name)
+            .ThenBy(c => c.Id)
+            .Select(c => new
+            {
+                c.Id,
+                c.Name,
+                c.ParentId,
+                c.ImageUrl,
+                c.CreatedTime
+            })
+            .ToListAsync(ct);
+
+        // Query 3: Single slim product query (top 60 newest active products; no ContentBlocks/Description/Reviews)
+        var productRows = await BuildHomeProductQuery(db, HomeProductCandidateLimit).ToListAsync(ct);
+
+        // Partition banners in C# memory
+        var topBanners = new List<BannerDto>();
+        var bottomBanners = new List<BannerDto>();
+        var seenTopIds = new HashSet<int>();
+        var seenBottomIds = new HashSet<int>();
+
+        foreach (var row in bannerPlacementRows)
+        {
+            var isTop = row.PlacementCode == BannerPageCode.HOME_TOP;
+            var seen = isTop ? seenTopIds : seenBottomIds;
+            if (!seen.Add(row.Id))
+            {
+                continue;
+            }
+
+            var dto = new BannerDto
+            {
+                Id = row.Id,
+                Name = row.Name,
+                Description = row.Description,
+                Link = row.Link ?? string.Empty,
+                ImageUrl = row.ImageUrl ?? string.Empty,
+                MobileImageUrl = row.MobileImageUrl,
+                IsActive = true,
+                Placements = new List<PlacementDto>
+                {
+                    new()
+                    {
+                        Id = row.PlacementId,
+                        Name = row.PlacementName,
+                        Code = row.PlacementCode.ToString()
+                    }
+                }
+            };
+
+            if (isTop)
+            {
+                topBanners.Add(dto);
+            }
+            else
+            {
+                bottomBanners.Add(dto);
+            }
+        }
+
+        // Build category lookup, tree, and counts in C# memory
+        var categoryNameById = new Dictionary<int, string>(categoryRows.Count);
+        var categoryLookup = new List<CategoryLookupItem>(categoryRows.Count);
+        var directProductCounts = new Dictionary<int, int>();
+
+        foreach (var row in productRows)
+        {
+            directProductCounts[row.CategoryId] = directProductCounts.TryGetValue(row.CategoryId, out var c) ? c + 1 : 1;
+        }
+
+        foreach (var cat in categoryRows)
+        {
+            categoryNameById[cat.Id] = cat.Name;
+            categoryLookup.Add(new CategoryLookupItem(
+                cat.Id,
+                cat.Name,
+                null,
+                cat.ParentId,
+                cat.ImageUrl,
+                cat.CreatedTime));
+        }
+
+        var categoryTree = BuildCategoryTreeInMemory(categoryRows.Select(c => (c.Id, c.Name, c.ParentId, c.ImageUrl)), directProductCounts);
+
+        // Project slim product cards in C# memory (explicitly nulling ContentBlocks and IntroSummary)
+        var newCutoff = utcNow.AddDays(-NewProductDaysWindow);
+        var productCards = new List<ProductCardDto>(productRows.Count);
+
+        foreach (var row in productRows)
+        {
+            var strategy = ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy);
+            var resolvedDiscount = ProductPricingCalculator.ResolveDiscount(strategy, row.Batches);
+            var resolvedPrice = ProductPricingCalculator.ResolveDisplayPrice(strategy, row.Batches);
+
+            decimal price;
+            decimal? discountPrice = null;
+            int? discountPercentage = null;
+
+            if (resolvedDiscount is not null)
+            {
+                price = Math.Round(resolvedDiscount.OriginalPrice, 2, MidpointRounding.AwayFromZero);
+                discountPrice = Math.Round(resolvedDiscount.DiscountPrice, 2, MidpointRounding.AwayFromZero);
+                discountPercentage = resolvedDiscount.Percentage;
+            }
+            else
+            {
+                price = Math.Round(resolvedPrice, 2, MidpointRounding.AwayFromZero);
+            }
+
+            var thumbUrl = await ProductCardQueryHelper.ResolveThumbnailUrlAsync(row.CoverImage, _imageHelper);
+
+            productCards.Add(new ProductCardDto
+            {
+                Id = row.Id,
+                Name = row.Name,
+                BrandName = row.BrandName,
+                CategoryId = row.CategoryId,
+                CategoryName = categoryNameById.GetValueOrDefault(row.CategoryId, string.Empty),
+                CoverImage = thumbUrl,
+                ThumbnailUrl = thumbUrl,
+                Price = price,
+                DiscountPrice = discountPrice,
+                DiscountPercentage = discountPercentage,
+                PricingStrategy = strategy,
+                WarrantyName = row.WarrantyName,
+                WarrantyDurationMonths = row.WarrantyDurationMonths,
+                WarrantyLabel = ProductWarrantyHelper.BuildWarrantyLabel(row.WarrantyName, row.WarrantyDurationMonths),
+                Rating = 0m,
+                ReviewCount = 0,
+                StockQuantity = row.StockQuantity,
+                IsInStock = ProductStockHelper.ComputeIsInStock(
+                    row.Availability,
+                    row.StockQuantity,
+                    row.HasStockTrackedBatches),
+                Availability = FormatAvailability(row.Availability),
+                IsNew = row.CreatedTime >= newCutoff,
+                CreatedAt = row.CreatedTime,
+                HasIntroduction = false,
+                IntroSummary = null,
+                ContentBlocks = null,
+                FilterSpecs = null
+            });
+        }
+
+        // Partition carousels in C# memory (< 1 ms)
+        var carousels = BuildCarouselsInMemory(productCards, categoryLookup, categoryTree);
+        var homeCategories = BuildHomeCategories(categoryTree);
+        var compactCategoryTree = BuildHomeCategoryTree(categoryTree);
+
+        sw.Stop();
+        _logger.LogInformation(
+            "Home cache payload built from 3 SQL queries in {ElapsedMs} ms (banners={BannerCount}, categories={CategoryCount}, products={ProductCount}, carousels={CarouselCount}).",
+            sw.ElapsedMilliseconds,
+            topBanners.Count + bottomBanners.Count,
+            categoryRows.Count,
+            productCards.Count,
+            carousels.Count);
+
+        return new SharedHomeData(
+            topBanners,
+            bottomBanners,
+            carousels,
+            homeCategories,
+            compactCategoryTree);
+    }
+
+    private static IReadOnlyList<HomeProductCarouselDto> BuildCarouselsInMemory(
+        IReadOnlyList<ProductCardDto> productCards,
+        IReadOnlyList<CategoryLookupItem> categoryLookup,
+        IReadOnlyList<CategoryTreeNodeDto> categoryTree)
+    {
+        if (productCards.Count == 0)
+        {
+            return Array.Empty<HomeProductCarouselDto>();
+        }
 
         var candidateCarousels = new List<(string Title, string ViewAllLink, string Variant, IReadOnlyList<ProductCardDto> Products)>();
 
@@ -119,17 +356,40 @@ public sealed class HomeService : IHomeService
                 return;
             }
 
-            candidateCarousels.Add((title, viewAllLink, variant, SanitizeSummaryCards(cards)));
+            candidateCarousels.Add((title, viewAllLink, variant, cards));
         }
+
+        IReadOnlyList<ProductCardDto> FilterByCategory(string categoryName)
+        {
+            var (_, categoryIds) = CategorySlugResolver.Resolve(categoryLookup, categoryName);
+            if (categoryIds.Count == 0)
+            {
+                return Array.Empty<ProductCardDto>();
+            }
+
+            return productCards
+                .Where(p => categoryIds.Contains(p.CategoryId))
+                .Take(SectionProductCount)
+                .ToList();
+        }
+
+        var digitalProducts = FilterByCategory(DigitalCategoryName);
+        var mobileProducts = FilterByCategory(MobileCategoryName);
+        var discountedProducts = productCards
+            .Where(p => p.DiscountPrice is > 0m && p.DiscountPrice.Value < p.Price)
+            .OrderByDescending(p => p.DiscountPercentage ?? 0)
+            .ThenByDescending(p => p.Id)
+            .Take(SectionProductCount)
+            .ToList();
+        var perfumeProducts = FilterByCategory(PerfumeCategoryName);
 
         TryAddSection(DigitalCategoryName, CategoryLink(DigitalCategoryName), "default", digitalProducts);
         TryAddSection(MobileCategoryName, CategoryLink(MobileCategoryName), "default", mobileProducts);
         TryAddSection(DiscountedSectionTitle, "/offers", "special", discountedProducts);
         TryAddSection(PerfumeCategoryName, CategoryLink(PerfumeCategoryName), "default", perfumeProducts);
 
-        // If any priority category was empty/missing, dynamically promote top active categories that have products
-        // while keeping a slot reserved for the "newest" carousel when products exist.
-        var reservedForNewest = newestProducts.Count > 0 ? 1 : 0;
+        // Keep one slot reserved for "جدیدترین محصولات" when products exist
+        var reservedForNewest = productCards.Count > 0 ? 1 : 0;
         var remainingFallbackSlots = MaxCarouselSections - reservedForNewest - candidateCarousels.Count;
 
         if (remainingFallbackSlots > 0 && categoryTree.Count > 0)
@@ -137,47 +397,30 @@ public sealed class HomeService : IHomeService
             var featuredSet = new HashSet<string>(PriorityCategoryNames, StringComparer.OrdinalIgnoreCase);
             var fallbackCategories = SelectFallbackCategories(categoryTree, featuredSet, remainingFallbackSlots);
 
-            if (fallbackCategories.Count > 0)
+            foreach (var fallbackCategory in fallbackCategories)
             {
-                var fallbackResults = new (CategoryTreeNodeDto Category, IReadOnlyList<ProductCardDto> Cards)[fallbackCategories.Count];
-                var fallbackTasks = new List<Func<Task>>(fallbackCategories.Count);
-
-                for (var i = 0; i < fallbackCategories.Count; i++)
+                if (candidateCarousels.Count >= MaxCarouselSections - reservedForNewest)
                 {
-                    var index = i;
-                    var category = fallbackCategories[index];
-                    fallbackTasks.Add(async () =>
-                    {
-                        var cards = await ExecuteInScopeAsync(
-                            sp => sp.GetRequiredService<IProductService>().GetHomeCategoryProductCardsSlimAsync(
-                                category.Name,
-                                SectionProductCount,
-                                orderByNewest: true),
-                            ct);
-                        fallbackResults[index] = (category, cards);
-                    });
+                    break;
                 }
 
-                await RunWorkItemsAsync(fallbackTasks, runInParallel, ct);
+                var descendantIds = CategorySlugResolver.CollectDescendantIds(categoryLookup, fallbackCategory.Id);
+                var cards = productCards
+                    .Where(p => descendantIds.Contains(p.CategoryId))
+                    .Take(SectionProductCount)
+                    .ToList();
 
-                foreach (var (category, cards) in fallbackResults)
-                {
-                    if (candidateCarousels.Count >= MaxCarouselSections - reservedForNewest)
-                    {
-                        break;
-                    }
-
-                    TryAddSection(category.Name, CategoryLink(category.Name), "default", cards);
-                }
+                TryAddSection(fallbackCategory.Name, CategoryLink(fallbackCategory.Name), "default", cards);
             }
         }
 
-        if (newestProducts.Count > 0 && candidateCarousels.Count < MaxCarouselSections)
+        if (candidateCarousels.Count < MaxCarouselSections)
         {
-            TryAddSection(NewestSectionTitle, "/products?sort=newest", "default", newestProducts);
+            var newestCards = productCards.Take(SectionProductCount).ToList();
+            TryAddSection(NewestSectionTitle, "/products?sort=newest", "default", newestCards);
         }
 
-        var carousels = candidateCarousels
+        return candidateCarousels
             .Take(MaxCarouselSections)
             .Select((section, index) => new HomeProductCarouselDto(
                 Id: index + 1,
@@ -186,16 +429,82 @@ public sealed class HomeService : IHomeService
                 Variant: section.Variant,
                 Products: section.Products))
             .ToList();
+    }
 
-        var homeCategories = BuildHomeCategories(categoryTree);
-        var compactCategoryTree = BuildHomeCategoryTree(categoryTree);
+    private IReadOnlyList<CategoryTreeNodeDto> BuildCategoryTreeInMemory(
+        IEnumerable<(int Id, string Name, int? ParentId, string? ImageUrl)> categories,
+        IReadOnlyDictionary<int, int> directProductCounts)
+    {
+        var list = categories.ToList();
+        if (list.Count == 0)
+        {
+            return Array.Empty<CategoryTreeNodeDto>();
+        }
 
-        return new SharedHomeData(
-            topBanners,
-            bottomBanners,
-            carousels,
-            homeCategories,
-            compactCategoryTree);
+        var nodesById = new Dictionary<int, CategoryTreeNodeDto>(list.Count);
+        foreach (var cat in list)
+        {
+            nodesById[cat.Id] = new CategoryTreeNodeDto
+            {
+                Id = cat.Id,
+                Name = cat.Name,
+                Slug = CategorySlugResolver.ToSlug(cat.Name),
+                ParentId = cat.ParentId,
+                Image = ProductCardQueryHelper.NormalizeStoredPath(cat.ImageUrl, _imageHelper) ?? string.Empty,
+                DirectProductCount = directProductCounts.TryGetValue(cat.Id, out var count) ? count : 0,
+                TotalProductCount = 0,
+                Children = new List<CategoryTreeNodeDto>()
+            };
+        }
+
+        var roots = new List<CategoryTreeNodeDto>();
+        foreach (var node in nodesById.Values.OrderBy(n => n.Name).ThenBy(n => n.Id))
+        {
+            if (node.ParentId.HasValue &&
+                node.ParentId.Value != node.Id &&
+                nodesById.TryGetValue(node.ParentId.Value, out var parent))
+            {
+                parent.Children.Add(node);
+            }
+            else
+            {
+                roots.Add(node);
+            }
+        }
+
+        var visiting = new HashSet<int>();
+        var computed = new HashSet<int>();
+
+        int ComputeRecursiveTotal(CategoryTreeNodeDto current)
+        {
+            if (computed.Contains(current.Id))
+            {
+                return current.TotalProductCount;
+            }
+
+            if (!visiting.Add(current.Id))
+            {
+                return current.DirectProductCount;
+            }
+
+            var total = current.DirectProductCount;
+            foreach (var child in current.Children)
+            {
+                total += ComputeRecursiveTotal(child);
+            }
+
+            visiting.Remove(current.Id);
+            computed.Add(current.Id);
+            current.TotalProductCount = total;
+            return total;
+        }
+
+        foreach (var root in roots)
+        {
+            ComputeRecursiveTotal(root);
+        }
+
+        return roots;
     }
 
     private HomeIndexDto BuildHomeDto(SharedHomeData shared, string normalizedDevice)
@@ -374,96 +683,14 @@ public sealed class HomeService : IHomeService
         return excludedNames.Contains(name.Trim());
     }
 
-    private static IReadOnlyList<ProductCardDto> SanitizeSummaryCards(IReadOnlyList<ProductCardDto> cards)
+    private static string FormatAvailability(ProductAvailability availability) => availability switch
     {
-        foreach (var card in cards)
-        {
-            card.ContentBlocks = null;
-            card.ThumbnailUrl ??= card.CoverImage;
-        }
-
-        return cards;
-    }
-
-    private bool CanRunScopesInParallel()
-    {
-        try
-        {
-            using var scope = _scopeFactory.CreateScope();
-            var db = scope.ServiceProvider.GetService<AppDbContext>();
-            if (db == null)
-            {
-                return true;
-            }
-
-            if (db.Database.IsSqlServer())
-            {
-                return true;
-            }
-
-            var providerName = db.Database.ProviderName ?? string.Empty;
-            if (providerName.Contains("Sqlite", StringComparison.OrdinalIgnoreCase))
-            {
-                var connStr = db.Database.GetConnectionString() ?? string.Empty;
-                // A single shared in-memory SqliteConnection is not thread-safe for concurrent commands.
-                if (connStr.Contains(":memory:", StringComparison.OrdinalIgnoreCase) &&
-                    !connStr.Contains("cache=shared", StringComparison.OrdinalIgnoreCase))
-                {
-                    return false;
-                }
-            }
-
-            return true;
-        }
-        catch (Exception ex)
-        {
-            _logger.LogDebug(ex, "Falling back to parallel execution check default.");
-            return true;
-        }
-    }
-
-    private async Task<T> ExecuteInScopeAsync<T>(Func<IServiceProvider, Task<T>> operation, CancellationToken ct)
-    {
-        ct.ThrowIfCancellationRequested();
-        using var scope = _scopeFactory.CreateScope();
-        return await operation(scope.ServiceProvider);
-    }
-
-    private static async Task RunWorkItemsAsync(
-        IReadOnlyList<Func<Task>> workItems,
-        bool runInParallel,
-        CancellationToken ct)
-    {
-        if (workItems.Count == 0)
-        {
-            return;
-        }
-
-        if (!runInParallel)
-        {
-            foreach (var item in workItems)
-            {
-                ct.ThrowIfCancellationRequested();
-                await item();
-            }
-
-            return;
-        }
-
-        using var throttle = new SemaphoreSlim(MaxConcurrentDbScopes, MaxConcurrentDbScopes);
-        await Task.WhenAll(workItems.Select(async item =>
-        {
-            await throttle.WaitAsync(ct);
-            try
-            {
-                await item();
-            }
-            finally
-            {
-                throttle.Release();
-            }
-        }));
-    }
+        ProductAvailability.Available => "available",
+        ProductAvailability.Unavailable => "unavailable",
+        ProductAvailability.Discontinued => "discontinued",
+        ProductAvailability.OutOfStock => "outofstock",
+        _ => "draft"
+    };
 
     private static string ResolveMimeType(string? path)
     {

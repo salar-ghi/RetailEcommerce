@@ -501,15 +501,11 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
             var products = new List<Product>(520);
             for (var i = 1; i <= 520; i++)
             {
-                var catId = i switch
-                {
-                    <= 180 => 1,
-                    <= 360 => 2,
-                    <= 500 => 3,
-                    _ => 4 // Newest products in non-hardcoded category "لوازم خانگی"
-                };
+                var catId = i <= 460
+                    ? ((i - 1) % 3) + 1
+                    : ((i - 1) % 4) + 1; // Top 60 newest include Digital (1), Mobile (2), Perfume (3), and Home (4)
 
-                var hasDiscount = i % 10 == 0;
+                var hasDiscount = i % 5 == 0;
                 products.Add(new Product
                 {
                     Id = i,
@@ -552,6 +548,15 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
         var homeService = provider.GetRequiredService<IHomeService>();
         var homeController = new HomeController(homeService, homeCache);
 
+        using var diagScope = provider.CreateScope();
+        var diagController = new DiagnosticsController(
+            diagScope.ServiceProvider.GetRequiredService<AppDbContext>(),
+            telemetryStore,
+            diagScope.ServiceProvider.GetRequiredService<IDistributedCache>(),
+            diagScope.ServiceProvider.GetRequiredService<IConfiguration>(),
+            diagScope.ServiceProvider.GetRequiredService<IRedisCacheService>());
+        diagController.ResetDbMetrics();
+
         // Cold desktop + mobile requests
         var desktopCtx = new DefaultHttpContext();
         desktopCtx.Response.Body = new MemoryStream();
@@ -562,6 +567,9 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
         var desktopModel = (await System.Text.Json.JsonSerializer.DeserializeAsync<HomeIndexDto>(
             desktopCtx.Response.Body, ETagHelper.SerializerOptions))!;
         var desktopETag = homeController.Response.Headers.ETag.ToString();
+
+        // Verify cold build executed exactly 3 SQL queries (Banners + Categories + Products)
+        Assert.Equal(3, telemetryStore.GetSnapshot().TotalQueriesTracked);
 
         var mobileCtx = new DefaultHttpContext();
         mobileCtx.Response.Body = new MemoryStream();
@@ -580,12 +588,14 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
         Assert.Equal("جدیدترین محصولات", desktopModel.ProductCarousels[^1].Title);
         Assert.Contains(desktopModel.ProductCarousels[^1].Products, p => p.CategoryId == 4); // Non-hardcoded category appears in newest!
 
-        // Verify 400px _thumb.webp was generated and returned in ProductCardDto.ThumbnailUrl
+        // Verify 400px _thumb.webp was generated and returned in ProductCardDto.ThumbnailUrl and IntroSummary/ContentBlocks are null
         Assert.True(File.Exists(Path.Combine(_webRootDir, "images", "products", "sample-card_thumb.webp")));
         Assert.All(desktopModel.ProductCarousels.SelectMany(c => c.Products), p =>
         {
             Assert.Equal("images/products/sample-card_thumb.webp", p.ThumbnailUrl);
+            Assert.Equal("images/products/sample-card_thumb.webp", p.CoverImage);
             Assert.Null(p.ContentBlocks);
+            Assert.Null(p.IntroSummary);
         });
 
         // Verify 12 active banners (8 HeroBanners + 4 PromoBanners; empty banner 13 skipped)
@@ -600,22 +610,14 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
         var mobileFallbackBanner = mobileModel.HeroBanners.Single(b => b.Id == 11);
         Assert.Equal("images/banners/desktop_only.webp", mobileFallbackBanner.ImageUrl);
 
-        // Verify active top-level Categories populated with product counts including descendants
-        Assert.Equal(3, desktopModel.Categories.Count); // 3 top-level roots: Digital (360), Perfume (140), Home (20)
+        // Verify active top-level Categories populated with recursive product counts from the 60-product home slice
+        Assert.Equal(3, desktopModel.Categories.Count);
         var digitalCategory = desktopModel.Categories.Single(c => c.Id == 1);
-        Assert.Equal(360, digitalCategory.ProductCount);
+        Assert.Equal(30, digitalCategory.ProductCount);
         Assert.False(string.IsNullOrWhiteSpace(digitalCategory.Slug));
         Assert.Equal("images/categories/cat-icon.webp", digitalCategory.Image);
 
         // Reset telemetry and verify repeated warm GET /api/Home/Index (200 & 304) executes 0 SQL queries via DiagnosticsController
-        using var diagScope = provider.CreateScope();
-        var diagController = new DiagnosticsController(
-            diagScope.ServiceProvider.GetRequiredService<AppDbContext>(),
-            telemetryStore,
-            diagScope.ServiceProvider.GetRequiredService<IDistributedCache>(),
-            diagScope.ServiceProvider.GetRequiredService<IConfiguration>(),
-            diagScope.ServiceProvider.GetRequiredService<IRedisCacheService>());
-
         diagController.ResetDbMetrics();
 
         var timingMiddleware = new DbServerTimingMiddleware(
@@ -680,65 +682,29 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
     [Fact]
     public async Task HomeService_PopulatesFallbackCategories_WhenPriorityCategoriesHaveNoProducts()
     {
-        var activeCount = 0;
-        var maxConcurrent = 0;
-        var barrierLock = new object();
-        var parallelGate = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-
-        var bannerService = new Mock<IBannerService>();
-        bannerService.Setup(b => b.GetByPlacementAsync(It.IsAny<BannerPageCode>()))
-            .ReturnsAsync(Array.Empty<BannerDto>());
-
-        var productService = new Mock<IProductService>();
-        productService
-            .Setup(p => p.GetHomeCategoryProductCardsSlimAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<bool>()))
-            .Returns(async (string catName, int _, bool _) =>
-            {
-                lock (barrierLock)
-                {
-                    activeCount++;
-                    if (activeCount > maxConcurrent) maxConcurrent = activeCount;
-                    if (activeCount >= 3) parallelGate.TrySetResult();
-                }
-
-                await parallelGate.Task.WaitAsync(TimeSpan.FromSeconds(2));
-
-                lock (barrierLock) { activeCount--; }
-
-                if (catName == "لوازم خانگی")
-                {
-                    return new List<ProductCardDto>
-                    {
-                        new() { Id = 999, Name = "Espresso Maker", CategoryId = 77, CategoryName = "لوازم خانگی", CoverImage = "images/products/maker.webp" }
-                    };
-                }
-
-                return Array.Empty<ProductCardDto>();
-            });
-        productService
-            .Setup(p => p.GetHomeDiscountedProductCardsSlimAsync(It.IsAny<int>()))
-            .ReturnsAsync(Array.Empty<ProductCardDto>());
-        productService
-            .Setup(p => p.GetHomeNewestProductCardsSlimAsync(It.IsAny<int>()))
-            .ReturnsAsync(new List<ProductCardDto>
-            {
-                new() { Id = 999, Name = "Espresso Maker", CategoryId = 77, CategoryName = "لوازم خانگی", CoverImage = "images/products/maker.webp" }
-            });
-
-        // Use real CategoryService backed by InMemory DB to feed CategoryTree
         var inMemOpts = new DbContextOptionsBuilder<AppDbContext>()
             .UseInMemoryDatabase($"fallback-{Guid.NewGuid():N}")
             .Options;
         await using var db = new AppDbContext(inMemOpts);
         db.Categories.Add(new Category { Id = 77, Name = "لوازم خانگی", Description = "Home" });
         db.Brands.Add(new Brand { Id = 1, Name = "Brand", Description = "B" });
-        db.Products.Add(new Product { Id = 999, Name = "Espresso Maker", Description = "D", CategoryId = 77, BrandId = 1, IsActive = true, StorageLocationNote = "" });
+        db.Products.Add(new Product
+        {
+            Id = 999,
+            Name = "Espresso Maker",
+            Description = "D",
+            CategoryId = 77,
+            BrandId = 1,
+            IsActive = true,
+            Status = ProductStatus.Active,
+            Availability = ProductAvailability.Available,
+            StorageLocationNote = string.Empty,
+            Images = new List<ProductImage>
+            {
+                new() { ImageUrl = "images/products/maker.webp", IsPrimary = true }
+            }
+        });
         await db.SaveChangesAsync();
-
-        var mapperConfig = new TypeAdapterConfig();
-        new CategoryMappingProfile().Register(mapperConfig);
-        var mapper = new ServiceMapper(null!, mapperConfig);
-        var uow = new UnitOfWork(db, new Mock<IDistributedCache>().Object);
 
         var envMock = new Mock<IWebHostEnvironment>();
         envMock.Setup(e => e.ContentRootPath).Returns(_tempDir);
@@ -746,16 +712,13 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
         var imageHelper = new ImageHelper(envMock.Object);
 
         var services = new ServiceCollection();
-        services.AddSingleton(bannerService.Object);
-        services.AddSingleton(productService.Object);
+        services.AddScoped(_ => db);
         services.AddSingleton<IImageHelper>(imageHelper);
-        services.AddScoped(_ => new CategoryService(uow, new Mock<ICurrentUserService>().Object, mapper, imageHelper));
         using var sp = services.BuildServiceProvider();
 
         var homeService = new HomeService(sp.GetRequiredService<IServiceScopeFactory>(), imageHelper);
         var dto = await homeService.BuildHomeIndexAsync("desktop");
 
-        Assert.True(maxConcurrent >= 3, $"Expected parallel scope execution >= 3 concurrent calls, observed {maxConcurrent}");
         Assert.Equal(2, dto.ProductCarousels.Count);
         Assert.Equal("لوازم خانگی", dto.ProductCarousels[0].Title);
         Assert.Equal("جدیدترین محصولات", dto.ProductCarousels[1].Title);

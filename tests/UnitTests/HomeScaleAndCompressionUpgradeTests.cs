@@ -10,10 +10,12 @@ using Application.Helper;
 using Application.Interfaces;
 using Application.Mapping;
 using Application.Services;
+using Domain;
 using Domain.Entities;
 using Domain.Enums;
 using Infrastructure.Caching;
 using Infrastructure.Data;
+using Infrastructure.Diagnostics;
 using Infrastructure.Repositories;
 using Infrastructure.Services;
 using Mapster;
@@ -23,6 +25,7 @@ using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.ResponseCompression;
+using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.EntityFrameworkCore.Infrastructure;
 using Microsoft.EntityFrameworkCore.Metadata;
@@ -231,149 +234,116 @@ public class HomeScaleAndCompressionUpgradeTests : IDisposable
         Assert.True(cachedL1!.HasPreEncodedBytes);
     }
 
-    [Fact]
-    public async Task HomeService_BuildHomeSnapshotsAsync_QueriesOnceForBothDevices_ThrottlesScopesTo4_AndBuildsCompactCategoryTree()
+    private sealed class SqliteTestAppDbContext : AppDbContext
     {
-        var activeCalls = 0;
-        var maxConcurrentCalls = 0;
-        var countLock = new object();
+        public SqliteTestAppDbContext(DbContextOptions<AppDbContext> options) : base(options) { }
 
-        async Task TrackConcurrencyAsync(Func<Task> action)
+        protected override void OnModelCreating(ModelBuilder modelBuilder)
         {
-            lock (countLock)
-            {
-                activeCalls++;
-                if (activeCalls > maxConcurrentCalls) maxConcurrentCalls = activeCalls;
-            }
+            base.OnModelCreating(modelBuilder);
 
-            try
+            foreach (var entityType in modelBuilder.Model.GetEntityTypes())
             {
-                await Task.Delay(25);
-                await action();
-            }
-            finally
-            {
-                lock (countLock) { activeCalls--; }
+                foreach (var property in entityType.GetProperties())
+                {
+                    var colType = property.GetColumnType();
+                    if (!string.IsNullOrEmpty(colType) && colType.Contains("max", StringComparison.OrdinalIgnoreCase))
+                    {
+                        property.SetColumnType(property.ClrType == typeof(byte[]) ? "BLOB" : "TEXT");
+                    }
+
+                    if (property.IsConcurrencyToken && property.ClrType == typeof(byte[]))
+                    {
+                        property.ValueGenerated = Microsoft.EntityFrameworkCore.Metadata.ValueGenerated.Never;
+                        property.SetDefaultValueSql("X'01'");
+                    }
+                }
             }
         }
+    }
 
-        var bannerService = new Mock<IBannerService>();
-        bannerService.Setup(b => b.GetByPlacementAsync(BannerPageCode.HOME_TOP))
-            .Returns(async () =>
-            {
-                var list = new List<BannerDto>();
-                await TrackConcurrencyAsync(() =>
-                {
-                    list.Add(new BannerDto
-                    {
-                        Id = 1,
-                        Name = "Hero",
-                        Link = "/offers",
-                        ImageUrl = "images/banners/hero-desktop.webp",
-                        MobileImageUrl = "images/banners/hero-mobile.webp",
-                        Placements = new List<PlacementDto> { new() { Id = 1, Code = nameof(BannerPageCode.HOME_TOP), Name = "Top" } }
-                    });
-                    return Task.CompletedTask;
-                });
-                return list;
-            });
-        bannerService.Setup(b => b.GetByPlacementAsync(BannerPageCode.HOME_BOTTOM))
-            .Returns(async () =>
-            {
-                var list = new List<BannerDto>();
-                await TrackConcurrencyAsync(() =>
-                {
-                    list.Add(new BannerDto
-                    {
-                        Id = 2,
-                        Name = "Promo",
-                        Link = "/promo",
-                        ImageUrl = "images/banners/promo-desktop.webp",
-                        MobileImageUrl = "images/banners/promo-mobile.webp",
-                        Placements = new List<PlacementDto> { new() { Id = 2, Code = nameof(BannerPageCode.HOME_BOTTOM), Name = "Bottom" } }
-                    });
-                    return Task.CompletedTask;
-                });
-                return list;
-            });
+    [Fact]
+    public async Task HomeService_BuildHomeSnapshotsAsync_QueriesOnceForBothDevices_ExecutesThreeQueries_AndBuildsCompactCategoryTree()
+    {
+        using var sqliteConnection = new SqliteConnection("DataSource=:memory:");
+        await sqliteConnection.OpenAsync();
 
-        var productService = new Mock<IProductService>();
-        productService
-            .Setup(p => p.GetHomeCategoryProductCardsSlimAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<bool>()))
-            .Returns(async (string cat, int _, bool _) =>
-            {
-                IReadOnlyList<ProductCardDto> result = Array.Empty<ProductCardDto>();
-                await TrackConcurrencyAsync(() =>
-                {
-                    result = new List<ProductCardDto>
-                    {
-                        new() { Id = Math.Abs(cat.GetHashCode()) % 1000 + 1, Name = $"{cat} Item", CategoryId = 1, CategoryName = cat, CoverImage = "images/products/p_thumb.webp" }
-                    };
-                    return Task.CompletedTask;
-                });
-                return result;
-            });
-        productService.Setup(p => p.GetHomeDiscountedProductCardsSlimAsync(It.IsAny<int>()))
-            .Returns(async () =>
-            {
-                IReadOnlyList<ProductCardDto> result = Array.Empty<ProductCardDto>();
-                await TrackConcurrencyAsync(() =>
-                {
-                    result = new List<ProductCardDto>
-                    {
-                        new() { Id = 500, Name = "Discounted", CategoryId = 1, CategoryName = "کالای دیجیتال", CoverImage = "images/products/d_thumb.webp", Price = 100, DiscountPrice = 80, DiscountPercentage = 20 }
-                    };
-                    return Task.CompletedTask;
-                });
-                return result;
-            });
-        productService.Setup(p => p.GetHomeNewestProductCardsSlimAsync(It.IsAny<int>()))
-            .Returns(async () =>
-            {
-                IReadOnlyList<ProductCardDto> result = Array.Empty<ProductCardDto>();
-                await TrackConcurrencyAsync(() =>
-                {
-                    result = new List<ProductCardDto>
-                    {
-                        new() { Id = 600, Name = "Newest", CategoryId = 1, CategoryName = "کالای دیجیتال", CoverImage = "images/products/n_thumb.webp", IsNew = true }
-                    };
-                    return Task.CompletedTask;
-                });
-                return result;
-            });
+        var telemetryStore = new DbTelemetryStore();
+        var httpAccessor = new HttpContextAccessor();
+        var telemetryInterceptor = new DbTelemetryInterceptor(telemetryStore, httpAccessor);
 
-        var inMemOpts = new DbContextOptionsBuilder<AppDbContext>()
-            .UseInMemoryDatabase($"tree-snap-{Guid.NewGuid():N}")
+        var sqliteOpts = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(sqliteConnection)
+            .AddInterceptors(telemetryInterceptor)
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
             .Options;
-        await using var db = new AppDbContext(inMemOpts);
-        db.Categories.AddRange(
-            new Category { Id = 1, Name = "کالای دیجیتال", Description = "Digital" },
-            new Category { Id = 2, Name = "موبایل", Description = "Mobile", ParentId = 1 });
-        db.Brands.Add(new Brand { Id = 1, Name = "Brand", Description = "B" });
-        db.Products.Add(new Product { Id = 1, Name = "Phone", Description = "D", CategoryId = 2, BrandId = 1, IsActive = true, StorageLocationNote = "" });
-        await db.SaveChangesAsync();
 
-        var mapperConfig = new TypeAdapterConfig();
-        new CategoryMappingProfile().Register(mapperConfig);
-        var mapper = new ServiceMapper(null!, mapperConfig);
-        var uow = new UnitOfWork(db, new Mock<IDistributedCache>().Object);
+        await using (var seedDb = new SqliteTestAppDbContext(sqliteOpts))
+        {
+            await seedDb.Database.EnsureCreatedAsync();
+            var topPlacement = new BannerPlacement { Id = 1, Name = "Top", Code = BannerPageCode.HOME_TOP };
+            var bottomPlacement = new BannerPlacement { Id = 2, Name = "Bottom", Code = BannerPageCode.HOME_BOTTOM };
+            seedDb.BannerPlacement.AddRange(topPlacement, bottomPlacement);
+            seedDb.Banners.AddRange(
+                new Banner
+                {
+                    Id = 1,
+                    Name = "Hero",
+                    Link = "/offers",
+                    ImageUrl = "images/banners/hero-desktop.webp",
+                    MobileImageUrl = "images/banners/hero-mobile.webp",
+                    IsActive = true,
+                    BannerPlacementMaps = new List<BannerPlacementMap> { new() { BannerId = 1, PlacementId = 1 } }
+                },
+                new Banner
+                {
+                    Id = 2,
+                    Name = "Promo",
+                    Link = "/promo",
+                    ImageUrl = "images/banners/promo-desktop.webp",
+                    MobileImageUrl = "images/banners/promo-mobile.webp",
+                    IsActive = true,
+                    BannerPlacementMaps = new List<BannerPlacementMap> { new() { BannerId = 2, PlacementId = 2 } }
+                });
+            seedDb.Categories.AddRange(
+                new Category { Id = 1, Name = "کالای دیجیتال", Description = "Digital" },
+                new Category { Id = 2, Name = "موبایل", Description = "Mobile", ParentId = 1 });
+            seedDb.Brands.Add(new Brand { Id = 1, Name = "Brand", Description = "B" });
+            seedDb.Products.Add(new Product
+            {
+                Id = 1,
+                Name = "Phone",
+                Description = "D",
+                CategoryId = 2,
+                BrandId = 1,
+                IsActive = true,
+                Status = ProductStatus.Active,
+                Availability = ProductAvailability.Available,
+                StorageLocationNote = string.Empty,
+                Images = new List<ProductImage> { new() { ImageUrl = "images/products/p_thumb.webp", IsPrimary = true } },
+                Batches = new List<ProductInventoryBatch>
+                {
+                    new() { BatchNumber = "B1", CostPrice = 100, SellingPrice = 80, Currency = "IRR", PricingTier = "retail", EffectiveDate = DateTime.UtcNow, Quantity = 5, Notes = string.Empty }
+                }
+            });
+            await seedDb.SaveChangesAsync();
+        }
 
         var imageHelperMock = new Mock<IImageHelper>();
         imageHelperMock.Setup(x => x.NormalizeMediaPath(It.IsAny<string?>())).Returns<string?>(s => s);
         imageHelperMock.Setup(x => x.GetThumbnailUrl(It.IsAny<string?>())).Returns<string?>(s => s);
 
         var services = new ServiceCollection();
-        services.AddSingleton(bannerService.Object);
-        services.AddSingleton(productService.Object);
+        services.AddScoped<AppDbContext>(_ => new SqliteTestAppDbContext(sqliteOpts));
         services.AddSingleton(imageHelperMock.Object);
-        services.AddScoped(_ => new CategoryService(uow, new Mock<ICurrentUserService>().Object, mapper, imageHelperMock.Object));
         using var sp = services.BuildServiceProvider();
 
         var homeService = new HomeService(sp.GetRequiredService<IServiceScopeFactory>(), imageHelperMock.Object);
 
+        telemetryStore.Reset();
         var (desktop, mobile) = await homeService.BuildHomeSnapshotsAsync();
+        Assert.Equal(3, telemetryStore.GetSnapshot().TotalQueriesTracked);
 
-        Assert.InRange(maxConcurrentCalls, 1, 4);
         Assert.Equal("images/banners/hero-desktop.webp", Assert.Single(desktop.HeroBanners).ImageUrl);
         Assert.Equal("images/banners/hero-mobile.webp", Assert.Single(mobile.HeroBanners).ImageUrl);
         Assert.Equal("images/banners/promo-desktop.webp", Assert.Single(desktop.PromoBanners).ImageUrl);
@@ -392,13 +362,6 @@ public class HomeScaleAndCompressionUpgradeTests : IDisposable
         Assert.Equal(2, childNode.Id);
         Assert.Equal(1, childNode.ParentId);
         Assert.Equal(1, childNode.TotalProductCount);
-
-        // Both desktop and mobile were built from a SINGLE shared fetch
-        bannerService.Verify(b => b.GetByPlacementAsync(BannerPageCode.HOME_TOP), Times.Once);
-        bannerService.Verify(b => b.GetByPlacementAsync(BannerPageCode.HOME_BOTTOM), Times.Once);
-        productService.Verify(p => p.GetHomeDiscountedProductCardsSlimAsync(It.IsAny<int>()), Times.Once);
-        productService.Verify(p => p.GetHomeNewestProductCardsSlimAsync(It.IsAny<int>()), Times.Once);
-        productService.Verify(p => p.GetHomeCategoryProductCardsSlimAsync(It.IsAny<string>(), It.IsAny<int>(), It.IsAny<bool>()), Times.Exactly(3));
     }
 
     [Fact]

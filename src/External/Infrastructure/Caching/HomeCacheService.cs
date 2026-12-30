@@ -4,6 +4,7 @@ using Application.Configuration;
 using Application.DTOs;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -19,8 +20,10 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
     public static readonly TimeSpan SoftFreshWindow = TimeSpan.FromMinutes(2);
     public static readonly TimeSpan DefaultL2Ttl = TimeSpan.FromMinutes(15);
     public static readonly TimeSpan DefaultPreWarmDebounce = TimeSpan.FromMilliseconds(350);
+    public static readonly TimeSpan SharedBuildTimeout = TimeSpan.FromSeconds(15);
 
-    private static readonly TimeSpan BackgroundRefreshTimeout = TimeSpan.FromSeconds(30);
+    private static readonly TimeSpan BackgroundRefreshTimeout = TimeSpan.FromSeconds(15);
+    private static readonly TimeSpan RedisOpTimeout = TimeSpan.FromMilliseconds(150);
     private static readonly string[] AllCacheKeys = [DesktopCacheKey, MobileCacheKey, DefaultCacheKey];
 
     private readonly IMemoryCache _memoryCache;
@@ -37,6 +40,7 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
 
     private readonly object _preWarmLock = new();
     private readonly CancellationTokenSource _disposeCts = new();
+    private readonly CancellationTokenRegistration _appStoppingRegistration;
     private CancellationTokenSource? _preWarmDebounceCts;
     private long _generation;
     private volatile bool _disposed;
@@ -47,7 +51,8 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
         IServiceScopeFactory? scopeFactory = null,
         TimeProvider? timeProvider = null,
         ILogger<HomeCacheService>? logger = null,
-        TimeSpan? preWarmDebounceDelay = null)
+        TimeSpan? preWarmDebounceDelay = null,
+        IHostApplicationLifetime? appLifetime = null)
     {
         _memoryCache = memoryCache ?? throw new ArgumentNullException(nameof(memoryCache));
         _redisCache = redisCache;
@@ -55,6 +60,21 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
         _timeProvider = timeProvider ?? TimeProvider.System;
         _logger = logger ?? NullLogger<HomeCacheService>.Instance;
         _preWarmDebounceDelay = preWarmDebounceDelay ?? DefaultPreWarmDebounce;
+
+        if (appLifetime != null)
+        {
+            _appStoppingRegistration = appLifetime.ApplicationStopping.Register(() =>
+            {
+                try
+                {
+                    _disposeCts.Cancel();
+                }
+                catch (ObjectDisposedException)
+                {
+                    // Already disposed
+                }
+            });
+        }
     }
 
     public string NormalizeDevice(string? device)
@@ -112,7 +132,7 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
         }
 
         var key = GetCacheKey(device);
-        var l2Value = await _redisCache.GetCachedDataAsync<T>(key);
+        var l2Value = await TryReadFromRedisBoundedAsync<T>(key);
         if (l2Value is not null)
         {
             Set(device, l2Value, DefaultL1Ttl);
@@ -121,7 +141,7 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
 
         if (typeof(T) == typeof(HomeIndexDto))
         {
-            var l2Envelope = await _redisCache.GetCachedDataAsync<HomeCacheEnvelope>(key);
+            var l2Envelope = await TryReadFromRedisBoundedAsync<HomeCacheEnvelope>(key);
             if (l2Envelope?.Payload is T typedPayload)
             {
                 Set(device, l2Envelope, DefaultL1Ttl);
@@ -139,7 +159,9 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
 
         if (_redisCache != null)
         {
-            await _redisCache.SetCachedDataAsync(key, value, l2Ttl ?? DefaultL2Ttl);
+            await WriteToRedisBoundedAsync(
+                _redisCache.SetCachedDataAsync(key, value, l2Ttl ?? DefaultL2Ttl),
+                $"Redis write for '{key}'");
         }
     }
 
@@ -216,10 +238,10 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
 
             var startGen = Interlocked.Read(ref _generation);
 
-            // Check L2 Redis before falling back to SQL
+            // Check L2 Redis with a tight bounded timeout before falling back to SQL
             if (_redisCache != null)
             {
-                var l2Envelope = await _redisCache.GetCachedDataAsync<HomeCacheEnvelope>(key);
+                var l2Envelope = await TryReadFromRedisBoundedAsync<HomeCacheEnvelope>(key);
                 if (l2Envelope?.Payload is not null && !string.IsNullOrWhiteSpace(l2Envelope.ETag))
                 {
                     var hydrated = HydrateEnvelope(l2Envelope);
@@ -236,7 +258,12 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
                 }
             }
 
-            var payload = await factory(cancellationToken);
+            // Never propagate caller HttpContext.RequestAborted into the shared cache build factory;
+            // bound the build to SharedBuildTimeout linked only to ApplicationStopping / disposal.
+            using var buildCts = CancellationTokenSource.CreateLinkedTokenSource(_disposeCts.Token);
+            buildCts.CancelAfter(SharedBuildTimeout);
+
+            var payload = await factory(buildCts.Token);
             var envelope = BuildEnvelope(payload);
 
             if (Interlocked.Read(ref _generation) == startGen)
@@ -382,6 +409,7 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
             }
         }
 
+        _appStoppingRegistration.Dispose();
         _disposeCts.Cancel();
         _disposeCts.Dispose();
     }
@@ -439,9 +467,75 @@ public sealed class HomeCacheService : IHomeCacheService, IDisposable
 
         if (_redisCache != null)
         {
-            await Task.WhenAll(
-                _redisCache.SetCachedDataAsync(DesktopCacheKey, desktopEnvelope, DefaultL2Ttl),
-                _redisCache.SetCachedDataAsync(MobileCacheKey, mobileEnvelope, DefaultL2Ttl));
+            await WriteToRedisBoundedAsync(
+                Task.WhenAll(
+                    _redisCache.SetCachedDataAsync(DesktopCacheKey, desktopEnvelope, DefaultL2Ttl),
+                    _redisCache.SetCachedDataAsync(MobileCacheKey, mobileEnvelope, DefaultL2Ttl)),
+                "Redis atomic home snapshot write");
+        }
+    }
+
+    private async Task<T?> TryReadFromRedisBoundedAsync<T>(string key)
+    {
+        if (_redisCache == null)
+        {
+            return default;
+        }
+
+        try
+        {
+            var readTask = _redisCache.GetCachedDataAsync<T>(key);
+            if (readTask.IsCompleted)
+            {
+                return await readTask;
+            }
+
+            var completed = await Task.WhenAny(readTask, Task.Delay(RedisOpTimeout));
+            if (completed == readTask)
+            {
+                return await readTask;
+            }
+
+            _ = ObserveBackgroundTaskAsync(readTask, $"Redis read for '{key}'");
+            _logger.LogWarning(
+                "Timed out waiting {TimeoutMs}ms for Redis read on key '{Key}'; falling back to SQL.",
+                RedisOpTimeout.TotalMilliseconds,
+                key);
+            return default;
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "Redis read failed for key '{Key}'; falling back to SQL.", key);
+            return default;
+        }
+    }
+
+    private async Task WriteToRedisBoundedAsync(Task redisTask, string operationName)
+    {
+        try
+        {
+            if (redisTask.IsCompleted)
+            {
+                await redisTask;
+                return;
+            }
+
+            var completed = await Task.WhenAny(redisTask, Task.Delay(RedisOpTimeout));
+            if (completed == redisTask)
+            {
+                await redisTask;
+                return;
+            }
+
+            _ = ObserveBackgroundTaskAsync(redisTask, operationName);
+            _logger.LogWarning(
+                "Timed out waiting {TimeoutMs}ms for {OperationName}; continuing with L1 cache.",
+                RedisOpTimeout.TotalMilliseconds,
+                operationName);
+        }
+        catch (Exception ex)
+        {
+            _logger.LogWarning(ex, "{OperationName} failed; continuing with L1 cache.", operationName);
         }
     }
 

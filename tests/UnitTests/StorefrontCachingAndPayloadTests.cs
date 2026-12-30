@@ -190,60 +190,51 @@ public class StorefrontCachingAndPayloadTests : IDisposable
         var memoryCache = new MemoryCache(new MemoryCacheOptions());
         var homeCache = new HomeCacheService(memoryCache);
 
-        var bannerService = new Mock<IBannerService>();
-        bannerService
-            .Setup(x => x.GetByPlacementAsync(BannerPageCode.HOME_TOP))
-            .ReturnsAsync(new List<BannerDto>
-            {
-                new()
-                {
-                    Id = 1,
-                    Name = "Hero",
-                    Description = "Top Banner",
-                    Link = "/offers",
-                    ImageUrl = "images/banners/hero.webp",
-                    MobileImageUrl = "images/banners/hero_m.webp",
-                    Placements = new List<PlacementDto>()
-                }
-            });
-        bannerService
-            .Setup(x => x.GetByPlacementAsync(BannerPageCode.HOME_BOTTOM))
-            .ReturnsAsync(new List<BannerDto>());
+        var digitalCategory = new Category { Name = "کالای دیجیتال", Description = "Digital" };
+        var brand = new Brand { Name = "StoreBrand", Description = "Brand" };
+        var topPlacement = new BannerPlacement { Name = "HOME TOP", Code = BannerPageCode.HOME_TOP };
+        _dbContext.Categories.Add(digitalCategory);
+        _dbContext.Brands.Add(brand);
+        _dbContext.BannerPlacement.Add(topPlacement);
+        await _dbContext.SaveChangesAsync();
 
-        var productService = new Mock<IProductService>();
-        productService
-            .Setup(x => x.GetHomeCategoryProductCardsSlimAsync("کالای دیجیتال", It.IsAny<int>(), It.IsAny<bool>()))
-            .ReturnsAsync(new List<ProductCardDto>
+        _dbContext.Banners.Add(new Banner
+        {
+            Name = "Hero",
+            Description = "Top Banner",
+            Link = "/offers",
+            ImageUrl = "images/banners/hero.webp",
+            MobileImageUrl = "images/banners/hero_m.webp",
+            IsActive = true,
+            BannerPlacementMaps = new List<BannerPlacementMap>
             {
-                new()
-                {
-                    Id = 42,
-                    Name = "Laptop",
-                    CoverImage = "images/products/laptop_thumb.webp",
-                    HasIntroduction = true,
-                    IntroSummary = "Lightweight laptop",
-                    ContentBlocks = new List<ProductContentBlockDto>
-                    {
-                        new() { Id = "b1", Type = "paragraph", Text = "Should be stripped" }
-                    }
-                }
-            });
-        productService
-            .Setup(x => x.GetHomeCategoryProductCardsSlimAsync("موبایل", It.IsAny<int>(), It.IsAny<bool>()))
-            .ReturnsAsync(Array.Empty<ProductCardDto>());
-        productService
-            .Setup(x => x.GetHomeDiscountedProductCardsSlimAsync(It.IsAny<int>()))
-            .ReturnsAsync(Array.Empty<ProductCardDto>());
-        productService
-            .Setup(x => x.GetHomeCategoryProductCardsSlimAsync("عطر و ادکلن", It.IsAny<int>(), It.IsAny<bool>()))
-            .ReturnsAsync(Array.Empty<ProductCardDto>());
-        productService
-            .Setup(x => x.GetHomeNewestProductCardsSlimAsync(It.IsAny<int>()))
-            .ReturnsAsync(Array.Empty<ProductCardDto>());
+                new() { PlacementId = topPlacement.Id }
+            }
+        });
+
+        _dbContext.Products.Add(new Product
+        {
+            Name = "Laptop",
+            Description = "Lightweight laptop",
+            CategoryId = digitalCategory.Id,
+            BrandId = brand.Id,
+            IsActive = true,
+            Status = ProductStatus.Active,
+            Availability = ProductAvailability.Available,
+            StorageLocationNote = string.Empty,
+            Images = new List<ProductImage>
+            {
+                new() { ImageUrl = "images/products/laptop.webp", IsPrimary = true }
+            },
+            ContentBlocks = new List<ProductContentBlock>
+            {
+                new() { ClientId = "b1", Type = "paragraph", Text = "Should be stripped", SortOrder = 0 }
+            }
+        });
+        await _dbContext.SaveChangesAsync();
 
         var services = new ServiceCollection();
-        services.AddSingleton(bannerService.Object);
-        services.AddSingleton(productService.Object);
+        services.AddScoped(_ => _dbContext);
         services.AddSingleton(_imageHelperMock.Object);
         using var provider = services.BuildServiceProvider();
 
@@ -273,17 +264,19 @@ public class StorefrontCachingAndPayloadTests : IDisposable
         var model = JsonSerializer.Deserialize<HomeIndexDto>(json, WebJsonOptions);
         Assert.NotNull(model);
 
-        Assert.Single(model!.ProductCarousels);
+        Assert.Equal(2, model!.ProductCarousels.Count);
+        Assert.All(model.ProductCarousels, c => Assert.NotEmpty(c.Products));
         var card = Assert.Single(model.ProductCarousels[0].Products);
         Assert.Null(card.ContentBlocks);
-        Assert.True(card.HasIntroduction);
-        Assert.Equal("Lightweight laptop", card.IntroSummary);
+        Assert.Null(card.IntroSummary);
+        Assert.False(card.HasIntroduction);
         Assert.Equal("images/products/laptop_thumb.webp", card.CoverImage);
         Assert.Equal("images/products/laptop_thumb.webp", card.ThumbnailUrl);
 
         Assert.DoesNotContain("imageBase64", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("mobileImageBase64", json, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("contentBlocks", json, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("introSummary", json, StringComparison.OrdinalIgnoreCase);
 
         // Conditional request with exact, weak, comma-separated, and wildcard If-None-Match hits cache and returns 304.
         foreach (var headerValue in new[] { etag, $"W/{etag}", $"\"other\", {etag}", "*" })
@@ -308,8 +301,6 @@ public class StorefrontCachingAndPayloadTests : IDisposable
         Assert.IsType<EmptyResult>(mismatchResult);
         Assert.Equal(StatusCodes.Status200OK, mismatchContext.Response.StatusCode);
         Assert.True(mismatchContext.Response.Body.Length > 0);
-
-        bannerService.Verify(x => x.GetByPlacementAsync(BannerPageCode.HOME_TOP), Times.Once);
     }
 
     [Fact]
