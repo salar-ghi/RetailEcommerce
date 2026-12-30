@@ -323,7 +323,7 @@ builder.Services.AddHealthChecks()
         () => Microsoft.Extensions.Diagnostics.HealthChecks.HealthCheckResult.Healthy("ok"),
         tags: new[] { "live" })
     .AddCheck<Presentation.HealthChecks.SqlReadinessHealthCheck>(
-        "sql",
+        "sql_server",
         tags: new[] { "ready" },
         timeout: TimeSpan.FromSeconds(2))
     .AddCheck<Presentation.HealthChecks.RedisReadinessHealthCheck>(
@@ -445,7 +445,8 @@ app.MapHealthChecks("/health/live", new Microsoft.AspNetCore.Diagnostics.HealthC
 }).AllowAnonymous();
 app.MapHealthChecks("/health/ready", new Microsoft.AspNetCore.Diagnostics.HealthChecks.HealthCheckOptions
 {
-    Predicate = check => check.Tags.Contains("ready")
+    Predicate = check => check.Tags.Contains("ready"),
+    ResponseWriter = Presentation.HealthChecks.HealthCheckResponseWriter.WriteReadyJsonAsync
 }).AllowAnonymous();
 app.MapControllers();
 

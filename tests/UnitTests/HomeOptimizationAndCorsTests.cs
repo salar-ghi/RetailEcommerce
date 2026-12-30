@@ -1,8 +1,10 @@
+using System.Data.Common;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using Application.Common;
 using Application.Configuration;
 using Application.DTOs;
@@ -24,21 +26,25 @@ using Mapster;
 using MapsterMapper;
 using Microsoft.AspNetCore.Authentication.JwtBearer;
 using Microsoft.AspNetCore.Builder;
+using Microsoft.AspNetCore.Diagnostics.HealthChecks;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
 using Microsoft.AspNetCore.Mvc;
 using Microsoft.AspNetCore.ResponseCompression;
 using Microsoft.Data.Sqlite;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Diagnostics;
 using Microsoft.Extensions.Caching.Distributed;
 using Microsoft.Extensions.Caching.Memory;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
+using Microsoft.Extensions.Diagnostics.HealthChecks;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 using Microsoft.IdentityModel.Tokens;
 using Moq;
 using Presentation.Controllers;
+using Presentation.HealthChecks;
 using Presentation.Middleware;
 using Presentation.Models;
 using StackExchange.Redis;
@@ -141,6 +147,9 @@ public class HomeOptimizationAndCorsTests : IDisposable
         Assert.DoesNotContain("ROW_NUMBER", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ProductReviews", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("ProductContentBlocks", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("InventoryBatch", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ProductImages", sql, StringComparison.OrdinalIgnoreCase);
+        Assert.DoesNotContain("ProductStocks", sql, StringComparison.OrdinalIgnoreCase);
         Assert.DoesNotContain("Description", sql, StringComparison.OrdinalIgnoreCase);
         Assert.Contains("TOP(", sql, StringComparison.OrdinalIgnoreCase);
     }
@@ -486,7 +495,7 @@ public class HomeOptimizationAndCorsTests : IDisposable
         Assert.Equal(HttpStatusCode.OK, coldResp.StatusCode);
         Assert.Equal(origin, coldResp.Headers.GetValues("Access-Control-Allow-Origin").Single());
         Assert.True(coldSw.ElapsedMilliseconds < 400, $"Cold Home/Index took {coldSw.ElapsedMilliseconds}ms");
-        Assert.Equal(3, telemetryStore.GetSnapshot().TotalQueriesTracked);
+        Assert.Equal(6, telemetryStore.GetSnapshot().TotalQueriesTracked);
 
         var coldJson = DecodeResponsePayload(coldResp, coldBytes);
         Assert.DoesNotContain("contentBlocks", coldJson, StringComparison.OrdinalIgnoreCase);
@@ -517,6 +526,356 @@ public class HomeOptimizationAndCorsTests : IDisposable
         Assert.Equal(origin, catResp.Headers.GetValues("Access-Control-Allow-Origin").Single());
         var catJson = await catResp.Content.ReadAsStringAsync();
         Assert.Contains("کالای دیجیتال", catJson);
+    }
+
+    private sealed class SqlCommandCaptureInterceptor : DbCommandInterceptor
+    {
+        public List<string> Commands { get; } = new();
+
+        public override InterceptionResult<DbDataReader> ReaderExecuting(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result)
+        {
+            Commands.Add(command.CommandText);
+            return base.ReaderExecuting(command, eventData, result);
+        }
+
+        public override ValueTask<InterceptionResult<DbDataReader>> ReaderExecutingAsync(
+            DbCommand command,
+            CommandEventData eventData,
+            InterceptionResult<DbDataReader> result,
+            CancellationToken cancellationToken = default)
+        {
+            Commands.Add(command.CommandText);
+            return base.ReaderExecutingAsync(command, eventData, result, cancellationToken);
+        }
+    }
+
+    [Fact]
+    public async Task ProductCardQueryHelper_TwoPhaseBatchedQueries_EmitZeroRowNumber_AndSkipContentBlocksInLeanMode()
+    {
+        using var conn = new SqliteConnection("DataSource=:memory:");
+        await conn.OpenAsync();
+
+        var sqlCapture = new SqlCommandCaptureInterceptor();
+        var options = new DbContextOptionsBuilder<AppDbContext>()
+            .UseSqlite(conn)
+            .AddInterceptors(sqlCapture)
+            .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+            .Options;
+
+        await using var db = new SqliteTestAppDbContext(options);
+        await db.Database.EnsureCreatedAsync();
+
+        var now = DateTime.UtcNow;
+        var cat = new Category { Id = 1, Name = "Perfume", Description = "Scents" };
+        var brand = new Brand { Id = 1, Name = "Dior", Description = "Luxury" };
+        var reviewer = new User { Id = "rev-1", FirstName = "Ali", LastName = "R", Username = "alir", Email = "a@b.c", PhoneNumber = "09120000001", PasswordHash = "x", RefreshToken = "", ProfilePictureUrl = "" };
+        db.Categories.Add(cat);
+        db.Brands.Add(brand);
+        db.Users.Add(reviewer);
+        await db.SaveChangesAsync();
+
+        Product BuildProduct(long id, string name, string strategy, int stockQty) => new()
+        {
+            Id = id,
+            Name = name,
+            Description = $"Short desc for {name}",
+            CategoryId = cat.Id,
+            BrandId = brand.Id,
+            IsActive = true,
+            Status = ProductStatus.Active,
+            Availability = ProductAvailability.Available,
+            PricingStrategy = strategy,
+            WarrantyName = "اصلی",
+            WarrantyDurationMonths = 12,
+            StorageLocationNote = string.Empty,
+            CreatedTime = now.AddMinutes(id),
+            Images = new List<ProductImage>
+            {
+                new() { ImageUrl = "data:image/png;base64,AAA", IsPrimary = true },
+                new() { ImageUrl = $"images/products/{id}.webp", IsPrimary = false }
+            },
+            ContentBlocks = new List<ProductContentBlock>
+            {
+                new() { ClientId = $"blk-{id}", Type = "paragraph", Text = $"Intro block for {name}", SortOrder = 0 }
+            },
+            Reviews = new List<ProductReview>
+            {
+                new() { UserId = reviewer.Id, ReviewerName = "Ali", Rating = 5, Comment = "Great", IsApproved = true, Status = ProductReviewStatus.Approved },
+                new() { UserId = reviewer.Id, ReviewerName = "Ali", Rating = 3, Comment = "Good", IsApproved = true, Status = ProductReviewStatus.Approved }
+            },
+            Stocks = stockQty > 0
+                ? new List<ProductStock> { new() { Quantity = stockQty, ReservedQuantity = 1, LocationNote = "" } }
+                : new List<ProductStock>(),
+            Batches = new List<ProductInventoryBatch>
+            {
+                new() { BatchNumber = $"B1-{id}", CostPrice = 200m, SellingPrice = 100m, Currency = "IRR", PricingTier = "retail", EffectiveDate = now.AddDays(-5), CreatedTime = now.AddDays(-5), Quantity = 5, SoldQuantity = 0, Notes = "" },
+                new() { BatchNumber = $"B2-{id}", CostPrice = 400m, SellingPrice = 300m, Currency = "IRR", PricingTier = "retail", EffectiveDate = now.AddDays(-1), CreatedTime = now.AddDays(-1), Quantity = 5, SoldQuantity = 0, Notes = "" }
+            }
+        };
+
+        db.Products.AddRange(
+            BuildProduct(1, "Alpha Fifo", "fifo", stockQty: 9),
+            BuildProduct(2, "Beta Latest", "latest", stockQty: 0),
+            BuildProduct(3, "Gamma Average", "average", stockQty: 0));
+        await db.SaveChangesAsync();
+        db.ChangeTracker.Clear();
+
+        var imgMock = new Mock<IImageHelper>();
+        imgMock.Setup(x => x.NormalizeMediaPath(It.IsAny<string?>())).Returns<string?>(s => s);
+        imgMock.Setup(x => x.GetThumbnailUrl(It.IsAny<string?>())).Returns<string?>(s =>
+            string.IsNullOrWhiteSpace(s) ? null : s.Replace(".webp", "_thumb.webp", StringComparison.OrdinalIgnoreCase));
+
+        // 1. Lean mode without intro summary -> ZERO ROW_NUMBER(), ZERO ProductContentBlocks query
+        sqlCapture.Commands.Clear();
+        var leanNoIntro = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            db.Products.AsNoTracking().OrderByDescending(p => p.Id),
+            imgMock.Object,
+            includeContentBlocks: false,
+            includeIntroSummary: false);
+
+        Assert.Equal(new[] { 3, 2, 1 }, leanNoIntro.Select(c => c.Id).ToArray());
+        Assert.DoesNotContain(sqlCapture.Commands, sql => sql.Contains("ROW_NUMBER", StringComparison.OrdinalIgnoreCase));
+        Assert.DoesNotContain(sqlCapture.Commands, sql => sql.Contains("ProductContentBlocks", StringComparison.OrdinalIgnoreCase));
+        Assert.All(leanNoIntro, c =>
+        {
+            Assert.False(c.HasIntroduction);
+            Assert.Null(c.IntroSummary);
+            Assert.Null(c.ContentBlocks);
+            Assert.Equal(4.0m, c.Rating);
+            Assert.Equal(2, c.ReviewCount);
+        });
+        Assert.Equal(8, leanNoIntro.Single(c => c.Id == 1).StockQuantity); // 9 - 1 reserved from ProductStocks
+        Assert.Equal(200m, leanNoIntro.Single(c => c.Id == 1).Price);       // FIFO batch 1
+        Assert.Equal(100m, leanNoIntro.Single(c => c.Id == 1).DiscountPrice);
+        Assert.Equal(400m, leanNoIntro.Single(c => c.Id == 2).Price);       // Latest batch 2
+        Assert.Equal(300m, leanNoIntro.Single(c => c.Id == 2).DiscountPrice);
+        Assert.Equal(300m, leanNoIntro.Single(c => c.Id == 3).Price);       // Average cost (200*5 + 400*5)/10
+        Assert.Equal(200m, leanNoIntro.Single(c => c.Id == 3).DiscountPrice);
+
+        // 2. Slim mode with intro summary -> batched IN lookup on ProductContentBlocks, ZERO ROW_NUMBER()
+        sqlCapture.Commands.Clear();
+        var slimWithIntro = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            db.Products.AsNoTracking().OrderBy(p => p.Id),
+            imgMock.Object,
+            includeContentBlocks: false,
+            includeIntroSummary: true);
+
+        Assert.DoesNotContain(sqlCapture.Commands, sql => sql.Contains("ROW_NUMBER", StringComparison.OrdinalIgnoreCase));
+        Assert.Contains(sqlCapture.Commands, sql => sql.Contains("ProductContentBlocks", StringComparison.OrdinalIgnoreCase));
+        Assert.All(slimWithIntro, c =>
+        {
+            Assert.True(c.HasIntroduction);
+            Assert.StartsWith("Intro block for ", c.IntroSummary);
+            Assert.Null(c.ContentBlocks);
+        });
+
+        // 3. Full card mode (includeContentBlocks: true) -> batched ordered blocks, ZERO ROW_NUMBER()
+        sqlCapture.Commands.Clear();
+        var fullCards = await ProductCardQueryHelper.ProjectToProductCardsAsync(
+            db.Products.AsNoTracking().OrderBy(p => p.Id),
+            imgMock.Object,
+            includeContentBlocks: true,
+            includeIntroSummary: false);
+
+        Assert.DoesNotContain(sqlCapture.Commands, sql => sql.Contains("ROW_NUMBER", StringComparison.OrdinalIgnoreCase));
+        Assert.All(fullCards, c =>
+        {
+            Assert.True(c.HasIntroduction);
+            Assert.NotNull(c.ContentBlocks);
+            Assert.Single(c.ContentBlocks!);
+        });
+    }
+
+    [Fact]
+    public async Task HttpPipeline_ProductPagedEndpoint_ReturnsUnder400ms_WithZeroRowNumberSql()
+    {
+        var dbPath = Path.Combine(_tempDir, "products_perf.db");
+        using (var seedDb = new SqliteTestAppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>().UseSqlite($"Data Source={dbPath}").Options))
+        {
+            await seedDb.Database.EnsureCreatedAsync();
+            var cat = new Category { Id = 1, Name = "Electronics", Description = "Tech" };
+            var brand = new Brand { Id = 1, Name = "Sony", Description = "Sony" };
+            seedDb.Categories.Add(cat);
+            seedDb.Brands.Add(brand);
+            await seedDb.SaveChangesAsync();
+
+            var now = DateTime.UtcNow;
+            for (var i = 1; i <= 25; i++)
+            {
+                seedDb.Products.Add(new Product
+                {
+                    Id = i,
+                    Name = $"Item {i}",
+                    Description = $"Short {i}",
+                    CategoryId = cat.Id,
+                    BrandId = brand.Id,
+                    IsActive = true,
+                    Status = ProductStatus.Active,
+                    Availability = ProductAvailability.Available,
+                    StorageLocationNote = string.Empty,
+                    CreatedTime = now.AddMinutes(i),
+                    Images = new List<ProductImage> { new() { ImageUrl = $"images/products/{i}.webp", IsPrimary = true } },
+                    ContentBlocks = new List<ProductContentBlock> { new() { ClientId = $"c{i}", Type = "paragraph", Text = $"Summary {i}", SortOrder = 0 } },
+                    Batches = new List<ProductInventoryBatch>
+                    {
+                        new() { BatchNumber = $"B{i}", CostPrice = 1000m, SellingPrice = 800m, Currency = "IRR", PricingTier = "retail", EffectiveDate = now, Quantity = 5, Notes = "" }
+                    }
+                });
+            }
+
+            await seedDb.SaveChangesAsync();
+        }
+
+        var sqlCapture = new SqlCommandCaptureInterceptor();
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+
+        var imgMock = new Mock<IImageHelper>();
+        imgMock.Setup(x => x.NormalizeMediaPath(It.IsAny<string?>())).Returns<string?>(s => s);
+        imgMock.Setup(x => x.GetThumbnailUrl(It.IsAny<string?>())).Returns<string?>(s =>
+            string.IsNullOrWhiteSpace(s) ? null : s.Replace(".webp", "_thumb.webp", StringComparison.OrdinalIgnoreCase));
+
+        builder.Services.AddMemoryCache();
+        builder.Services.AddDistributedMemoryCache();
+        builder.Services.AddScoped<AppDbContext>(_ => new SqliteTestAppDbContext(
+            new DbContextOptionsBuilder<AppDbContext>()
+                .UseSqlite($"Data Source={dbPath}")
+                .AddInterceptors(sqlCapture)
+                .UseQueryTrackingBehavior(QueryTrackingBehavior.NoTracking)
+                .Options));
+
+        var typeAdapterConfig = new TypeAdapterConfig();
+        typeAdapterConfig.Scan(typeof(ProductMappingProfile).Assembly);
+        builder.Services.AddSingleton(typeAdapterConfig);
+        builder.Services.AddScoped<IMapper, ServiceMapper>();
+        builder.Services.AddScoped<IUnitOfWork, UnitOfWork>();
+        builder.Services.AddSingleton<RedisCacheService>();
+        builder.Services.AddSingleton<IRedisCacheService>(sp => sp.GetRequiredService<RedisCacheService>());
+        builder.Services.AddSingleton<IHomeCacheService, HomeCacheService>();
+        builder.Services.AddSingleton(imgMock.Object);
+        builder.Services.AddScoped<IProductService, ProductService>();
+        builder.Services.AddScoped<ProductAttributeService>();
+        builder.Services.AddScoped<ProductDimensionsService>();
+        builder.Services.AddScoped<ProductReviewService>();
+        builder.Services.AddScoped<ProductStockService>();
+        builder.Services.AddScoped<ProductVariantService>();
+        builder.Services.AddScoped<ProductImageService>();
+        builder.Services.AddScoped<ProductSupplierService>();
+        builder.Services.AddScoped<ProductTagService>();
+        builder.Services.AddScoped<ProductUnitPriceService>();
+        builder.Services.AddControllers().AddApplicationPart(typeof(ProductController).Assembly);
+
+        await using var app = builder.Build();
+        app.UseRouting();
+        app.MapControllers();
+        await app.StartAsync();
+
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
+
+        // Untimed warmup of EF model & Kestrel JIT, then measure realistic request time + SQL
+        var warmupResp = await http.GetAsync("/api/Product/products?page=1&pageSize=20");
+        warmupResp.EnsureSuccessStatusCode();
+        sqlCapture.Commands.Clear();
+
+        var sw = Stopwatch.StartNew();
+        using var resp = await http.GetAsync("/api/Product/products?page=1&pageSize=20");
+        var json = await resp.Content.ReadAsStringAsync();
+        sw.Stop();
+
+        Assert.Equal(HttpStatusCode.OK, resp.StatusCode);
+        Assert.True(sw.ElapsedMilliseconds < 400, $"GET /api/Product/products?page=1&pageSize=20 took {sw.ElapsedMilliseconds}ms");
+        Assert.DoesNotContain(sqlCapture.Commands, sql => sql.Contains("ROW_NUMBER", StringComparison.OrdinalIgnoreCase));
+
+        var result = JsonSerializer.Deserialize<ProductCatalogPagedResultDto>(json, ETagHelper.SerializerOptions)!;
+        Assert.Equal(25, result.TotalCount);
+        Assert.Equal(20, result.Items.Count);
+        Assert.All(result.Items, item =>
+        {
+            Assert.Null(item.ContentBlocks);
+            Assert.NotNull(item.IntroSummary);
+            Assert.EndsWith("_thumb.webp", item.ThumbnailUrl);
+        });
+    }
+
+    [Fact]
+    public async Task HealthReadyEndpoint_ReturnsDetailedJsonForSqlAndRedis_AndRedactsSecretsOnFailure()
+    {
+        async Task<(HttpStatusCode StatusCode, string Body)> InvokeHealthReadyAsync(bool redisHealthy)
+        {
+            var opts = new DbContextOptionsBuilder<AppDbContext>()
+                .UseInMemoryDatabase($"health-ready-{Guid.NewGuid():N}")
+                .Options;
+
+            var builder = WebApplication.CreateBuilder(new WebApplicationOptions { EnvironmentName = Environments.Development });
+            builder.WebHost.UseUrls("http://127.0.0.1:0");
+            builder.Logging.ClearProviders();
+
+            builder.Configuration.AddInMemoryCollection(new Dictionary<string, string?>
+            {
+                ["ConnectionStrings:RedisConnection"] = "127.0.0.1:6379,password=SuperSecret123!"
+            });
+            builder.Services.AddScoped(_ => new AppDbContext(opts));
+
+            if (redisHealthy)
+            {
+                builder.Services.AddDistributedMemoryCache();
+            }
+            else
+            {
+                var failingCache = new Mock<IDistributedCache>();
+                failingCache
+                    .Setup(c => c.SetAsync("__health_ready__", It.IsAny<byte[]>(), It.IsAny<DistributedCacheEntryOptions>(), It.IsAny<CancellationToken>()))
+                    .ThrowsAsync(new RedisConnectionException(
+                        ConnectionFailureType.UnableToConnect,
+                        "Failed to connect to Server=10.0.0.5;Password=SuperSecret123!;User Id=admin"));
+                builder.Services.AddSingleton(failingCache.Object);
+            }
+
+            builder.Services.AddHealthChecks()
+                .AddCheck<SqlReadinessHealthCheck>("sql_server", tags: new[] { "ready" }, timeout: TimeSpan.FromSeconds(2))
+                .AddCheck<RedisReadinessHealthCheck>("redis", tags: new[] { "ready" }, timeout: TimeSpan.FromSeconds(2));
+
+            await using var app = builder.Build();
+            app.MapHealthChecks("/health/ready", new HealthCheckOptions
+            {
+                Predicate = check => check.Tags.Contains("ready"),
+                ResponseWriter = HealthCheckResponseWriter.WriteReadyJsonAsync
+            });
+
+            await app.StartAsync();
+            using var http = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
+            using var resp = await http.GetAsync("/health/ready");
+            var body = await resp.Content.ReadAsStringAsync();
+            return (resp.StatusCode, body);
+        }
+
+        // 1. Healthy SQL + Redis
+        var (okStatus, okBody) = await InvokeHealthReadyAsync(redisHealthy: true);
+        Assert.Equal(HttpStatusCode.OK, okStatus);
+        var okJson = JsonNode.Parse(okBody)!.AsObject();
+        Assert.Equal("Healthy", okJson["status"]!.GetValue<string>());
+        var okChecks = okJson["checks"]!.AsObject();
+        Assert.Equal("Healthy", okChecks["sql_server"]!["status"]!.GetValue<string>());
+        Assert.True(okChecks["sql_server"]!["durationMs"]!.GetValue<double>() >= 0);
+        Assert.Equal("Healthy", okChecks["redis"]!["status"]!.GetValue<string>());
+        Assert.Contains("Connected", okChecks["redis"]!["description"]!.GetValue<string>());
+
+        // 2. Unhealthy Redis redacts password & server host
+        var (failStatus, failBody) = await InvokeHealthReadyAsync(redisHealthy: false);
+        Assert.Equal(HttpStatusCode.ServiceUnavailable, failStatus);
+        Assert.DoesNotContain("SuperSecret123!", failBody);
+        Assert.DoesNotContain("10.0.0.5", failBody);
+        var failJson = JsonNode.Parse(failBody)!.AsObject();
+        Assert.Equal("Unhealthy", failJson["status"]!.GetValue<string>());
+        var failChecks = failJson["checks"]!.AsObject();
+        Assert.Equal("Healthy", failChecks["sql_server"]!["status"]!.GetValue<string>());
+        Assert.Equal("Unhealthy", failChecks["redis"]!["status"]!.GetValue<string>());
+        Assert.Contains("Unreachable", failChecks["redis"]!["description"]!.GetValue<string>());
     }
 
     private static string DecodeResponsePayload(HttpResponseMessage response, byte[] rawBytes)

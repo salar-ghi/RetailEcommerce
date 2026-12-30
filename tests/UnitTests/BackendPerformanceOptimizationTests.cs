@@ -317,7 +317,7 @@ public class BackendPerformanceOptimizationTests : IDisposable
 
         foreach (var card in paged.Items)
         {
-            Assert.True(card.HasIntroduction);
+            Assert.False(card.HasIntroduction);
             Assert.Null(card.ContentBlocks);
             Assert.Null(card.IntroSummary);
             Assert.Null(card.FilterSpecs);
@@ -512,9 +512,11 @@ public class BackendPerformanceOptimizationTests : IDisposable
 
         AssertIndex(typeof(Product), ["IsDeleted", "IsActive", "CategoryId", "CreatedTime"], [false, false, false, true]);
         AssertIndex(typeof(Product), ["IsDeleted", "IsActive", "BrandId"]);
+        AssertIndex(typeof(Product), ["IsDeleted", "IsActive", "BrandId", "CreatedTime"], [false, false, false, true]);
         AssertIndex(typeof(ProductImage), ["ProductId", "IsDeleted", "IsPrimary"], [false, false, true]);
         AssertIndex(typeof(ProductContentBlock), ["ProductId", "IsDeleted", "SortOrder"]);
         AssertIndex(typeof(ProductAttributeValue), ["ProductId", "IsDeleted"]);
+        AssertIndex(typeof(ProductInventoryBatch), ["ProductId", "IsDeleted"]);
         AssertIndex(typeof(ProductInventoryBatch), ["ProductId", "IsDeleted", "EffectiveDate"]);
         AssertIndex(typeof(ProductStock), ["ProductId", "IsDeleted", "Quantity"]);
         AssertIndex(typeof(Order), ["IsDeleted", "CreatedTime"], [false, true]);

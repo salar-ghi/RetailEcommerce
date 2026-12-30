@@ -84,11 +84,7 @@ public sealed class HomeService : IHomeService
         string? WarrantyName,
         int? WarrantyDurationMonths,
         ProductAvailability Availability,
-        DateTime CreatedTime,
-        string? CoverImage,
-        int StockQuantity,
-        bool HasStockTrackedBatches,
-        IReadOnlyList<ProductBatchPriceSnapshot> Batches);
+        DateTime CreatedTime);
 
     internal static IQueryable<HomeProductProjectionRow> BuildHomeProductQuery(AppDbContext db, int limit = HomeProductCandidateLimit)
     {
@@ -107,29 +103,7 @@ public sealed class HomeService : IHomeService
                 p.WarrantyName,
                 p.WarrantyDurationMonths,
                 p.Availability,
-                p.CreatedTime,
-                p.Images
-                    .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
-                    .OrderByDescending(i => i.IsPrimary)
-                    .ThenBy(i => i.Id)
-                    .Select(i => i.ImageUrl)
-                    .FirstOrDefault(),
-                p.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
-                    ? (p.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
-                    : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
-                p.Batches.Any(b => !b.IsDeleted && b.Quantity > 0),
-                p.Batches
-                    .Where(b => !b.IsDeleted)
-                    .Select(b => new ProductBatchPriceSnapshot(
-                        b.Id,
-                        b.SellingPrice,
-                        b.CostPrice,
-                        b.EffectiveDate,
-                        b.CreatedTime,
-                        b.Quantity,
-                        b.SoldQuantity,
-                        b.IsDeleted))
-                    .ToList()));
+                p.CreatedTime));
     }
 
     private async Task<SharedHomeData> FetchSharedHomeDataAsync(CancellationToken ct)
@@ -183,8 +157,26 @@ public sealed class HomeService : IHomeService
             })
             .ToListAsync(ct);
 
-        // Query 3: Single slim product query (top 60 newest active products; no ContentBlocks/Description/Reviews)
+        // Query 3: Phase 1 flat slim product query (top 60 newest active products; zero nested Batches/Stocks/Images/Reviews/ContentBlocks)
         var productRows = await BuildHomeProductQuery(db, HomeProductCandidateLimit).ToListAsync(ct);
+
+        Dictionary<long, string?> coverImagesByProduct;
+        Dictionary<long, List<ProductBatchPriceSnapshot>> batchesByProduct;
+        Dictionary<long, int> stocksByProduct;
+
+        if (productRows.Count > 0)
+        {
+            var productIds = productRows.Select(r => (long)r.Id).ToList();
+            coverImagesByProduct = await ProductCardQueryHelper.LoadBatchedCoverImagesAsync(db, productIds, ct);
+            batchesByProduct = await ProductCardQueryHelper.LoadBatchedInventoryBatchesAsync(db, productIds, ct);
+            stocksByProduct = await ProductCardQueryHelper.LoadBatchedStocksAsync(db, productIds, ct);
+        }
+        else
+        {
+            coverImagesByProduct = new Dictionary<long, string?>();
+            batchesByProduct = new Dictionary<long, List<ProductBatchPriceSnapshot>>();
+            stocksByProduct = new Dictionary<long, int>();
+        }
 
         // Partition banners in C# memory
         var topBanners = new List<BannerDto>();
@@ -255,64 +247,42 @@ public sealed class HomeService : IHomeService
 
         var categoryTree = BuildCategoryTreeInMemory(categoryRows.Select(c => (c.Id, c.Name, c.ParentId, c.ImageUrl)), directProductCounts);
 
-        // Project slim product cards in C# memory (explicitly nulling ContentBlocks and IntroSummary)
+        // Assemble slim product cards in C# memory (explicitly nulling ContentBlocks and IntroSummary)
         var newCutoff = utcNow.AddDays(-NewProductDaysWindow);
         var productCards = new List<ProductCardDto>(productRows.Count);
 
         foreach (var row in productRows)
         {
-            var strategy = ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy);
-            var resolvedDiscount = ProductPricingCalculator.ResolveDiscount(strategy, row.Batches);
-            var resolvedPrice = ProductPricingCalculator.ResolveDisplayPrice(strategy, row.Batches);
+            long productId = row.Id;
+            coverImagesByProduct.TryGetValue(productId, out var rawCoverImage);
+            batchesByProduct.TryGetValue(productId, out var productBatches);
+            var hasActiveStocks = stocksByProduct.TryGetValue(productId, out var activeStockQty);
 
-            decimal price;
-            decimal? discountPrice = null;
-            int? discountPercentage = null;
+            var card = await ProductCardQueryHelper.BuildProductCardAsync(
+                id: row.Id,
+                name: row.Name,
+                brandName: row.BrandName,
+                categoryId: row.CategoryId,
+                categoryName: categoryNameById.GetValueOrDefault(row.CategoryId, string.Empty),
+                pricingStrategy: row.PricingStrategy,
+                warrantyName: row.WarrantyName,
+                warrantyDurationMonths: row.WarrantyDurationMonths,
+                availability: row.Availability,
+                createdTime: row.CreatedTime,
+                newCutoff: newCutoff,
+                rawCoverImage: rawCoverImage,
+                batches: productBatches,
+                hasActiveStocks: hasActiveStocks,
+                activeStockQty: activeStockQty,
+                rating: 0m,
+                reviewCount: 0,
+                hasIntroduction: false,
+                introSummary: null,
+                contentBlocks: null,
+                imageHelper: _imageHelper);
 
-            if (resolvedDiscount is not null)
-            {
-                price = Math.Round(resolvedDiscount.OriginalPrice, 2, MidpointRounding.AwayFromZero);
-                discountPrice = Math.Round(resolvedDiscount.DiscountPrice, 2, MidpointRounding.AwayFromZero);
-                discountPercentage = resolvedDiscount.Percentage;
-            }
-            else
-            {
-                price = Math.Round(resolvedPrice, 2, MidpointRounding.AwayFromZero);
-            }
-
-            var thumbUrl = await ProductCardQueryHelper.ResolveThumbnailUrlAsync(row.CoverImage, _imageHelper);
-
-            productCards.Add(new ProductCardDto
-            {
-                Id = row.Id,
-                Name = row.Name,
-                BrandName = row.BrandName,
-                CategoryId = row.CategoryId,
-                CategoryName = categoryNameById.GetValueOrDefault(row.CategoryId, string.Empty),
-                CoverImage = thumbUrl,
-                ThumbnailUrl = thumbUrl,
-                Price = price,
-                DiscountPrice = discountPrice,
-                DiscountPercentage = discountPercentage,
-                PricingStrategy = strategy,
-                WarrantyName = row.WarrantyName,
-                WarrantyDurationMonths = row.WarrantyDurationMonths,
-                WarrantyLabel = ProductWarrantyHelper.BuildWarrantyLabel(row.WarrantyName, row.WarrantyDurationMonths),
-                Rating = 0m,
-                ReviewCount = 0,
-                StockQuantity = row.StockQuantity,
-                IsInStock = ProductStockHelper.ComputeIsInStock(
-                    row.Availability,
-                    row.StockQuantity,
-                    row.HasStockTrackedBatches),
-                Availability = FormatAvailability(row.Availability),
-                IsNew = row.CreatedTime >= newCutoff,
-                CreatedAt = row.CreatedTime,
-                HasIntroduction = false,
-                IntroSummary = null,
-                ContentBlocks = null,
-                FilterSpecs = null
-            });
+            card.FilterSpecs = null;
+            productCards.Add(card);
         }
 
         // Partition carousels in C# memory (< 1 ms)
@@ -322,7 +292,7 @@ public sealed class HomeService : IHomeService
 
         sw.Stop();
         _logger.LogInformation(
-            "Home cache payload built from 3 SQL queries in {ElapsedMs} ms (banners={BannerCount}, categories={CategoryCount}, products={ProductCount}, carousels={CarouselCount}).",
+            "Home cache payload built from batched queries in {ElapsedMs} ms (banners={BannerCount}, categories={CategoryCount}, products={ProductCount}, carousels={CarouselCount}).",
             sw.ElapsedMilliseconds,
             topBanners.Count + bottomBanners.Count,
             categoryRows.Count,
@@ -682,15 +652,6 @@ public sealed class HomeService : IHomeService
 
         return excludedNames.Contains(name.Trim());
     }
-
-    private static string FormatAvailability(ProductAvailability availability) => availability switch
-    {
-        ProductAvailability.Available => "available",
-        ProductAvailability.Unavailable => "unavailable",
-        ProductAvailability.Discontinued => "discontinued",
-        ProductAvailability.OutOfStock => "outofstock",
-        _ => "draft"
-    };
 
     private static string ResolveMimeType(string? path)
     {

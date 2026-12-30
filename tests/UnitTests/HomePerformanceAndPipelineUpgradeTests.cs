@@ -568,8 +568,8 @@ public class HomePerformanceAndPipelineUpgradeTests : IDisposable
             desktopCtx.Response.Body, ETagHelper.SerializerOptions))!;
         var desktopETag = homeController.Response.Headers.ETag.ToString();
 
-        // Verify cold build executed exactly 3 SQL queries (Banners + Categories + Products)
-        Assert.Equal(3, telemetryStore.GetSnapshot().TotalQueriesTracked);
+        // Verify cold build executed 6 flat batched SQL queries (Banners + Categories + Phase-1 Products + Images + Batches + Stocks)
+        Assert.Equal(6, telemetryStore.GetSnapshot().TotalQueriesTracked);
 
         var mobileCtx = new DefaultHttpContext();
         mobileCtx.Response.Body = new MemoryStream();

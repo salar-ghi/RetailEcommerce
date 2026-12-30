@@ -12,6 +12,8 @@ using Infrastructure.Repositories;
 using Mapster;
 using MapsterMapper;
 using Microsoft.EntityFrameworkCore;
+using Microsoft.EntityFrameworkCore.Infrastructure;
+using Microsoft.EntityFrameworkCore.Metadata;
 using Microsoft.Extensions.Caching.Distributed;
 using Moq;
 using Xunit;
@@ -227,7 +229,7 @@ public class ProductCardAndPaginationTests : IDisposable
     [Fact]
     public void AppDbContextModel_ContainsAllRequiredPerformanceIndexes()
     {
-        var model = _dbContext.Model;
+        var model = _dbContext.GetService<IDesignTimeModel>().Model;
 
         // Products(CategoryId, Status, CreatedTime DESC) and Products(BrandId)
         var productEntity = model.FindEntityType(typeof(Product))!;

@@ -104,6 +104,10 @@ public class ProductDetailPerformanceAndRedisResilienceTests : IDisposable
         Assert.Equal(1500, redisOptions.ConfigurationOptions.ConnectTimeout);
         Assert.Equal(1500, redisOptions.ConfigurationOptions.SyncTimeout);
         Assert.Equal(1500, redisOptions.ConfigurationOptions.AsyncTimeout);
+        Assert.Equal(1, redisOptions.ConfigurationOptions.ConnectRetry);
+        var endpoint = Assert.IsType<System.Net.IPEndPoint>(Assert.Single(redisOptions.ConfigurationOptions.EndPoints));
+        Assert.Equal(System.Net.IPAddress.Loopback, endpoint.Address);
+        Assert.Equal(6379, endpoint.Port);
     }
 
     [Fact]

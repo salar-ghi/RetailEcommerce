@@ -1,5 +1,6 @@
 using System.Collections.Concurrent;
 using System.Reflection;
+using Microsoft.EntityFrameworkCore.Infrastructure;
 
 namespace Application.Common;
 
@@ -324,7 +325,80 @@ public static class ProductCardQueryHelper
         };
     }
 
-    public static async Task<List<ProductCardDto>> ProjectToProductCardsAsync(
+    private static readonly ConcurrentDictionary<Type, FieldInfo?> QueryContextFactoryFieldCache = new();
+    private static readonly ConcurrentDictionary<Type, PropertyInfo?> DependenciesPropertyCache = new();
+    private static readonly ConcurrentDictionary<Type, FieldInfo?> DependenciesFieldCache = new();
+    private static readonly ConcurrentDictionary<Type, PropertyInfo?> CurrentContextPropertyCache = new();
+
+    internal static DbContext? TryResolveDbContext<T>(IQueryable<T> query)
+    {
+        if (query is EnumerableQuery || query.Provider == null)
+        {
+            return null;
+        }
+
+        var provider = query.Provider;
+        var compilerField = QueryCompilerFieldCache.GetOrAdd(
+            provider.GetType(),
+            static t => t.GetField("_queryCompiler", BindingFlags.Instance | BindingFlags.NonPublic));
+        var queryCompiler = compilerField?.GetValue(provider);
+        if (queryCompiler == null)
+        {
+            return null;
+        }
+
+        var factoryField = QueryContextFactoryFieldCache.GetOrAdd(
+            queryCompiler.GetType(),
+            static t => t.GetField("_queryContextFactory", BindingFlags.Instance | BindingFlags.NonPublic));
+        var queryContextFactory = factoryField?.GetValue(queryCompiler);
+        if (queryContextFactory == null)
+        {
+            return null;
+        }
+
+        var factoryType = queryContextFactory.GetType();
+        var depsProp = DependenciesPropertyCache.GetOrAdd(
+            factoryType,
+            static t => t.GetProperty("Dependencies", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+        object? deps = depsProp?.GetValue(queryContextFactory);
+        if (deps == null)
+        {
+            var depsField = DependenciesFieldCache.GetOrAdd(
+                factoryType,
+                static t => t.GetField("_dependencies", BindingFlags.Instance | BindingFlags.NonPublic));
+            deps = depsField?.GetValue(queryContextFactory);
+        }
+
+        if (deps == null)
+        {
+            return null;
+        }
+
+        var currentCtxProp = CurrentContextPropertyCache.GetOrAdd(
+            deps.GetType(),
+            static t => t.GetProperty("CurrentContext", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic));
+        if (currentCtxProp?.GetValue(deps) is ICurrentDbContext currentDbContext)
+        {
+            return currentDbContext.Context;
+        }
+
+        return null;
+    }
+
+    private sealed record ProductCardBaseRow(
+        int Id,
+        string Name,
+        string? BrandName,
+        int CategoryId,
+        string CategoryName,
+        string? PricingStrategy,
+        string? WarrantyName,
+        int? WarrantyDurationMonths,
+        ProductAvailability Availability,
+        DateTime CreatedTime,
+        string? Description);
+
+    public static Task<List<ProductCardDto>> ProjectToProductCardsAsync(
         IQueryable<Product> query,
         IImageHelper imageHelper,
         DateTime? utcNow = null,
@@ -335,350 +409,673 @@ public static class ProductCardQueryHelper
 
         if (!includeContentBlocks)
         {
-            return await ProjectToLeanProductCardsAsync(query, imageHelper, newCutoff, includeIntroSummary);
+            return ProjectToLeanProductCardsAsync(query, imageHelper, newCutoff, includeIntroSummary);
         }
 
-        var rows = await query
-            .AsNoTracking()
-            .Select(p => new
-            {
-                Id = (int)p.Id,
-                p.Name,
-                BrandName = p.Brand != null ? p.Brand.Name : null,
-                p.CategoryId,
-                CategoryName = p.Category != null ? p.Category.Name : string.Empty,
-                CoverImage = p.Images
-                    .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
-                    .OrderByDescending(i => i.IsPrimary)
-                    .ThenBy(i => i.Id)
-                    .Select(i => i.ImageUrl)
-                    .FirstOrDefault(),
-                p.PricingStrategy,
-                p.WarrantyName,
-                p.WarrantyDurationMonths,
-                Batches = p.Batches
-                    .Where(b => !b.IsDeleted)
-                    .Select(b => new ProductBatchPriceSnapshot(
-                        b.Id,
-                        b.SellingPrice,
-                        b.CostPrice,
-                        b.EffectiveDate,
-                        b.CreatedTime,
-                        b.Quantity,
-                        b.SoldQuantity,
-                        b.IsDeleted))
-                    .ToList(),
-                ContentBlocks = p.ContentBlocks
-                    .Where(block => !block.IsDeleted)
-                    .OrderBy(block => block.SortOrder)
-                    .ThenBy(block => block.Id)
-                    .Select(block => new
-                    {
-                        block.Id,
-                        block.ClientId,
-                        block.Type,
-                        block.Text,
-                        block.ImageUrl,
-                        block.Caption,
-                        block.SortOrder
-                    })
-                    .ToList(),
-                Rating = p.Reviews
-                    .Where(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved)
-                    .Select(r => (decimal?)r.Rating)
-                    .Average() ?? 0m,
-                ReviewCount = p.Reviews.Count(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved),
-                StockQuantity = p.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
-                    ? (p.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
-                    : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
-                AvailabilityEnum = p.Availability,
-                HasStockTrackedBatches = p.Batches.Any(b => !b.IsDeleted && b.Quantity > 0),
-                Availability = p.Availability == ProductAvailability.Available ? "available"
-                    : p.Availability == ProductAvailability.Unavailable ? "unavailable"
-                    : p.Availability == ProductAvailability.Discontinued ? "discontinued"
-                    : p.Availability == ProductAvailability.OutOfStock ? "outofstock"
-                    : "draft",
-                IsNew = p.CreatedTime >= newCutoff,
-                CreatedAt = p.CreatedTime
-            })
-            .ToListAsync();
-
-        var cards = new List<ProductCardDto>(rows.Count);
-        foreach (var row in rows)
-        {
-            var normalizedStrategy = ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy);
-            var resolvedDiscount = ProductPricingCalculator.ResolveDiscount(normalizedStrategy, row.Batches);
-            var resolvedPrice = ProductPricingCalculator.ResolveDisplayPrice(normalizedStrategy, row.Batches);
-
-            decimal price;
-            decimal? discountPrice = null;
-            int? discountPercentage = null;
-
-            if (resolvedDiscount is not null)
-            {
-                price = Math.Round(resolvedDiscount.OriginalPrice, 2, MidpointRounding.AwayFromZero);
-                discountPrice = Math.Round(resolvedDiscount.DiscountPrice, 2, MidpointRounding.AwayFromZero);
-                discountPercentage = resolvedDiscount.Percentage;
-            }
-            else
-            {
-                price = Math.Round(resolvedPrice, 2, MidpointRounding.AwayFromZero);
-            }
-
-            List<ProductContentBlockDto>? blocks = null;
-            string? introSummary = null;
-            if (row.ContentBlocks.Count > 0)
-            {
-                blocks = row.ContentBlocks
-                    .Select(block => new ProductContentBlockDto
-                    {
-                        Id = string.IsNullOrWhiteSpace(block.ClientId) ? block.Id.ToString() : block.ClientId,
-                        Type = block.Type,
-                        Text = block.Text,
-                        Image = NormalizeStoredPath(block.ImageUrl, imageHelper),
-                        Caption = block.Caption,
-                        SortOrder = block.SortOrder
-                    })
-                    .ToList();
-
-                introSummary = ProductContentBlockHelper.BuildIntroSummaryFromTexts(
-                    blocks.Select(block => block.Text));
-            }
-
-            var thumbUrl = await ResolveThumbnailUrlAsync(row.CoverImage, imageHelper);
-
-            cards.Add(new ProductCardDto
-            {
-                Id = row.Id,
-                Name = row.Name,
-                BrandName = row.BrandName,
-                CategoryId = row.CategoryId,
-                CategoryName = row.CategoryName,
-                CoverImage = thumbUrl,
-                ThumbnailUrl = thumbUrl,
-                Price = price,
-                DiscountPrice = discountPrice,
-                DiscountPercentage = discountPercentage,
-                PricingStrategy = normalizedStrategy,
-                WarrantyName = row.WarrantyName,
-                WarrantyDurationMonths = row.WarrantyDurationMonths,
-                WarrantyLabel = ProductWarrantyHelper.BuildWarrantyLabel(row.WarrantyName, row.WarrantyDurationMonths),
-                Rating = Math.Round(row.Rating, 2, MidpointRounding.AwayFromZero),
-                ReviewCount = row.ReviewCount,
-                StockQuantity = row.StockQuantity,
-                IsInStock = ProductStockHelper.ComputeIsInStock(
-                    row.AvailabilityEnum,
-                    row.StockQuantity,
-                    row.HasStockTrackedBatches),
-                Availability = row.Availability,
-                IsNew = row.IsNew,
-                CreatedAt = row.CreatedAt,
-                HasIntroduction = blocks is { Count: > 0 },
-                IntroSummary = introSummary,
-                ContentBlocks = blocks
-            });
-        }
-
-        return cards;
+        return ProjectToProductCardsCoreAsync(
+            query,
+            imageHelper,
+            newCutoff,
+            includeContentBlocks: true,
+            includeIntroSummary: includeIntroSummary);
     }
 
     /// <summary>
-    /// Lean catalog card projection: never loads ContentBlocks rows, attribute values,
-    /// or full batch history. Resolves the single active batch price/cost (or aggregate
-    /// weighted average) directly in SQL.
+    /// Lean 2-phase catalog card projection: loads base scalars in Phase 1 and executes flat,
+    /// index-backed batched lookups in Phase 2; skips ContentBlocks completely unless requested.
     /// </summary>
-    private static async Task<List<ProductCardDto>> ProjectToLeanProductCardsAsync(
+    private static Task<List<ProductCardDto>> ProjectToLeanProductCardsAsync(
         IQueryable<Product> query,
         IImageHelper imageHelper,
         DateTime newCutoff,
         bool includeIntroSummary = false)
     {
-        var rows = await query
-            .AsNoTracking()
-            .Select(p => new
-            {
-                Id = (int)p.Id,
+        return ProjectToProductCardsCoreAsync(
+            query,
+            imageHelper,
+            newCutoff,
+            includeContentBlocks: false,
+            includeIntroSummary: includeIntroSummary);
+    }
+
+    private static async Task<List<ProductCardDto>> ProjectToProductCardsCoreAsync(
+        IQueryable<Product> query,
+        IImageHelper imageHelper,
+        DateTime newCutoff,
+        bool includeContentBlocks,
+        bool includeIntroSummary)
+    {
+        var dbContext = TryResolveDbContext(query);
+        if (dbContext == null)
+        {
+            return await ProjectInMemoryProductCardsAsync(
+                query,
+                imageHelper,
+                newCutoff,
+                includeContentBlocks,
+                includeIntroSummary);
+        }
+
+        // Phase 1: Single flat query returning only the requested page's base product rows
+        var baseQuery = includeIntroSummary
+            ? query.AsNoTracking().Select(p => new ProductCardBaseRow(
+                (int)p.Id,
                 p.Name,
-                BrandName = p.Brand != null ? p.Brand.Name : null,
+                p.Brand != null ? p.Brand.Name : null,
                 p.CategoryId,
-                CategoryName = p.Category != null ? p.Category.Name : string.Empty,
-                CoverImage = p.Images
-                    .Where(i => !i.IsDeleted && i.ImageUrl != null && !i.ImageUrl.StartsWith("data:"))
-                    .OrderByDescending(i => i.IsPrimary)
-                    .ThenBy(i => i.Id)
-                    .Select(i => i.ImageUrl)
-                    .FirstOrDefault(),
+                p.Category != null ? p.Category.Name : string.Empty,
                 p.PricingStrategy,
                 p.WarrantyName,
                 p.WarrantyDurationMonths,
-                FifoBatch = p.Batches
-                    .Where(b => !b.IsDeleted)
-                    .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
-                    .ThenByDescending(b => b.SellingPrice > 0 ? 1 : 0)
-                    .ThenBy(b => b.EffectiveDate)
-                    .ThenBy(b => b.CreatedTime)
-                    .ThenBy(b => b.Id)
-                    .Select(b => new { b.SellingPrice, b.CostPrice })
-                    .FirstOrDefault(),
-                LatestBatch = p.Batches
-                    .Where(b => !b.IsDeleted)
-                    .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
-                    .ThenByDescending(b => b.SellingPrice > 0 ? 1 : 0)
-                    .ThenByDescending(b => b.EffectiveDate)
-                    .ThenByDescending(b => b.CreatedTime)
-                    .ThenByDescending(b => b.Id)
-                    .Select(b => new { b.SellingPrice, b.CostPrice })
-                    .FirstOrDefault(),
-                HighestBatch = p.Batches
-                    .Where(b => !b.IsDeleted)
-                    .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
-                    .ThenByDescending(b => b.SellingPrice > 0 ? 1 : 0)
-                    .ThenByDescending(b => b.SellingPrice)
-                    .ThenByDescending(b => b.EffectiveDate)
-                    .Select(b => new { b.SellingPrice, b.CostPrice })
-                    .FirstOrDefault(),
-                LowestBatch = p.Batches
-                    .Where(b => !b.IsDeleted)
-                    .OrderByDescending(b => b.Quantity - b.SoldQuantity > 0 ? 1 : 0)
-                    .ThenByDescending(b => b.SellingPrice > 0 ? 1 : 0)
-                    .ThenBy(b => b.SellingPrice)
-                    .ThenBy(b => b.EffectiveDate)
-                    .Select(b => new { b.SellingPrice, b.CostPrice })
-                    .FirstOrDefault(),
-                AvgRemainingQty = p.Batches
-                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
-                    .Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0,
-                AvgWeightedSelling = p.Batches
-                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
-                    .Sum(b => (decimal?)(b.SellingPrice * (b.Quantity - b.SoldQuantity))) ?? 0m,
-                AvgWeightedCost = p.Batches
-                    .Where(b => !b.IsDeleted && b.Quantity - b.SoldQuantity > 0 && b.SellingPrice > 0)
-                    .Sum(b => (decimal?)(b.CostPrice * (b.Quantity - b.SoldQuantity))) ?? 0m,
-                AvgFallbackSelling = p.Batches
-                    .Where(b => !b.IsDeleted && b.SellingPrice > 0)
-                    .Select(b => (decimal?)b.SellingPrice)
-                    .Average() ?? 0m,
-                AvgFallbackCost = p.Batches
-                    .Where(b => !b.IsDeleted && b.SellingPrice > 0)
-                    .Select(b => (decimal?)b.CostPrice)
-                    .Average() ?? 0m,
-                HasIntroduction = p.ContentBlocks.Any(block => !block.IsDeleted),
-                Description = includeIntroSummary ? p.Description : null,
-                IntroBlockText = includeIntroSummary
-                    ? p.ContentBlocks
-                        .Where(block => !block.IsDeleted && block.Text != null && block.Text != "")
-                        .OrderBy(block => block.Type == "paragraph" ? 0 : 1)
-                        .ThenBy(block => block.SortOrder)
-                        .ThenBy(block => block.Id)
-                        .Select(block => block.Text)
-                        .FirstOrDefault()
-                    : null,
-                Rating = p.Reviews
-                    .Where(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved)
-                    .Select(r => (decimal?)r.Rating)
-                    .Average() ?? 0m,
-                ReviewCount = p.Reviews.Count(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved),
-                StockQuantity = p.Stocks.Any(st => !st.IsDeleted && st.Quantity > 0)
-                    ? (p.Stocks.Where(st => !st.IsDeleted && st.Quantity > 0).Sum(st => (int?)(st.Quantity - st.ReservedQuantity)) ?? 0)
-                    : (p.Batches.Where(b => !b.IsDeleted).Sum(b => (int?)(b.Quantity - b.SoldQuantity)) ?? 0),
-                AvailabilityEnum = p.Availability,
-                HasStockTrackedBatches = p.Batches.Any(b => !b.IsDeleted && b.Quantity > 0),
-                Availability = p.Availability == ProductAvailability.Available ? "available"
-                    : p.Availability == ProductAvailability.Unavailable ? "unavailable"
-                    : p.Availability == ProductAvailability.Discontinued ? "discontinued"
-                    : p.Availability == ProductAvailability.OutOfStock ? "outofstock"
-                    : "draft",
-                IsNew = p.CreatedTime >= newCutoff,
-                CreatedAt = p.CreatedTime
-            })
-            .ToListAsync();
+                p.Availability,
+                p.CreatedTime,
+                p.Description))
+            : query.AsNoTracking().Select(p => new ProductCardBaseRow(
+                (int)p.Id,
+                p.Name,
+                p.Brand != null ? p.Brand.Name : null,
+                p.CategoryId,
+                p.Category != null ? p.Category.Name : string.Empty,
+                p.PricingStrategy,
+                p.WarrantyName,
+                p.WarrantyDurationMonths,
+                p.Availability,
+                p.CreatedTime,
+                null));
 
-        var cards = new List<ProductCardDto>(rows.Count);
-        foreach (var row in rows)
+        var baseRows = await baseQuery.ToListAsync();
+        if (baseRows.Count == 0)
         {
-            var normalizedStrategy = ProductPricingCalculator.NormalizeStrategy(row.PricingStrategy);
-            decimal sellingPrice;
-            decimal costPrice;
+            return new List<ProductCardDto>();
+        }
 
-            if (normalizedStrategy == ProductPricingCalculator.StrategyAverage)
+        var productIds = baseRows.Select(r => (long)r.Id).Distinct().ToList();
+
+        // Phase 2: Flat WHERE ProductId IN (...) batched lookups (zero ROW_NUMBER(), zero correlated subqueries)
+        var coverImagesByProduct = await LoadBatchedCoverImagesAsync(dbContext, productIds);
+        var batchesByProduct = await LoadBatchedInventoryBatchesAsync(dbContext, productIds);
+        var stocksByProduct = await LoadBatchedStocksAsync(dbContext, productIds);
+        var reviewsByProduct = await LoadBatchedReviewStatsAsync(dbContext, productIds);
+
+        Dictionary<long, List<ProductContentBlockDto>>? fullBlocksByProduct = null;
+        Dictionary<long, string?>? introBlockTextByProduct = null;
+        HashSet<long>? productsWithIntroBlocks = null;
+
+        if (includeContentBlocks)
+        {
+            fullBlocksByProduct = await LoadBatchedContentBlocksAsync(dbContext, productIds, imageHelper);
+        }
+        else if (includeIntroSummary)
+        {
+            (productsWithIntroBlocks, introBlockTextByProduct) =
+                await LoadBatchedIntroSummariesAsync(dbContext, productIds);
+        }
+
+        var cards = new List<ProductCardDto>(baseRows.Count);
+        foreach (var row in baseRows)
+        {
+            long productId = row.Id;
+            coverImagesByProduct.TryGetValue(productId, out var rawCoverImage);
+            batchesByProduct.TryGetValue(productId, out var productBatches);
+            var hasActiveStocks = stocksByProduct.TryGetValue(productId, out var activeStockQty);
+            var hasReviewStats = reviewsByProduct.TryGetValue(productId, out var reviewStats);
+
+            List<ProductContentBlockDto>? blocks = null;
+            bool hasIntroduction;
+            string? introSummary = null;
+
+            if (includeContentBlocks)
             {
-                if (row.AvgRemainingQty > 0)
+                if (fullBlocksByProduct != null &&
+                    fullBlocksByProduct.TryGetValue(productId, out var loadedBlocks) &&
+                    loadedBlocks.Count > 0)
                 {
-                    sellingPrice = Math.Round(row.AvgWeightedSelling / row.AvgRemainingQty, 2, MidpointRounding.AwayFromZero);
-                    costPrice = Math.Round(row.AvgWeightedCost / row.AvgRemainingQty, 2, MidpointRounding.AwayFromZero);
+                    blocks = loadedBlocks;
+                    hasIntroduction = true;
+                    introSummary = ProductContentBlockHelper.BuildIntroSummaryFromTexts(
+                        loadedBlocks.Select(b => b.Text),
+                        includeIntroSummary ? row.Description : null);
                 }
                 else
                 {
-                    sellingPrice = Math.Round(row.AvgFallbackSelling, 2, MidpointRounding.AwayFromZero);
-                    costPrice = Math.Round(row.AvgFallbackCost, 2, MidpointRounding.AwayFromZero);
+                    hasIntroduction = false;
+                    introSummary = includeIntroSummary
+                        ? ProductContentBlockHelper.BuildIntroSummaryFromTexts(null, row.Description)
+                        : null;
                 }
+            }
+            else if (includeIntroSummary)
+            {
+                hasIntroduction = productsWithIntroBlocks != null && productsWithIntroBlocks.Contains(productId);
+                string? introText = null;
+                introBlockTextByProduct?.TryGetValue(productId, out introText);
+                introSummary = ProductContentBlockHelper.BuildIntroSummaryFromTexts(
+                    introText is not null ? new[] { introText } : null,
+                    row.Description);
             }
             else
             {
-                var selected = normalizedStrategy switch
-                {
-                    ProductPricingCalculator.StrategyLatest or ProductPricingCalculator.StrategyLifo => row.LatestBatch,
-                    ProductPricingCalculator.StrategyHighest => row.HighestBatch,
-                    ProductPricingCalculator.StrategyLowest => row.LowestBatch,
-                    _ => row.FifoBatch
-                };
-
-                sellingPrice = Math.Round(selected?.SellingPrice ?? 0m, 2, MidpointRounding.AwayFromZero);
-                costPrice = Math.Round(selected?.CostPrice ?? 0m, 2, MidpointRounding.AwayFromZero);
+                hasIntroduction = false;
             }
 
-            decimal price = sellingPrice;
-            decimal? discountPrice = null;
-            int? discountPercentage = null;
+            cards.Add(await BuildProductCardAsync(
+                id: row.Id,
+                name: row.Name,
+                brandName: row.BrandName,
+                categoryId: row.CategoryId,
+                categoryName: row.CategoryName,
+                pricingStrategy: row.PricingStrategy,
+                warrantyName: row.WarrantyName,
+                warrantyDurationMonths: row.WarrantyDurationMonths,
+                availability: row.Availability,
+                createdTime: row.CreatedTime,
+                newCutoff: newCutoff,
+                rawCoverImage: rawCoverImage,
+                batches: productBatches,
+                hasActiveStocks: hasActiveStocks,
+                activeStockQty: activeStockQty,
+                rating: hasReviewStats ? reviewStats.Rating : 0m,
+                reviewCount: hasReviewStats ? reviewStats.ReviewCount : 0,
+                hasIntroduction: hasIntroduction,
+                introSummary: introSummary,
+                contentBlocks: blocks,
+                imageHelper: imageHelper));
+        }
 
-            if (costPrice > sellingPrice && sellingPrice > 0m)
+        return cards;
+    }
+
+    public static async Task<Dictionary<long, string?>> LoadBatchedCoverImagesAsync(
+        DbContext dbContext,
+        IReadOnlyCollection<long> productIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (productIds.Count == 0)
+        {
+            return new Dictionary<long, string?>();
+        }
+
+        var rows = await dbContext.Set<ProductImage>()
+            .AsNoTracking()
+            .Where(i => productIds.Contains(i.ProductId) &&
+                        !i.IsDeleted &&
+                        i.ImageUrl != null &&
+                        !i.ImageUrl.StartsWith("data:"))
+            .Select(i => new
             {
-                var pct = (int)Math.Round((costPrice - sellingPrice) * 100m / costPrice);
-                if (pct > 0)
+                i.ProductId,
+                i.Id,
+                i.ImageUrl,
+                i.IsPrimary
+            })
+            .ToListAsync(cancellationToken);
+
+        var bestByProduct = new Dictionary<long, (long Id, bool IsPrimary, string Url)>(productIds.Count);
+        foreach (var row in rows)
+        {
+            if (string.IsNullOrWhiteSpace(row.ImageUrl) ||
+                row.ImageUrl.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+            {
+                continue;
+            }
+
+            if (!bestByProduct.TryGetValue(row.ProductId, out var current) ||
+                (row.IsPrimary && !current.IsPrimary) ||
+                (row.IsPrimary == current.IsPrimary && row.Id < current.Id))
+            {
+                bestByProduct[row.ProductId] = (row.Id, row.IsPrimary, row.ImageUrl);
+            }
+        }
+
+        var result = new Dictionary<long, string?>(bestByProduct.Count);
+        foreach (var kvp in bestByProduct)
+        {
+            result[kvp.Key] = kvp.Value.Url;
+        }
+
+        return result;
+    }
+
+    public static async Task<Dictionary<long, List<ProductBatchPriceSnapshot>>> LoadBatchedInventoryBatchesAsync(
+        DbContext dbContext,
+        IReadOnlyCollection<long> productIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (productIds.Count == 0)
+        {
+            return new Dictionary<long, List<ProductBatchPriceSnapshot>>();
+        }
+
+        var rows = await dbContext.Set<ProductInventoryBatch>()
+            .AsNoTracking()
+            .Where(b => productIds.Contains(b.ProductId) && !b.IsDeleted)
+            .Select(b => new
+            {
+                b.ProductId,
+                b.Id,
+                b.SellingPrice,
+                b.CostPrice,
+                b.EffectiveDate,
+                b.CreatedTime,
+                b.Quantity,
+                b.SoldQuantity
+            })
+            .ToListAsync(cancellationToken);
+
+        var byProduct = new Dictionary<long, List<ProductBatchPriceSnapshot>>(productIds.Count);
+        foreach (var row in rows)
+        {
+            if (!byProduct.TryGetValue(row.ProductId, out var list))
+            {
+                list = new List<ProductBatchPriceSnapshot>();
+                byProduct[row.ProductId] = list;
+            }
+
+            list.Add(new ProductBatchPriceSnapshot(
+                row.Id,
+                row.SellingPrice,
+                row.CostPrice,
+                row.EffectiveDate,
+                row.CreatedTime,
+                row.Quantity,
+                row.SoldQuantity,
+                IsDeleted: false));
+        }
+
+        return byProduct;
+    }
+
+    public static async Task<Dictionary<long, int>> LoadBatchedStocksAsync(
+        DbContext dbContext,
+        IReadOnlyCollection<long> productIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (productIds.Count == 0)
+        {
+            return new Dictionary<long, int>();
+        }
+
+        var rows = await dbContext.Set<ProductStock>()
+            .AsNoTracking()
+            .Where(st => productIds.Contains(st.ProductId) && !st.IsDeleted && st.Quantity > 0)
+            .GroupBy(st => st.ProductId)
+            .Select(g => new
+            {
+                ProductId = g.Key,
+                StockQty = g.Sum(st => st.Quantity - st.ReservedQuantity)
+            })
+            .ToListAsync(cancellationToken);
+
+        return rows.ToDictionary(r => r.ProductId, r => r.StockQty);
+    }
+
+    private static async Task<Dictionary<long, (decimal Rating, int ReviewCount)>> LoadBatchedReviewStatsAsync(
+        DbContext dbContext,
+        IReadOnlyCollection<long> productIds,
+        CancellationToken cancellationToken = default)
+    {
+        if (productIds.Count == 0)
+        {
+            return new Dictionary<long, (decimal Rating, int ReviewCount)>();
+        }
+
+        var rows = await dbContext.Set<ProductReview>()
+            .AsNoTracking()
+            .Where(r => productIds.Contains(r.ProductId) &&
+                        !r.IsDeleted &&
+                        r.IsApproved &&
+                        r.Status == ProductReviewStatus.Approved)
+            .GroupBy(r => r.ProductId)
+            .Select(g => new
+            {
+                ProductId = g.Key,
+                AvgRating = g.Average(r => (double)r.Rating),
+                ReviewCount = g.Count()
+            })
+            .ToListAsync(cancellationToken);
+
+        var result = new Dictionary<long, (decimal Rating, int ReviewCount)>(rows.Count);
+        foreach (var row in rows)
+        {
+            result[row.ProductId] = (
+                Math.Round((decimal)row.AvgRating, 2, MidpointRounding.AwayFromZero),
+                row.ReviewCount);
+        }
+
+        return result;
+    }
+
+    private static async Task<Dictionary<long, List<ProductContentBlockDto>>> LoadBatchedContentBlocksAsync(
+        DbContext dbContext,
+        IReadOnlyCollection<long> productIds,
+        IImageHelper imageHelper,
+        CancellationToken cancellationToken = default)
+    {
+        var result = new Dictionary<long, List<ProductContentBlockDto>>();
+        if (productIds.Count == 0)
+        {
+            return result;
+        }
+
+        var rows = await dbContext.Set<ProductContentBlock>()
+            .AsNoTracking()
+            .Where(b => productIds.Contains(b.ProductId) && !b.IsDeleted)
+            .OrderBy(b => b.ProductId)
+            .ThenBy(b => b.SortOrder)
+            .ThenBy(b => b.Id)
+            .Select(b => new
+            {
+                b.ProductId,
+                b.Id,
+                b.ClientId,
+                b.Type,
+                b.Text,
+                b.ImageUrl,
+                b.Caption,
+                b.SortOrder
+            })
+            .ToListAsync(cancellationToken);
+
+        foreach (var block in rows)
+        {
+            if (!result.TryGetValue(block.ProductId, out var list))
+            {
+                list = new List<ProductContentBlockDto>();
+                result[block.ProductId] = list;
+            }
+
+            list.Add(new ProductContentBlockDto
+            {
+                Id = string.IsNullOrWhiteSpace(block.ClientId) ? block.Id.ToString() : block.ClientId,
+                Type = block.Type,
+                Text = block.Text,
+                Image = NormalizeStoredPath(block.ImageUrl, imageHelper),
+                Caption = block.Caption,
+                SortOrder = block.SortOrder
+            });
+        }
+
+        return result;
+    }
+
+    private static async Task<(HashSet<long> ProductsWithIntro, Dictionary<long, string?> IntroTextByProduct)>
+        LoadBatchedIntroSummariesAsync(
+            DbContext dbContext,
+            IReadOnlyCollection<long> productIds,
+            CancellationToken cancellationToken = default)
+    {
+        var productsWithIntro = new HashSet<long>();
+        var introTextByProduct = new Dictionary<long, string?>();
+        if (productIds.Count == 0)
+        {
+            return (productsWithIntro, introTextByProduct);
+        }
+
+        var rows = await dbContext.Set<ProductContentBlock>()
+            .AsNoTracking()
+            .Where(b => productIds.Contains(b.ProductId) && !b.IsDeleted)
+            .OrderBy(b => b.ProductId)
+            .ThenBy(b => b.SortOrder)
+            .ThenBy(b => b.Id)
+            .Select(b => new
+            {
+                b.ProductId,
+                b.Id,
+                b.Type,
+                b.Text,
+                b.SortOrder
+            })
+            .ToListAsync(cancellationToken);
+
+        var preferredParagraphByProduct = new Dictionary<long, string>();
+        var fallbackTextByProduct = new Dictionary<long, string>();
+
+        foreach (var row in rows)
+        {
+            productsWithIntro.Add(row.ProductId);
+
+            if (string.IsNullOrWhiteSpace(row.Text))
+            {
+                continue;
+            }
+
+            if (row.Type == "paragraph")
+            {
+                preferredParagraphByProduct.TryAdd(row.ProductId, row.Text);
+            }
+            else
+            {
+                fallbackTextByProduct.TryAdd(row.ProductId, row.Text);
+            }
+        }
+
+        foreach (var productId in productsWithIntro)
+        {
+            if (preferredParagraphByProduct.TryGetValue(productId, out var para))
+            {
+                introTextByProduct[productId] = para;
+            }
+            else if (fallbackTextByProduct.TryGetValue(productId, out var fallback))
+            {
+                introTextByProduct[productId] = fallback;
+            }
+        }
+
+        return (productsWithIntro, introTextByProduct);
+    }
+
+    public static async Task<ProductCardDto> BuildProductCardAsync(
+        int id,
+        string name,
+        string? brandName,
+        int categoryId,
+        string categoryName,
+        string? pricingStrategy,
+        string? warrantyName,
+        int? warrantyDurationMonths,
+        ProductAvailability availability,
+        DateTime createdTime,
+        DateTime newCutoff,
+        string? rawCoverImage,
+        IReadOnlyList<ProductBatchPriceSnapshot>? batches,
+        bool hasActiveStocks,
+        int activeStockQty,
+        decimal rating,
+        int reviewCount,
+        bool hasIntroduction,
+        string? introSummary,
+        List<ProductContentBlockDto>? contentBlocks,
+        IImageHelper imageHelper)
+    {
+        var normalizedStrategy = ProductPricingCalculator.NormalizeStrategy(pricingStrategy);
+        var resolvedDiscount = ProductPricingCalculator.ResolveDiscount(normalizedStrategy, batches);
+        var resolvedPrice = ProductPricingCalculator.ResolveDisplayPrice(normalizedStrategy, batches);
+
+        decimal price;
+        decimal? discountPrice = null;
+        int? discountPercentage = null;
+
+        if (resolvedDiscount is not null)
+        {
+            price = Math.Round(resolvedDiscount.OriginalPrice, 2, MidpointRounding.AwayFromZero);
+            discountPrice = Math.Round(resolvedDiscount.DiscountPrice, 2, MidpointRounding.AwayFromZero);
+            discountPercentage = resolvedDiscount.Percentage;
+        }
+        else
+        {
+            price = Math.Round(resolvedPrice, 2, MidpointRounding.AwayFromZero);
+        }
+
+        int batchStockQty = 0;
+        bool hasStockTrackedBatches = false;
+        if (batches is { Count: > 0 })
+        {
+            for (var i = 0; i < batches.Count; i++)
+            {
+                var b = batches[i];
+                if (b.IsDeleted)
+                    continue;
+                batchStockQty += b.Quantity - b.SoldQuantity;
+                if (b.Quantity > 0)
+                    hasStockTrackedBatches = true;
+            }
+        }
+
+        var stockQuantity = hasActiveStocks ? activeStockQty : batchStockQty;
+        var thumbUrl = await ResolveThumbnailUrlAsync(rawCoverImage, imageHelper);
+
+        return new ProductCardDto
+        {
+            Id = id,
+            Name = name,
+            BrandName = brandName,
+            CategoryId = categoryId,
+            CategoryName = categoryName,
+            CoverImage = thumbUrl,
+            ThumbnailUrl = thumbUrl,
+            Price = price,
+            DiscountPrice = discountPrice,
+            DiscountPercentage = discountPercentage,
+            PricingStrategy = normalizedStrategy,
+            WarrantyName = warrantyName,
+            WarrantyDurationMonths = warrantyDurationMonths,
+            WarrantyLabel = ProductWarrantyHelper.BuildWarrantyLabel(warrantyName, warrantyDurationMonths),
+            Rating = Math.Round(rating, 2, MidpointRounding.AwayFromZero),
+            ReviewCount = reviewCount,
+            StockQuantity = stockQuantity,
+            IsInStock = ProductStockHelper.ComputeIsInStock(
+                availability,
+                stockQuantity,
+                hasStockTrackedBatches),
+            Availability = FormatAvailability(availability),
+            IsNew = createdTime >= newCutoff,
+            CreatedAt = createdTime,
+            HasIntroduction = hasIntroduction,
+            IntroSummary = introSummary,
+            ContentBlocks = contentBlocks
+        };
+    }
+
+    public static string FormatAvailability(ProductAvailability availability) => availability switch
+    {
+        ProductAvailability.Available => "available",
+        ProductAvailability.Unavailable => "unavailable",
+        ProductAvailability.Discontinued => "discontinued",
+        ProductAvailability.OutOfStock => "outofstock",
+        _ => "draft"
+    };
+
+    private static async Task<List<ProductCardDto>> ProjectInMemoryProductCardsAsync(
+        IQueryable<Product> query,
+        IImageHelper imageHelper,
+        DateTime newCutoff,
+        bool includeContentBlocks,
+        bool includeIntroSummary)
+    {
+        var products = query.ToList();
+        var cards = new List<ProductCardDto>(products.Count);
+
+        foreach (var p in products)
+        {
+            var rawCover = p.Images?
+                .Where(i => !i.IsDeleted && !string.IsNullOrWhiteSpace(i.ImageUrl) && !i.ImageUrl.TrimStart().StartsWith("data:", StringComparison.OrdinalIgnoreCase))
+                .OrderByDescending(i => i.IsPrimary)
+                .ThenBy(i => i.Id)
+                .Select(i => i.ImageUrl)
+                .FirstOrDefault();
+
+            var batches = p.Batches?
+                .Where(b => !b.IsDeleted)
+                .Select(b => new ProductBatchPriceSnapshot(
+                    b.Id,
+                    b.SellingPrice,
+                    b.CostPrice,
+                    b.EffectiveDate,
+                    b.CreatedTime,
+                    b.Quantity,
+                    b.SoldQuantity,
+                    b.IsDeleted))
+                .ToList();
+
+            var activeStocks = p.Stocks?
+                .Where(st => !st.IsDeleted && st.Quantity > 0)
+                .ToList();
+            var hasActiveStocks = activeStocks is { Count: > 0 };
+            var activeStockQty = hasActiveStocks ? activeStocks!.Sum(st => st.Quantity - st.ReservedQuantity) : 0;
+
+            var approvedReviews = p.Reviews?
+                .Where(r => !r.IsDeleted && r.IsApproved && r.Status == ProductReviewStatus.Approved)
+                .ToList();
+            var reviewCount = approvedReviews?.Count ?? 0;
+            var rating = reviewCount > 0 ? (decimal)approvedReviews!.Average(r => r.Rating) : 0m;
+
+            List<ProductContentBlockDto>? blocks = null;
+            bool hasIntroduction = false;
+            string? introSummary = null;
+
+            if (includeContentBlocks || includeIntroSummary)
+            {
+                var nonDeletedBlocks = p.ContentBlocks?
+                    .Where(b => !b.IsDeleted)
+                    .OrderBy(b => b.SortOrder)
+                    .ThenBy(b => b.Id)
+                    .ToList();
+                hasIntroduction = nonDeletedBlocks is { Count: > 0 };
+
+                if (includeContentBlocks && nonDeletedBlocks is { Count: > 0 })
                 {
-                    price = Math.Round(costPrice, 2, MidpointRounding.AwayFromZero);
-                    discountPrice = sellingPrice;
-                    discountPercentage = pct;
+                    blocks = nonDeletedBlocks
+                        .Select(block => new ProductContentBlockDto
+                        {
+                            Id = string.IsNullOrWhiteSpace(block.ClientId) ? block.Id.ToString() : block.ClientId,
+                            Type = block.Type,
+                            Text = block.Text,
+                            Image = NormalizeStoredPath(block.ImageUrl, imageHelper),
+                            Caption = block.Caption,
+                            SortOrder = block.SortOrder
+                        })
+                        .ToList();
+                    introSummary = ProductContentBlockHelper.BuildIntroSummaryFromTexts(
+                        blocks.Select(b => b.Text),
+                        includeIntroSummary ? p.Description : null);
+                }
+                else if (includeIntroSummary)
+                {
+                    var introText = nonDeletedBlocks?
+                        .Where(b => !string.IsNullOrWhiteSpace(b.Text))
+                        .OrderBy(b => b.Type == "paragraph" ? 0 : 1)
+                        .ThenBy(b => b.SortOrder)
+                        .ThenBy(b => b.Id)
+                        .Select(b => b.Text)
+                        .FirstOrDefault();
+                    introSummary = ProductContentBlockHelper.BuildIntroSummaryFromTexts(
+                        introText is not null ? new[] { introText } : null,
+                        p.Description);
                 }
             }
 
-            var thumbUrl = await ResolveThumbnailUrlAsync(row.CoverImage, imageHelper);
-            var introSummary = includeIntroSummary
-                ? ProductContentBlockHelper.BuildIntroSummaryFromTexts(
-                    row.IntroBlockText is not null ? new[] { row.IntroBlockText } : null,
-                    row.Description)
-                : null;
-
-            cards.Add(new ProductCardDto
-            {
-                Id = row.Id,
-                Name = row.Name,
-                BrandName = row.BrandName,
-                CategoryId = row.CategoryId,
-                CategoryName = row.CategoryName,
-                CoverImage = thumbUrl,
-                ThumbnailUrl = thumbUrl,
-                Price = price,
-                DiscountPrice = discountPrice,
-                DiscountPercentage = discountPercentage,
-                PricingStrategy = normalizedStrategy,
-                WarrantyName = row.WarrantyName,
-                WarrantyDurationMonths = row.WarrantyDurationMonths,
-                WarrantyLabel = ProductWarrantyHelper.BuildWarrantyLabel(row.WarrantyName, row.WarrantyDurationMonths),
-                Rating = Math.Round(row.Rating, 2, MidpointRounding.AwayFromZero),
-                ReviewCount = row.ReviewCount,
-                StockQuantity = row.StockQuantity,
-                IsInStock = ProductStockHelper.ComputeIsInStock(
-                    row.AvailabilityEnum,
-                    row.StockQuantity,
-                    row.HasStockTrackedBatches),
-                Availability = row.Availability,
-                IsNew = row.IsNew,
-                CreatedAt = row.CreatedAt,
-                HasIntroduction = row.HasIntroduction,
-                IntroSummary = introSummary,
-                ContentBlocks = null
-            });
+            cards.Add(await BuildProductCardAsync(
+                id: (int)p.Id,
+                name: p.Name,
+                brandName: p.Brand?.Name,
+                categoryId: p.CategoryId,
+                categoryName: p.Category?.Name ?? string.Empty,
+                pricingStrategy: p.PricingStrategy,
+                warrantyName: p.WarrantyName,
+                warrantyDurationMonths: p.WarrantyDurationMonths,
+                availability: p.Availability,
+                createdTime: p.CreatedTime,
+                newCutoff: newCutoff,
+                rawCoverImage: rawCover,
+                batches: batches,
+                hasActiveStocks: hasActiveStocks,
+                activeStockQty: activeStockQty,
+                rating: rating,
+                reviewCount: reviewCount,
+                hasIntroduction: hasIntroduction,
+                introSummary: introSummary,
+                contentBlocks: blocks,
+                imageHelper: imageHelper));
         }
 
         return cards;

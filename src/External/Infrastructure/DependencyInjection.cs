@@ -48,7 +48,7 @@ public static class DependencyInjection
         });
 
         // Redis Distributed Cache - Singleton (shared across app lifetime)
-        // Fall back to in-memory distributed cache when unconfigured; enforce fast timeouts when configured.
+        // Fall back to in-memory distributed cache when unconfigured; enforce fast timeouts and IPv4 loopback when configured.
         var redisConnection = configuration.GetConnectionString("RedisConnection");
         if (string.IsNullOrWhiteSpace(redisConnection))
         {
@@ -61,6 +61,19 @@ public static class DependencyInjection
             redisOptions.ConnectTimeout = 1500;
             redisOptions.SyncTimeout = 1500;
             redisOptions.AsyncTimeout = 1500;
+            redisOptions.ConnectRetry = 1;
+
+            // Normalize 'localhost' to 127.0.0.1 to avoid IPv6 (::1) DNS/connect stalls.
+            for (var i = 0; i < redisOptions.EndPoints.Count; i++)
+            {
+                if (redisOptions.EndPoints[i] is System.Net.DnsEndPoint dns &&
+                    string.Equals(dns.Host, "localhost", StringComparison.OrdinalIgnoreCase))
+                {
+                    redisOptions.EndPoints[i] = new System.Net.IPEndPoint(
+                        System.Net.IPAddress.Loopback,
+                        dns.Port > 0 ? dns.Port : 6379);
+                }
+            }
 
             services.AddStackExchangeRedisCache(options =>
             {

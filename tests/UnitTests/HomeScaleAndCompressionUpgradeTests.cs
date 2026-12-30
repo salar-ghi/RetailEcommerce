@@ -342,7 +342,7 @@ public class HomeScaleAndCompressionUpgradeTests : IDisposable
 
         telemetryStore.Reset();
         var (desktop, mobile) = await homeService.BuildHomeSnapshotsAsync();
-        Assert.Equal(3, telemetryStore.GetSnapshot().TotalQueriesTracked);
+        Assert.Equal(6, telemetryStore.GetSnapshot().TotalQueriesTracked);
 
         Assert.Equal("images/banners/hero-desktop.webp", Assert.Single(desktop.HeroBanners).ImageUrl);
         Assert.Equal("images/banners/hero-mobile.webp", Assert.Single(mobile.HeroBanners).ImageUrl);
@@ -644,10 +644,14 @@ public class HomeScaleAndCompressionUpgradeTests : IDisposable
         }
 
         AssertIndex(typeof(Product), ["IsActive", "IsDeleted", "CategoryId", "CreatedTime", "Id"], [false, false, false, true, true]);
+        AssertIndex(typeof(Product), ["IsDeleted", "IsActive", "CategoryId", "CreatedTime"], [false, false, false, true]);
+        AssertIndex(typeof(Product), ["IsDeleted", "IsActive", "BrandId", "CreatedTime"], [false, false, false, true]);
         AssertIndex(typeof(Product), ["IsActive", "IsDeleted", "Id"], [false, false, true]);
         AssertIndex(typeof(Product), ["IsActive", "IsDeleted", "CreatedTime", "Id"], [false, false, true, true]);
+        AssertIndex(typeof(ProductInventoryBatch), ["ProductId", "IsDeleted"]);
         AssertIndex(typeof(ProductInventoryBatch), ["ProductId", "IsDeleted", "SellingPrice", "CostPrice"]);
         AssertIndex(typeof(ProductInventoryBatch), ["IsDeleted", "SellingPrice", "CostPrice", "ProductId"], expectedFilter: "[IsDeleted] = 0 AND [SellingPrice] > 0");
+        AssertIndex(typeof(ProductImage), ["ProductId", "IsDeleted", "IsPrimary"], [false, false, true]);
         AssertIndex(typeof(Banner), ["IsActive", "IsDeleted"]);
         AssertIndex(typeof(BannerPlacementMap), ["PlacementId", "BannerId"]);
     }
@@ -666,10 +670,13 @@ public class HomeScaleAndCompressionUpgradeTests : IDisposable
         var sqlCheck = new SqlReadinessHealthCheck(sp.GetRequiredService<IServiceScopeFactory>());
         var sqlResult = await sqlCheck.CheckHealthAsync(new HealthCheckContext());
         Assert.Equal(HealthStatus.Healthy, sqlResult.Status);
+        Assert.Contains("Connected", sqlResult.Description);
 
         var noRedisConfig = new ConfigurationBuilder().Build();
         var redisCheckFallback = new RedisReadinessHealthCheck(new Mock<IDistributedCache>().Object, noRedisConfig);
-        Assert.Equal(HealthStatus.Healthy, (await redisCheckFallback.CheckHealthAsync(new HealthCheckContext())).Status);
+        var fallbackResult = await redisCheckFallback.CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(HealthStatus.Healthy, fallbackResult.Status);
+        Assert.Contains("Connected", fallbackResult.Description);
 
         var withRedisConfig = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?> { ["ConnectionStrings:RedisConnection"] = "127.0.0.1:6379" })
@@ -679,7 +686,9 @@ public class HomeScaleAndCompressionUpgradeTests : IDisposable
             .ThrowsAsync(new TimeoutException("Redis down"));
 
         var redisCheckDown = new RedisReadinessHealthCheck(failingCache.Object, withRedisConfig);
-        Assert.Equal(HealthStatus.Unhealthy, (await redisCheckDown.CheckHealthAsync(new HealthCheckContext())).Status);
+        var downResult = await redisCheckDown.CheckHealthAsync(new HealthCheckContext());
+        Assert.Equal(HealthStatus.Unhealthy, downResult.Status);
+        Assert.Contains("Unreachable", downResult.Description);
     }
 
     private static HomeIndexDto CreateFullHomeDto(int productCountPerCarousel, int bannerCount, string bannerTitlePrefix = "Banner")

@@ -3340,6 +3340,9 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
 
                 b.HasIndex("IsDeleted", "IsActive", "BrandId");
 
+                b.HasIndex("IsDeleted", "IsActive", "BrandId", "CreatedTime")
+                    .IsDescending(false, false, false, true);
+
                 b.HasIndex("IsActive", "IsDeleted", "CreatedTime", "Id")
                     .IsDescending(false, false, true, true);
 
@@ -3700,6 +3703,8 @@ partial class AppDbContextModelSnapshot : ModelSnapshot
                     .HasColumnType("int");
 
                 b.HasKey("Id");
+
+                b.HasIndex("ProductId", "IsDeleted");
 
                 b.HasIndex("ProductId", "IsDeleted", "EffectiveDate");
 
