@@ -9,10 +9,14 @@ public class MediaController : ControllerBase
     private const long MaxUploadSizeBytes = 10 * 1024 * 1024; // 10 MB
 
     private readonly IImageHelper _imageHelper;
+    private readonly ILogger<MediaController>? _logger;
 
-    public MediaController(IImageHelper imageHelper)
+    public MediaController(
+        IImageHelper imageHelper,
+        ILogger<MediaController>? logger = null)
     {
         _imageHelper = imageHelper;
+        _logger = logger;
     }
 
     [HttpPost("upload")]
@@ -24,7 +28,7 @@ public class MediaController : ControllerBase
         [FromQuery(Name = "folder")] string? queryFolder = null,
         CancellationToken cancellationToken = default)
     {
-        var file = request.File ?? Request?.Form?.Files.FirstOrDefault();
+        var file = request?.File ?? Request?.Form?.Files.FirstOrDefault();
         if (file == null || file.Length == 0)
         {
             return BadRequest(new { message = "Image file is required." });
@@ -36,18 +40,23 @@ public class MediaController : ControllerBase
         }
 
         var (subFolder, prefix, options) = ResolveUploadTarget(
-            request.EntityType ?? queryEntityType,
-            request.Folder ?? queryFolder,
-            request.Prefix);
+            request?.EntityType ?? queryEntityType,
+            request?.Folder ?? queryFolder,
+            request?.Prefix);
 
-        var saved = await _imageHelper.SaveUploadedImageAsync(
+        var (saved, errorResult) = await TrySaveUploadedFileAsync(
             file,
             subFolder,
             prefix,
             options,
             cancellationToken);
 
-        return Ok(new MediaUploadResponseDto(saved.Url, saved.ThumbUrl));
+        if (errorResult != null)
+        {
+            return errorResult;
+        }
+
+        return Ok(new MediaUploadResponseDto(saved!.Url, saved.ThumbUrl));
     }
 
     [HttpPost("upload-multiple")]
@@ -59,7 +68,7 @@ public class MediaController : ControllerBase
         [FromQuery(Name = "folder")] string? queryFolder = null,
         CancellationToken cancellationToken = default)
     {
-        var files = request.Files is { Count: > 0 }
+        var files = request?.Files is { Count: > 0 }
             ? request.Files
             : Request?.Form?.Files.ToList() ?? new List<IFormFile>();
 
@@ -69,9 +78,9 @@ public class MediaController : ControllerBase
         }
 
         var (subFolder, prefix, options) = ResolveUploadTarget(
-            request.EntityType ?? queryEntityType,
-            request.Folder ?? queryFolder,
-            request.Prefix);
+            request?.EntityType ?? queryEntityType,
+            request?.Folder ?? queryFolder,
+            request?.Prefix);
 
         var items = new List<MediaUploadResponseDto>(files.Count);
         foreach (var file in files)
@@ -79,14 +88,19 @@ public class MediaController : ControllerBase
             if (file == null || file.Length == 0)
                 continue;
 
-            var saved = await _imageHelper.SaveUploadedImageAsync(
+            var (saved, errorResult) = await TrySaveUploadedFileAsync(
                 file,
                 subFolder,
                 prefix,
                 options,
                 cancellationToken);
 
-            items.Add(new MediaUploadResponseDto(saved.Url, saved.ThumbUrl));
+            if (errorResult != null)
+            {
+                return errorResult;
+            }
+
+            items.Add(new MediaUploadResponseDto(saved!.Url, saved.ThumbUrl));
         }
 
         if (items.Count == 0)
@@ -95,6 +109,50 @@ public class MediaController : ControllerBase
         }
 
         return Ok(new MediaBatchUploadResponseDto(items));
+    }
+
+    private async Task<(SavedImageResult? Saved, ActionResult? ErrorResult)> TrySaveUploadedFileAsync(
+        IFormFile file,
+        string subFolder,
+        string prefix,
+        ImageSaveOptions options,
+        CancellationToken cancellationToken)
+    {
+        try
+        {
+            var saved = await _imageHelper.SaveUploadedImageAsync(
+                file,
+                subFolder,
+                prefix,
+                options,
+                cancellationToken);
+
+            return (saved, null);
+        }
+        catch (ArgumentException ex)
+        {
+            _logger?.LogWarning(ex, "Invalid media upload for subfolder '{SubFolder}'.", subFolder);
+            var message = string.IsNullOrWhiteSpace(ex.Message)
+                ? "Invalid image upload."
+                : ex.Message;
+            return (null, BadRequest(new { message }));
+        }
+        catch (UnauthorizedAccessException ex)
+        {
+            _logger?.LogError(ex, "Permission error while saving uploaded media to '{SubFolder}'.", subFolder);
+            var message = string.IsNullOrWhiteSpace(ex.Message)
+                ? "Permission denied while saving uploaded image."
+                : ex.Message;
+            return (null, StatusCode(StatusCodes.Status500InternalServerError, new { message }));
+        }
+        catch (IOException ex)
+        {
+            _logger?.LogError(ex, "I/O error while saving uploaded media to '{SubFolder}'.", subFolder);
+            var message = string.IsNullOrWhiteSpace(ex.Message)
+                ? "Failed to write uploaded image to disk."
+                : ex.Message;
+            return (null, StatusCode(StatusCodes.Status500InternalServerError, new { message }));
+        }
     }
 
     [Authorize]

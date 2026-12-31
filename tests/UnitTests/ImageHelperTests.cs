@@ -1,8 +1,18 @@
+using System.Net;
+using System.Text.Json;
 using Application.Helper;
 using Infrastructure.Services;
+using Microsoft.AspNetCore.Builder;
 using Microsoft.AspNetCore.Hosting;
 using Microsoft.AspNetCore.Http;
+using Microsoft.AspNetCore.Mvc;
+using Microsoft.AspNetCore.StaticFiles;
+using Microsoft.Extensions.Caching.Memory;
+using Microsoft.Extensions.FileProviders;
+using Microsoft.Extensions.Hosting;
+using Microsoft.Extensions.Logging;
 using Moq;
+using Presentation.Controllers;
 using SkiaSharp;
 using Xunit;
 
@@ -333,6 +343,374 @@ public class ImageHelperTests : IDisposable
         Assert.Equal("images/banners/hero.webp", _imageHelper.NormalizeMediaPath("https://api.bazarazad.shop/images/banners/hero.webp"));
         Assert.Null(_imageHelper.NormalizeMediaPath("data:image/png;base64,iVBORw0KGgoAAAANSUhEUg=="));
         Assert.Throws<ArgumentException>(() => _imageHelper.NormalizeMediaPath("../../secrets.txt"));
+    }
+
+    [Fact]
+    public async Task SaveUploadedImageAsync_ValidWebpJpegAndPng_ReturnNormalizedProductsPaths()
+    {
+        byte[] webpBytes = CreateEncodedBytes(120, 80, SKEncodedImageFormat.Webp);
+        byte[] jpegBytes = CreateTestJpeg(120, 80);
+        byte[] pngBytes = CreateEncodedBytes(120, 80, SKEncodedImageFormat.Png);
+
+        var uploads = new[]
+        {
+            ("photo.webp", "image/webp", webpBytes),
+            ("photo.jpg", "image/jpeg", jpegBytes),
+            ("photo.png", "image/png", pngBytes)
+        };
+
+        foreach (var (fileName, contentType, bytes) in uploads)
+        {
+            var formFile = CreateFormFile(bytes, fileName, contentType);
+            var saved = await _imageHelper.SaveUploadedImageAsync(formFile, "images/products", "product");
+
+            Assert.StartsWith("images/products/product-", saved.Url);
+            Assert.EndsWith(".webp", saved.Url);
+            Assert.DoesNotContain("\\", saved.Url);
+            Assert.False(saved.Url.StartsWith("/", StringComparison.Ordinal));
+            Assert.True(File.Exists(Path.Combine(_webRootDirectory, saved.Url)));
+
+            Assert.NotNull(saved.ThumbUrl);
+            Assert.StartsWith("images/products/product-", saved.ThumbUrl!);
+            Assert.EndsWith("_thumb.webp", saved.ThumbUrl!);
+            Assert.True(File.Exists(Path.Combine(_webRootDirectory, saved.ThumbUrl!)));
+        }
+    }
+
+    [Theory]
+    [InlineData("webp", ".webp", "image/webp")]
+    [InlineData("jpeg", ".jpg", "image/jpeg")]
+    [InlineData("png", ".png", "image/png")]
+    [InlineData("gif87a", ".gif", "image/gif")]
+    [InlineData("gif89a", ".gif", "image/gif")]
+    public async Task SaveUploadedImageAsync_WhenSkiaSharpThrowsDllNotFound_LogsWarningAndFallsBackUsingMagicBytes(
+        string formatKey,
+        string expectedExtension,
+        string contentType)
+    {
+        byte[] payload = formatKey switch
+        {
+            "webp" => CreateEncodedBytes(64, 64, SKEncodedImageFormat.Webp),
+            "jpeg" => CreateTestJpeg(64, 64),
+            "png" => CreateEncodedBytes(64, 64, SKEncodedImageFormat.Png),
+            "gif87a" => "GIF87a\x01\x00\x01\x00\x80\x00\x00\x00\x00\x00\xFF\xFF\xFF,\x00\x00\x00\x00\x01\x00\x01\x00\x00\x02\x02D\x01\x00;"u8.ToArray(),
+            "gif89a" => Convert.FromBase64String("R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7"),
+            _ => throw new ArgumentOutOfRangeException(nameof(formatKey))
+        };
+
+        var mockEnv = new Mock<IWebHostEnvironment>();
+        mockEnv.Setup(e => e.ContentRootPath).Returns(_tempDirectory);
+        mockEnv.Setup(e => e.WebRootPath).Returns(_webRootDirectory);
+
+        var logger = new RecordingLogger<ImageHelper>();
+        var nativeError = new DllNotFoundException("Unable to load shared library 'libSkiaSharp'");
+        var helper = new FailingSkiaImageHelper(mockEnv.Object, nativeError, logger: logger);
+
+        var formFile = CreateFormFile(payload, $"upload{expectedExtension}", contentType);
+        var saved = await helper.SaveUploadedImageAsync(formFile, "images/products", "product");
+
+        Assert.StartsWith("images/products/product-", saved.Url);
+        Assert.EndsWith(expectedExtension, saved.Url);
+        Assert.Null(saved.ThumbUrl);
+
+        var fullPath = Path.Combine(_webRootDirectory, saved.Url);
+        Assert.True(File.Exists(fullPath));
+        Assert.Equal(payload, await File.ReadAllBytesAsync(fullPath));
+
+        var warning = Assert.Single(logger.Entries, entry => entry.Level == LogLevel.Warning);
+        Assert.Same(nativeError, warning.Exception);
+    }
+
+    [Fact]
+    public async Task SaveUploadedImageAsync_WhenSkiaSharpThrowsTypeInitializationException_FallsBackForValidPng_AndDoesNotSwallowForInvalidBytes()
+    {
+        var mockEnv = new Mock<IWebHostEnvironment>();
+        mockEnv.Setup(e => e.ContentRootPath).Returns(_tempDirectory);
+        mockEnv.Setup(e => e.WebRootPath).Returns(_webRootDirectory);
+
+        var logger = new RecordingLogger<ImageHelper>();
+        var initError = new TypeInitializationException("SkiaSharp.SKCodec", new DllNotFoundException("libSkiaSharp.so"));
+        var helper = new FailingSkiaImageHelper(mockEnv.Object, initError, logger: logger);
+
+        byte[] pngBytes = CreateEncodedBytes(32, 32, SKEncodedImageFormat.Png);
+        var validResult = await helper.SaveUploadedImageAsync(
+            CreateFormFile(pngBytes, "valid.png", "image/png"),
+            "images/products",
+            "product");
+
+        Assert.StartsWith("images/products/product-", validResult.Url);
+        Assert.EndsWith(".png", validResult.Url);
+        Assert.Null(validResult.ThumbUrl);
+
+        byte[] invalidBytes = [1, 2, 3, 4, 5, 6, 7, 8];
+        var thrown = await Assert.ThrowsAsync<TypeInitializationException>(() =>
+            helper.SaveUploadedImageAsync(
+                CreateFormFile(invalidBytes, "corrupt.bin", "application/octet-stream"),
+                "images/products",
+                "product"));
+
+        Assert.Same(initError, thrown);
+        Assert.Equal(2, logger.Entries.Count(entry => entry.Level == LogLevel.Warning));
+    }
+
+    [Fact]
+    public async Task MediaController_UploadAndUploadMultiple_ValidWebpJpegPng_ReturnNormalizedProductPaths()
+    {
+        var controller = new MediaController(_imageHelper)
+        {
+            ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+        };
+
+        var webpFile = CreateFormFile(CreateEncodedBytes(100, 100, SKEncodedImageFormat.Webp), "p1.webp", "image/webp");
+        var jpegFile = CreateFormFile(CreateTestJpeg(100, 100), "p2.jpg", "image/jpeg");
+        var pngFile = CreateFormFile(CreateEncodedBytes(100, 100, SKEncodedImageFormat.Png), "p3.png", "image/png");
+
+        foreach (var singleFile in new[] { webpFile, jpegFile, pngFile })
+        {
+            var singleAction = await controller.Upload(
+                new MediaUploadFormRequest { File = singleFile, EntityType = "product" });
+
+            var ok = Assert.IsType<OkObjectResult>(singleAction.Result);
+            var dto = Assert.IsType<MediaUploadResponseDto>(ok.Value);
+            Assert.StartsWith("images/products/product-", dto.Url);
+            Assert.EndsWith(".webp", dto.Url);
+            Assert.NotNull(dto.ThumbUrl);
+            Assert.True(File.Exists(Path.Combine(_webRootDirectory, dto.Url)));
+        }
+
+        var batchAction = await controller.UploadMultiple(
+            new MediaBatchUploadFormRequest
+            {
+                Files = new List<IFormFile>
+                {
+                    CreateFormFile(CreateEncodedBytes(100, 100, SKEncodedImageFormat.Webp), "b1.webp", "image/webp"),
+                    CreateFormFile(CreateTestJpeg(100, 100), "b2.jpg", "image/jpeg"),
+                    CreateFormFile(CreateEncodedBytes(100, 100, SKEncodedImageFormat.Png), "b3.png", "image/png")
+                },
+                EntityType = "product"
+            });
+
+        var batchOk = Assert.IsType<OkObjectResult>(batchAction.Result);
+        var batchDto = Assert.IsType<MediaBatchUploadResponseDto>(batchOk.Value);
+        Assert.Equal(3, batchDto.Items.Count);
+        Assert.All(batchDto.Items, item =>
+        {
+            Assert.StartsWith("images/products/product-", item.Url);
+            Assert.EndsWith(".webp", item.Url);
+            Assert.True(File.Exists(Path.Combine(_webRootDirectory, item.Url)));
+        });
+    }
+
+    [Fact]
+    public async Task MediaController_UploadAndUploadMultiple_CatchArgumentUnauthorizedAndIoExceptions_AndReturnCleanJsonMessage()
+    {
+        var cases = new (Exception Exception, int ExpectedStatusCode)[]
+        {
+            (new ArgumentException("The image content is not a supported raster image."), StatusCodes.Status400BadRequest),
+            (new UnauthorizedAccessException("Access to the path '/var/www/bazarazad/wwwroot/images/products' is denied."), StatusCodes.Status500InternalServerError),
+            (new IOException("No space left on device"), StatusCodes.Status500InternalServerError)
+        };
+
+        foreach (var (exception, expectedStatusCode) in cases)
+        {
+            var mockHelper = new Mock<IImageHelper>();
+            mockHelper
+                .Setup(h => h.SaveUploadedImageAsync(
+                    It.IsAny<IFormFile>(),
+                    It.IsAny<string>(),
+                    It.IsAny<string>(),
+                    It.IsAny<ImageSaveOptions?>(),
+                    It.IsAny<CancellationToken>()))
+                .ThrowsAsync(exception);
+
+            var logger = new RecordingLogger<MediaController>();
+            var controller = new MediaController(mockHelper.Object, logger)
+            {
+                ControllerContext = new ControllerContext { HttpContext = new DefaultHttpContext() }
+            };
+
+            var file = CreateFormFile([0xFF, 0xD8, 0xFF, 0xE0], "test.jpg", "image/jpeg");
+
+            var uploadResult = await controller.Upload(
+                new MediaUploadFormRequest { File = file, EntityType = "product" });
+            AssertJsonMessageError(uploadResult.Result, expectedStatusCode, exception.Message);
+
+            var batchResult = await controller.UploadMultiple(
+                new MediaBatchUploadFormRequest { Files = new List<IFormFile> { file }, EntityType = "product" });
+            AssertJsonMessageError(batchResult.Result, expectedStatusCode, exception.Message);
+
+            var expectedLevel = expectedStatusCode == StatusCodes.Status400BadRequest
+                ? LogLevel.Warning
+                : LogLevel.Error;
+            Assert.Equal(2, logger.Entries.Count(entry => entry.Level == expectedLevel && ReferenceEquals(entry.Exception, exception)));
+        }
+    }
+
+    [Fact]
+    public void ProgramCs_ConfiguresStartupImageDirectories_LogsWebRootPath_AndMountsLegacyImagesFallback()
+    {
+        var dir = new DirectoryInfo(AppContext.BaseDirectory);
+        while (dir != null && !File.Exists(Path.Combine(dir.FullName, "src", "External", "Presentation", "Program.cs")))
+        {
+            dir = dir.Parent;
+        }
+        Assert.NotNull(dir);
+
+        var programCs = File.ReadAllText(Path.Combine(dir!.FullName, "src", "External", "Presentation", "Program.cs"));
+
+        Assert.Contains("Path.Combine(webRootPath, \"images\")", programCs, StringComparison.Ordinal);
+        Assert.Contains("Path.Combine(webRootPath, \"images\", \"products\")", programCs, StringComparison.Ordinal);
+        Assert.Contains("Path.Combine(webRootPath, \"images\", \"products\", \"introduction\")", programCs, StringComparison.Ordinal);
+        Assert.Contains("Path.Combine(webRootPath, \"images\", \"banners\")", programCs, StringComparison.Ordinal);
+        Assert.Contains("Path.Combine(webRootPath, \"images\", \"categories\")", programCs, StringComparison.Ordinal);
+        Assert.Contains("Path.Combine(webRootPath, \"images\", \"brands\")", programCs, StringComparison.Ordinal);
+        Assert.Contains("app.Logger.LogInformation", programCs, StringComparison.Ordinal);
+        Assert.Contains("RequestPath = \"/images\"", programCs, StringComparison.Ordinal);
+    }
+
+    [Fact]
+    public async Task StaticFilesPipeline_ServesNewWwwrootImages_AndFallsBackToLegacyContentRootImages()
+    {
+        var legacyImagesRoot = Path.Combine(_tempDirectory, "images");
+        Directory.CreateDirectory(Path.Combine(legacyImagesRoot, "products"));
+        Directory.CreateDirectory(Path.Combine(_webRootDirectory, "images", "products"));
+
+        var newWebpBytes = CreateEncodedBytes(20, 20, SKEncodedImageFormat.Webp);
+        var legacyJpegBytes = CreateTestJpeg(20, 20);
+        var overrideWebpBytes = CreateEncodedBytes(30, 30, SKEncodedImageFormat.Webp);
+
+        await File.WriteAllBytesAsync(Path.Combine(_webRootDirectory, "images", "products", "new-upload.webp"), newWebpBytes);
+        await File.WriteAllBytesAsync(Path.Combine(legacyImagesRoot, "products", "legacy-item.jpg"), legacyJpegBytes);
+        await File.WriteAllBytesAsync(Path.Combine(_webRootDirectory, "images", "products", "shared.webp"), overrideWebpBytes);
+        await File.WriteAllBytesAsync(Path.Combine(legacyImagesRoot, "products", "shared.webp"), newWebpBytes);
+
+        var builder = WebApplication.CreateBuilder(new WebApplicationOptions
+        {
+            EnvironmentName = Environments.Development,
+            ContentRootPath = _tempDirectory,
+            WebRootPath = _webRootDirectory
+        });
+        builder.WebHost.UseUrls("http://127.0.0.1:0");
+        builder.Logging.ClearProviders();
+
+        await using var app = builder.Build();
+        var contentTypeProvider = new FileExtensionContentTypeProvider();
+        contentTypeProvider.Mappings[".webp"] = "image/webp";
+
+        Action<StaticFileResponseContext> prepareHeaders = ctx =>
+        {
+            if (ctx.Context.Request.Path.StartsWithSegments("/images", StringComparison.OrdinalIgnoreCase))
+            {
+                ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+            }
+        };
+
+        app.UseStaticFiles(new StaticFileOptions
+        {
+            FileProvider = new PhysicalFileProvider(_webRootDirectory),
+            ContentTypeProvider = contentTypeProvider,
+            OnPrepareResponse = prepareHeaders
+        });
+
+        app.UseStaticFiles(new StaticFileOptions
+        {
+            FileProvider = new PhysicalFileProvider(legacyImagesRoot),
+            RequestPath = "/images",
+            ContentTypeProvider = contentTypeProvider,
+            OnPrepareResponse = prepareHeaders
+        });
+
+        await app.StartAsync();
+        using var http = new HttpClient { BaseAddress = new Uri(app.Urls.First()) };
+
+        var newResp = await http.GetAsync("/images/products/new-upload.webp");
+        Assert.Equal(HttpStatusCode.OK, newResp.StatusCode);
+        Assert.Equal("image/webp", newResp.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(newWebpBytes, await newResp.Content.ReadAsByteArrayAsync());
+        Assert.Contains("max-age=31536000", newResp.Headers.CacheControl?.ToString() ?? string.Empty);
+
+        var legacyResp = await http.GetAsync("/images/products/legacy-item.jpg");
+        Assert.Equal(HttpStatusCode.OK, legacyResp.StatusCode);
+        Assert.Equal("image/jpeg", legacyResp.Content.Headers.ContentType?.MediaType);
+        Assert.Equal(legacyJpegBytes, await legacyResp.Content.ReadAsByteArrayAsync());
+        Assert.Contains("max-age=31536000", legacyResp.Headers.CacheControl?.ToString() ?? string.Empty);
+
+        var sharedResp = await http.GetAsync("/images/products/shared.webp");
+        Assert.Equal(HttpStatusCode.OK, sharedResp.StatusCode);
+        Assert.Equal(overrideWebpBytes, await sharedResp.Content.ReadAsByteArrayAsync());
+
+        await app.StopAsync();
+    }
+
+    private static void AssertJsonMessageError(IActionResult? actionResult, int expectedStatusCode, string expectedMessage)
+    {
+        var objectResult = Assert.IsAssignableFrom<ObjectResult>(actionResult);
+        Assert.Equal(expectedStatusCode, objectResult.StatusCode);
+
+        var json = JsonSerializer.Serialize(objectResult.Value);
+        using var doc = JsonDocument.Parse(json);
+        Assert.True(doc.RootElement.TryGetProperty("message", out var messageProp));
+        Assert.Equal(expectedMessage, messageProp.GetString());
+    }
+
+    private static IFormFile CreateFormFile(byte[] bytes, string fileName, string contentType)
+    {
+        var stream = new MemoryStream(bytes);
+        return new FormFile(stream, 0, bytes.Length, "file", fileName)
+        {
+            Headers = new HeaderDictionary(),
+            ContentType = contentType
+        };
+    }
+
+    private static byte[] CreateEncodedBytes(int width, int height, SKEncodedImageFormat format)
+    {
+        using var bitmap = new SKBitmap(width, height);
+        bitmap.Erase(SKColors.Coral);
+        using var image = SKImage.FromBitmap(bitmap);
+        using var data = image.Encode(format, 90);
+        return data.ToArray();
+    }
+
+    private sealed class FailingSkiaImageHelper : ImageHelper
+    {
+        private readonly Exception _exceptionToThrow;
+
+        public FailingSkiaImageHelper(
+            IWebHostEnvironment env,
+            Exception exceptionToThrow,
+            IMemoryCache? memoryCache = null,
+            ILogger<ImageHelper>? logger = null)
+            : base(env, memoryCache, logger)
+        {
+            _exceptionToThrow = exceptionToThrow;
+        }
+
+        internal override (byte[] Bytes, string Extension, byte[]? ThumbnailBytes)? ConvertWithSkiaSharp(
+            byte[] imageBytes,
+            ImageSaveOptions options)
+        {
+            throw _exceptionToThrow;
+        }
+    }
+
+    private sealed class RecordingLogger<T> : ILogger<T>
+    {
+        public List<(LogLevel Level, Exception? Exception, string Message)> Entries { get; } = new();
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+
+        public bool IsEnabled(LogLevel logLevel) => true;
+
+        public void Log<TState>(
+            LogLevel logLevel,
+            EventId eventId,
+            TState state,
+            Exception? exception,
+            Func<TState, Exception?, string> formatter)
+        {
+            Entries.Add((logLevel, exception, formatter(state, exception)));
+        }
     }
 
     private static byte[] CreateTestJpeg(int width, int height)

@@ -371,10 +371,26 @@ if (app.Environment.IsDevelopment() || builder.Configuration.GetValue<bool>("Swa
 
 app.UseResponseCompression();
 
-var webRootPath = string.IsNullOrWhiteSpace(app.Environment.WebRootPath)
+var webRootPath = Path.GetFullPath(string.IsNullOrWhiteSpace(app.Environment.WebRootPath)
     ? Path.Combine(app.Environment.ContentRootPath, "wwwroot")
-    : app.Environment.WebRootPath;
-Directory.CreateDirectory(Path.Combine(webRootPath, "images"));
+    : app.Environment.WebRootPath);
+
+var startupImageDirectories = new[]
+{
+    Path.Combine(webRootPath, "images"),
+    Path.Combine(webRootPath, "images", "products"),
+    Path.Combine(webRootPath, "images", "products", "introduction"),
+    Path.Combine(webRootPath, "images", "banners"),
+    Path.Combine(webRootPath, "images", "categories"),
+    Path.Combine(webRootPath, "images", "brands")
+};
+
+foreach (var imageDirectory in startupImageDirectories)
+{
+    Directory.CreateDirectory(imageDirectory);
+}
+
+app.Logger.LogInformation("Static files WebRootPath initialized at {WebRootPath}", webRootPath);
 
 var contentTypeProvider = new Microsoft.AspNetCore.StaticFiles.FileExtensionContentTypeProvider();
 contentTypeProvider.Mappings[".webp"] = "image/webp";
@@ -384,20 +400,44 @@ contentTypeProvider.Mappings[".heic"] = "image/heic";
 contentTypeProvider.Mappings[".heif"] = "image/heif";
 contentTypeProvider.Mappings[".svg"] = "image/svg+xml";
 
+Action<Microsoft.AspNetCore.StaticFiles.StaticFileResponseContext> prepareImageCacheHeaders = ctx =>
+{
+    var path = ctx.Context.Request.Path;
+    if (path.StartsWithSegments("/images", StringComparison.OrdinalIgnoreCase) ||
+        path.StartsWithSegments("/uploads", StringComparison.OrdinalIgnoreCase))
+    {
+        ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
+    }
+};
+
 app.UseStaticFiles(new StaticFileOptions
 {
     FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(webRootPath),
     ContentTypeProvider = contentTypeProvider,
-    OnPrepareResponse = ctx =>
-    {
-        var path = ctx.Context.Request.Path;
-        if (path.StartsWithSegments("/images", StringComparison.OrdinalIgnoreCase) ||
-            path.StartsWithSegments("/uploads", StringComparison.OrdinalIgnoreCase))
-        {
-            ctx.Context.Response.Headers.CacheControl = "public, max-age=31536000, immutable";
-        }
-    }
+    OnPrepareResponse = prepareImageCacheHeaders
 });
+
+var legacyImagesPath = Path.GetFullPath(Path.Combine(app.Environment.ContentRootPath, "images"));
+var webRootImagesPath = Path.GetFullPath(Path.Combine(webRootPath, "images"));
+var pathComparison = OperatingSystem.IsWindows()
+    ? StringComparison.OrdinalIgnoreCase
+    : StringComparison.Ordinal;
+
+if (Directory.Exists(legacyImagesPath) &&
+    !string.Equals(legacyImagesPath, webRootImagesPath, pathComparison))
+{
+    app.Logger.LogInformation(
+        "Mounting legacy static images fallback directory at {LegacyImagesPath}",
+        legacyImagesPath);
+
+    app.UseStaticFiles(new StaticFileOptions
+    {
+        FileProvider = new Microsoft.Extensions.FileProviders.PhysicalFileProvider(legacyImagesPath),
+        RequestPath = "/images",
+        ContentTypeProvider = contentTypeProvider,
+        OnPrepareResponse = prepareImageCacheHeaders
+    });
+}
 
 app.UseStatusCodePages(async statusCodeContext =>
 {

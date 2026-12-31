@@ -56,13 +56,18 @@ public class ImageHelper : IImageHelper
 
     private readonly IWebHostEnvironment _env;
     private readonly IMemoryCache? _memoryCache;
+    private readonly ILogger<ImageHelper>? _logger;
     private readonly ConcurrentDictionary<string, (bool Exists, DateTimeOffset ExpiresAtUtc)> _thumbnailExistenceCache =
         new(OperatingSystem.IsWindows() ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal);
 
-    public ImageHelper(IWebHostEnvironment env, IMemoryCache? memoryCache = null)
+    public ImageHelper(
+        IWebHostEnvironment env,
+        IMemoryCache? memoryCache = null,
+        ILogger<ImageHelper>? logger = null)
     {
         _env = env;
         _memoryCache = memoryCache;
+        _logger = logger;
     }
 
     public async Task<string> SaveBase64Image(string dataUrl, string subFolder, string imagePrefix)
@@ -298,7 +303,7 @@ public class ImageHelper : IImageHelper
             if (thumbBytes == null)
                 return normalized;
 
-            await File.WriteAllBytesAsync(thumbFullPath, thumbBytes);
+            await WriteFileWithReadablePermissionsAsync(thumbFullPath, thumbBytes);
             SetCachedThumbnailExistence(thumbRelativePath, true);
             return thumbRelativePath;
         }
@@ -421,7 +426,7 @@ public class ImageHelper : IImageHelper
 
                 if (!File.Exists(filePath))
                 {
-                    await File.WriteAllBytesAsync(filePath, parsedImage.Bytes);
+                    await WriteFileWithReadablePermissionsAsync(filePath, parsedImage.Bytes);
                 }
 
                 relativeUrl = BuildRelativePath(normalizedSubFolder, fileName);
@@ -453,7 +458,7 @@ public class ImageHelper : IImageHelper
 
         if (!File.Exists(thumbFullPath))
         {
-            await File.WriteAllBytesAsync(thumbFullPath, thumbnailBytes);
+            await WriteFileWithReadablePermissionsAsync(thumbFullPath, thumbnailBytes);
         }
 
         SetCachedThumbnailExistence(thumbRelativePath, true);
@@ -682,7 +687,7 @@ public class ImageHelper : IImageHelper
             ThumbnailQuality: DefaultThumbnailWebpQuality);
     }
 
-    private static async Task<ParsedImage?> ParseBase64ImageAsync(string dataUrl, ImageSaveOptions options)
+    private async Task<ParsedImage?> ParseBase64ImageAsync(string dataUrl, ImageSaveOptions options)
     {
         if (string.IsNullOrWhiteSpace(dataUrl))
             return null;
@@ -744,82 +749,17 @@ public class ImageHelper : IImageHelper
     /// Valid formats SkiaSharp cannot decode natively (AVIF, HEIC/HEIF, TIFF, SVG, JXL, JP2) are verified
     /// by signature/structure and preserved with their real extension.
     /// </summary>
-    private static Task<(byte[] Bytes, string Extension, byte[]? ThumbnailBytes)> ConvertToWebpIfNeededAsync(
+    private Task<(byte[] Bytes, string Extension, byte[]? ThumbnailBytes)> ConvertToWebpIfNeededAsync(
         byte[] imageBytes,
         string? mimeType,
         ImageSaveOptions options)
     {
         try
         {
-            var quality = options.Quality > 0 ? options.Quality : DefaultWebpQuality;
-            var thumbQuality = options.ThumbnailQuality > 0 ? options.ThumbnailQuality : DefaultThumbnailWebpQuality;
-            var thumbMaxSize = options.ThumbnailMaxSize > 0 ? options.ThumbnailMaxSize : DefaultThumbnailMaxSize;
-
-            using var encodedData = SKData.CreateCopy(imageBytes);
-            using var codec = SKCodec.Create(encodedData);
-
-            if (codec != null)
+            var skiaResult = ConvertWithSkiaSharp(imageBytes, options);
+            if (skiaResult.HasValue)
             {
-                if (codec.EncodedFormat == SKEncodedImageFormat.Webp)
-                {
-                    var exceedsMaxDimensions =
-                        (options.MaxWidth.HasValue && codec.Info.Width > options.MaxWidth.Value) ||
-                        (options.MaxHeight.HasValue && codec.Info.Height > options.MaxHeight.Value);
-
-                    if (!exceedsMaxDimensions)
-                    {
-                        byte[]? thumbBytes = null;
-                        if (options.GenerateThumbnail)
-                        {
-                            thumbBytes = codec.Info.Width <= thumbMaxSize && codec.Info.Height <= thumbMaxSize
-                                ? imageBytes
-                                : TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, thumbQuality) ?? imageBytes;
-                        }
-
-                        return Task.FromResult((imageBytes, ".webp", thumbBytes));
-                    }
-
-                    using var oversizedWebp = DecodeOrientedBitmap(encodedData, codec);
-                    if (oversizedWebp == null)
-                    {
-                        return Task.FromResult((imageBytes, ".webp", options.GenerateThumbnail ? imageBytes : null));
-                    }
-
-                    var resizedMain = EncodeResizedBitmapToWebp(oversizedWebp, options.MaxWidth, options.MaxHeight, quality);
-                    var resizedThumb = options.GenerateThumbnail
-                        ? EncodeResizedBitmapToWebp(oversizedWebp, thumbMaxSize, thumbMaxSize, thumbQuality)
-                        : null;
-
-                    return Task.FromResult((resizedMain, ".webp", resizedThumb));
-                }
-
-                if (codec.EncodedFormat == SKEncodedImageFormat.Gif && codec.FrameCount > 1)
-                {
-                    var animatedWebp = TryEncodeAnimatedWebp(codec, quality);
-                    var firstFrameThumb = options.GenerateThumbnail
-                        ? TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, thumbQuality)
-                        : null;
-                    return Task.FromResult(animatedWebp != null
-                        ? (animatedWebp, ".webp", firstFrameThumb)
-                        : (imageBytes, ".gif", firstFrameThumb));
-                }
-
-                using var bitmap = DecodeOrientedBitmap(encodedData, codec);
-                if (bitmap == null)
-                {
-                    throw new ArgumentException("The image content is not a supported raster image.");
-                }
-
-                var webpBytes = EncodeResizedBitmapToWebp(bitmap, options.MaxWidth, options.MaxHeight, quality);
-                var thumbnailBytes = options.GenerateThumbnail
-                    ? (bitmap.Width <= thumbMaxSize && bitmap.Height <= thumbMaxSize
-                        ? (Math.Abs(quality - thumbQuality) < 0.01f
-                            ? webpBytes
-                            : EncodeResizedBitmapToWebp(bitmap, thumbMaxSize, thumbMaxSize, thumbQuality))
-                        : EncodeResizedBitmapToWebp(bitmap, thumbMaxSize, thumbMaxSize, thumbQuality))
-                    : null;
-
-                return Task.FromResult((webpBytes, ".webp", thumbnailBytes));
+                return Task.FromResult(skiaResult.Value);
             }
 
             var passthroughExtension = TryDetectPassthroughImageExtension(imageBytes, mimeType);
@@ -836,11 +776,100 @@ public class ImageHelper : IImageHelper
         }
         catch (Exception ex)
         {
-            throw new ArgumentException("The image content is not a supported raster image.", ex);
+            _logger?.LogWarning(
+                ex,
+                "SkiaSharp image processing failed (mimeType: {MimeType}, size: {ByteCount} bytes). Attempting magic-byte fallback.",
+                mimeType,
+                imageBytes.Length);
+
+            var fallbackExtension = TryDetectFallbackImageExtension(imageBytes, mimeType);
+            if (fallbackExtension != null)
+            {
+                return Task.FromResult((imageBytes, fallbackExtension, (byte[]?)null));
+            }
+
+            throw;
         }
     }
 
-    private static byte[]? TryGenerateThumbnailWebp(byte[] sourceBytes, int maxSize, float quality)
+    internal virtual (byte[] Bytes, string Extension, byte[]? ThumbnailBytes)? ConvertWithSkiaSharp(
+        byte[] imageBytes,
+        ImageSaveOptions options)
+    {
+        var quality = options.Quality > 0 ? options.Quality : DefaultWebpQuality;
+        var thumbQuality = options.ThumbnailQuality > 0 ? options.ThumbnailQuality : DefaultThumbnailWebpQuality;
+        var thumbMaxSize = options.ThumbnailMaxSize > 0 ? options.ThumbnailMaxSize : DefaultThumbnailMaxSize;
+
+        using var encodedData = SKData.CreateCopy(imageBytes);
+        using var codec = SKCodec.Create(encodedData);
+        if (codec == null)
+        {
+            return null;
+        }
+
+        if (codec.EncodedFormat == SKEncodedImageFormat.Webp)
+        {
+            var exceedsMaxDimensions =
+                (options.MaxWidth.HasValue && codec.Info.Width > options.MaxWidth.Value) ||
+                (options.MaxHeight.HasValue && codec.Info.Height > options.MaxHeight.Value);
+
+            if (!exceedsMaxDimensions)
+            {
+                byte[]? thumbBytes = null;
+                if (options.GenerateThumbnail)
+                {
+                    thumbBytes = codec.Info.Width <= thumbMaxSize && codec.Info.Height <= thumbMaxSize
+                        ? imageBytes
+                        : TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, thumbQuality) ?? imageBytes;
+                }
+
+                return (imageBytes, ".webp", thumbBytes);
+            }
+
+            using var oversizedWebp = DecodeOrientedBitmap(encodedData, codec);
+            if (oversizedWebp == null)
+            {
+                return (imageBytes, ".webp", options.GenerateThumbnail ? imageBytes : null);
+            }
+
+            var resizedMain = EncodeResizedBitmapToWebp(oversizedWebp, options.MaxWidth, options.MaxHeight, quality);
+            var resizedThumb = options.GenerateThumbnail
+                ? EncodeResizedBitmapToWebp(oversizedWebp, thumbMaxSize, thumbMaxSize, thumbQuality)
+                : null;
+
+            return (resizedMain, ".webp", resizedThumb);
+        }
+
+        if (codec.EncodedFormat == SKEncodedImageFormat.Gif && codec.FrameCount > 1)
+        {
+            var animatedWebp = TryEncodeAnimatedWebp(codec, quality);
+            var firstFrameThumb = options.GenerateThumbnail
+                ? TryGenerateThumbnailFromDecoded(encodedData, codec, thumbMaxSize, thumbQuality)
+                : null;
+            return animatedWebp != null
+                ? (animatedWebp, ".webp", firstFrameThumb)
+                : (imageBytes, ".gif", firstFrameThumb);
+        }
+
+        using var bitmap = DecodeOrientedBitmap(encodedData, codec);
+        if (bitmap == null)
+        {
+            throw new ArgumentException("The image content is not a supported raster image.");
+        }
+
+        var webpBytes = EncodeResizedBitmapToWebp(bitmap, options.MaxWidth, options.MaxHeight, quality);
+        var thumbnailBytes = options.GenerateThumbnail
+            ? (bitmap.Width <= thumbMaxSize && bitmap.Height <= thumbMaxSize
+                ? (Math.Abs(quality - thumbQuality) < 0.01f
+                    ? webpBytes
+                    : EncodeResizedBitmapToWebp(bitmap, thumbMaxSize, thumbMaxSize, thumbQuality))
+                : EncodeResizedBitmapToWebp(bitmap, thumbMaxSize, thumbMaxSize, thumbQuality))
+            : null;
+
+        return (webpBytes, ".webp", thumbnailBytes);
+    }
+
+    private byte[]? TryGenerateThumbnailWebp(byte[] sourceBytes, int maxSize, float quality)
     {
         try
         {
@@ -858,8 +887,9 @@ public class ImageHelper : IImageHelper
 
             return TryGenerateThumbnailFromDecoded(encodedData, codec, maxSize, quality);
         }
-        catch
+        catch (Exception ex)
         {
+            _logger?.LogWarning(ex, "SkiaSharp thumbnail generation failed ({ByteCount} bytes).", sourceBytes.Length);
             return null;
         }
     }
@@ -1014,13 +1044,13 @@ public class ImageHelper : IImageHelper
             using var pixmap = source.PeekPixels();
             if (pixmap == null)
             {
-                throw new ArgumentException("Failed to read decoded image pixels.");
+                throw new InvalidOperationException("Failed to read decoded image pixels.");
             }
 
             using var data = SKWebpEncoder.Encode(pixmap, options);
             if (data == null)
             {
-                throw new ArgumentException("Failed to convert image to WebP.");
+                throw new InvalidOperationException("Failed to convert image to WebP.");
             }
 
             return data.ToArray();
@@ -1092,6 +1122,62 @@ public class ImageHelper : IImageHelper
                 bitmap.Dispose();
             }
         }
+    }
+
+    internal static string? TryDetectMagicByteImageExtension(ReadOnlySpan<byte> bytes)
+    {
+        // WebP: RIFF....WEBP
+        if (bytes.Length >= 12 &&
+            bytes[0] == (byte)'R' &&
+            bytes[1] == (byte)'I' &&
+            bytes[2] == (byte)'F' &&
+            bytes[3] == (byte)'F' &&
+            bytes[8] == (byte)'W' &&
+            bytes[9] == (byte)'E' &&
+            bytes[10] == (byte)'B' &&
+            bytes[11] == (byte)'P')
+        {
+            return ".webp";
+        }
+
+        // JPEG: FF D8 FF
+        if (bytes.Length >= 3 &&
+            bytes[0] == 0xFF &&
+            bytes[1] == 0xD8 &&
+            bytes[2] == 0xFF)
+        {
+            return ".jpg";
+        }
+
+        // PNG: 89 50 4E 47
+        if (bytes.Length >= 4 &&
+            bytes[0] == 0x89 &&
+            bytes[1] == 0x50 &&
+            bytes[2] == 0x4E &&
+            bytes[3] == 0x47)
+        {
+            return ".png";
+        }
+
+        // GIF: GIF87a / GIF89a
+        if (bytes.Length >= 6 &&
+            bytes[0] == (byte)'G' &&
+            bytes[1] == (byte)'I' &&
+            bytes[2] == (byte)'F' &&
+            bytes[3] == (byte)'8' &&
+            (bytes[4] == (byte)'7' || bytes[4] == (byte)'9') &&
+            bytes[5] == (byte)'a')
+        {
+            return ".gif";
+        }
+
+        return null;
+    }
+
+    private static string? TryDetectFallbackImageExtension(byte[] bytes, string? mimeType)
+    {
+        return TryDetectMagicByteImageExtension(bytes) ??
+               TryDetectPassthroughImageExtension(bytes, mimeType);
     }
 
     private static string? TryDetectPassthroughImageExtension(byte[] bytes, string? mimeType)
@@ -1283,6 +1369,17 @@ public class ImageHelper : IImageHelper
     {
         using var sha256 = System.Security.Cryptography.SHA256.Create();
         return Convert.ToHexString(sha256.ComputeHash(bytes)).ToLowerInvariant();
+    }
+
+    private static async Task WriteFileWithReadablePermissionsAsync(string filePath, byte[] bytes)
+    {
+        await File.WriteAllBytesAsync(filePath, bytes);
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(
+                filePath,
+                UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.GroupRead | UnixFileMode.OtherRead);
+        }
     }
 
     private static string BuildRelativePath(string subFolder, string fileName)
